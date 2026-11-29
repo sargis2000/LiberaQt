@@ -10,7 +10,7 @@ survive the UI not being ready yet, which is the single largest source of flakin
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, NamedTuple, Union
 
 from . import selectors as sel
 from .errors import AmbiguousSelectorError, LiberaQtError, ObjectNotFoundError
@@ -28,6 +28,20 @@ SelectorLike = Union[str, dict, "sel.Selector", None]
 #: ``<`` -- an HTML fragment, a comparison -- types literally. The second pattern is the same
 #: thing with its one group around the whole token, which is what ``re.split`` needs to keep
 #: the tokens in its output.
+
+
+class Link(NamedTuple):
+    """A hyperlink in a rich-text view, as :meth:`Locator.links` reads it.
+
+    Attributes:
+        text: What the link reads on screen, whitespace collapsed.
+        href: Its target, exactly as the document has it.
+        visible: Whether it is scrolled into view right now.
+    """
+
+    text: str
+    href: str
+    visible: bool
 
 
 class Locator:
@@ -644,6 +658,65 @@ class Locator:
     def _entries(self, kind: str) -> list[str]:
         result = self._session.call(Cmd.ENTRIES, {"handle": self.resolve(), "kind": kind})
         return [entry["text"] for entry in result.get("entries", [])]
+
+    def links(self) -> list[Link]:
+        """The hyperlinks in a rich-text view (``QTextBrowser``, ``QTextEdit``), in reading order.
+
+        A link has no widget of its own, so it cannot be a locator; this is how to see what a
+        page of rich text offers before following one with :meth:`click_link`.
+
+        Returns:
+            One :class:`Link` per link, scrolled out of view or not.
+
+        Raises:
+            UnsupportedOperationError: The object is not a rich-text view.
+        """
+        result = self._session.call(Cmd.LINKS, {"handle": self.resolve()},
+                                    selector=self._selector)
+        return [Link(e["text"], e["href"], bool(e.get("visible"))) for e in result["links"]]
+
+    def click_link(self, text: str | None = None, *, href: str | None = None,
+                   timeout: float | None = None, mode: str | None = None) -> None:
+        """Follow a hyperlink in a rich-text view by clicking it, as a user would.
+
+        The link is found by its text or its target, scrolled into view if it is not on screen,
+        and clicked at the middle of its text. What happens next is the application's business:
+        a ``QTextBrowser`` may show the target itself, or hand it to the desktop -- which
+        :meth:`~liberaqt.application.Application.expect_opened` sees.
+
+        Args:
+            text: The link's text as it reads on screen, whitespace collapsed.
+            href: The link's target, exactly as the document has it. Give this or ``text``.
+            timeout: Seconds to wait for the view, and for the link to appear in it.
+            mode: ``"native"`` (the default) or ``"synthetic"``, for the click; see
+                :meth:`click`.
+
+        Raises:
+            ValueError: Neither or both of ``text`` and ``href`` were given.
+            TimeoutError: No such link appeared in time; the cause lists the links there are.
+            UnsupportedOperationError: The object is not a rich-text view.
+        """
+        if (text is None) == (href is None):
+            raise ValueError("give the link's text or its href, not both")
+        wanted = f"text={text!r}" if text is not None else f"href={href!r}"
+        timeout = self._session.timeouts.resolve(timeout)
+
+        def find(reveal: int = -1) -> tuple[int, dict]:
+            params: dict[str, Any] = {"handle": self.resolve(timeout=0)}
+            if reveal >= 0:
+                params["reveal"] = reveal
+            found = self._session.call(Cmd.LINKS, params, selector=self._selector)["links"]
+            for index, link in enumerate(found):
+                if (link["text"] == text) if text is not None else (link["href"] == href):
+                    return index, link
+            there = ", ".join(repr(link["text"] or link["href"]) for link in found) or "none"
+            raise ObjectNotFoundError(f"no link with {wanted}; the links are: {there}",
+                                      data={"links": found})
+
+        index, link = retry(find, timeout=timeout, description=f"a link with {wanted}")
+        if not link.get("visible"):
+            _, link = find(reveal=index)
+        self.click(position=(link["x"], link["y"]), timeout=timeout, mode=mode)
 
     def spin(self, steps: int, timeout: float | None = None, mode: str | None = None) -> None:
         """Step a spin box by clicking its arrow buttons.

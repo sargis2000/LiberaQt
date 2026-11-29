@@ -150,6 +150,17 @@ class TimeoutError(LiberaQtError):  # noqa: A001 - intentionally shadows builtin
     """A wait or an agent command exceeded its deadline."""
 
 
+class FetchError(LiberaQtError):
+    """A URL or document the application opened could not be read at all.
+
+    No such file, no route to the host, or no answer in time. A server that answers with an
+    error status is not this: that is a :class:`~liberaqt.desktop.Page` whose ``status`` says so.
+    """
+
+    # The same request a moment later meets the same missing file or dead host.
+    retryable = False
+
+
 class IdleTimeoutError(TimeoutError):
     """The application did not go idle in time -- after an action, once the action was done.
 

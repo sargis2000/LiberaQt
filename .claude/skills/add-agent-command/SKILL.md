@@ -75,6 +75,11 @@ return.
   `registerCommand(QStringLiteral("x.y"), ...)`.
 - **Add any new `.cpp` to `LIBERAQT_SOURCES`** in `agent/CMakeLists.txt`. There is no glob.
 - **Every `#if QT_VERSION` lives in `compat.h`**, never inline in feature code.
+- **MSVC with Qt 5.15 rejects two things MinGW accepts**, so build the Libero ABI
+  (`qt5.15-windows-x86-msvc2019`) before believing a handler compiles: `QStringLiteral` inside a
+  range-`for`'s range expression or a function-local `static` in a lambda (C2280 -- Qt 5's
+  `QStringLiteral` is itself a lambda; hoist the value into a local first), and assigning a brace
+  list to a `QStringList` (C2593, ambiguous; use `<<`).
 - Qt Quick sources compile only when `find_package(Qt Quick Qml)` succeeds; guard Quick work
   behind `LIBERAQT_HAVE_QUICK`.
 

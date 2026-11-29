@@ -40,6 +40,8 @@ constructing one yourself.
 | `app.child_agents`, `app.wait_for_child_agent(timeout=30.0, pid=None)` | agents in child processes that are still running |
 | `app.attach_child(endpoint=None, *, pid=None, object_map=None, timeout=30.0)` | returns an `Application` for that child |
 | `app.close(timeout=5.0)`, `app.kill()` | return the exit code |
+| `with app.expect_opened(timeout=10.0, kind=None, passthrough=False) as opened:` | what the block's actions opened: `opened.value.kind` is `"url"` (handed to a browser or viewer; `.url` is an `OpenedUrl`), `"process"` (a Qt program started as a child; `.child` for `app.attach_child`) or `"window"` (`.window`). Nothing opens in a browser unless `passthrough=True` |
+| `with app.capture_urls(schemes=("http", "https", "file"), passthrough=False) as capture:` | records every URL or document handed to the desktop: `capture.wait(timeout=10.0)` returns the next one, `capture.urls` all of them, `capture.routes` what is intercepted |
 
 ## Window
 
@@ -97,6 +99,7 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.context_menu("Delete", position=None)` | right-click, then choose the entry. `position=(x, y)` right-clicks that point instead of the centre, for a self-painted canvas |
 | `loc.context_menu_entries(path="", position=None)` | right-click, read the menu (or the submenu `path` names), close it unchosen |
 | `loc.options()`, `loc.tabs()` | a combo box's entries, a tab bar's or tab widget's captions, in index order. Read, not clicked |
+| `loc.links()`, `loc.click_link(text=None, *, href=None)` | the hyperlinks in a `QTextBrowser` or `QTextEdit` (`Link(text, href, visible)`), and following one with a real click, scrolled into view first. Not for a `QLabel` |
 | `loc.scroll_into_view()` | only scrolls a `QScrollArea` ancestor; does nothing silently if there is none |
 | `loc.highlight(duration=1.0)` | draws a box around the object, to check you have the right one. Widgets only |
 
@@ -159,6 +162,18 @@ expect(loc, timeout=60).to_have_text("Done")     # or timeout= on the assertion 
 from liberaqt.waits import wait_until
 wait_until(lambda: out_file.exists(), timeout=120, description="export written")   # timeout is required
 ```
+
+## Reading what was opened
+
+```python
+opened = capture.wait()          # an OpenedUrl: .url, .scheme, .via, .local_file, .path
+page = opened.fetch()            # or liberaqt.fetch(url): standard library, no browser
+page.ok, page.status, page.final_url, page.title, page.text, page.content_type
+```
+
+A fetch runs no JavaScript, so assert `page.title` rather than only `page.ok` (some hosts answer
+`200` for a missing page), and treat a `403` from a CDN as unverifiable rather than as a result.
+`FetchError` means there was nothing to read at all: no file, no host, no answer in time.
 
 ## Errors
 

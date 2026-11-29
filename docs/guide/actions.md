@@ -66,6 +66,18 @@ Listing a menu opens it with real clicks, so entries a menu builds as it opens a
 never activates anything: a path that ends at an ordinary entry rather than a submenu is refused
 before the click.
 
+A link in a `QTextBrowser` or `QTextEdit` has no widget of its own, so it is listed and followed
+through the view that holds it -- scrolled into view first if need be, then clicked at the middle
+of its text:
+
+```python
+view.links()                            # [Link(text, href, visible), ...] in reading order
+view.click_link("Release Notes")        # or click_link(href="https://...")
+```
+
+Where the link then goes -- a browser, another program, a page in place -- is what
+[Documentation and links](documentation.md) is about.
+
 ## Native versus synthetic
 
 | | Native (default) | Synthetic |

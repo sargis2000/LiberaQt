@@ -59,6 +59,12 @@ class Cmd:
     ENTRIES = "widget.entries"
     MENU_ENTRIES = "widget.menu_entries"
     CONTEXT_MENU_ENTRIES = "widget.context_menu_entries"
+    LINKS = "widget.links"
+
+    # desktop: what the application hands to a browser or viewer outside itself
+    DESKTOP_CAPTURE_URLS = "desktop.capture_urls"
+    DESKTOP_OPENED_URLS = "desktop.opened_urls"
+    DESKTOP_RELEASE_URLS = "desktop.release_urls"
 
     # quick
     QUICK_FIND_BY_ID = "quick.find_by_id"

@@ -30,10 +30,12 @@ from typing import Any
 
 from . import selectors
 from .application import Application
+from .desktop import Opened, OpenedUrl, Page, UrlCapture, fetch
 from .errors import (
     AgentMismatchError,
     AmbiguousSelectorError,
     ConnectionLostError,
+    FetchError,
     IdleTimeoutError,
     InvalidSelectorError,
     LaunchError,
@@ -59,7 +61,7 @@ __all__ = [
     "ObjectMap", "LiberaQtError", "LaunchError", "AgentMismatchError", "ConnectionLostError",
     "ProtocolError", "SelectorError", "InvalidSelectorError", "ObjectNotFoundError",
     "AmbiguousSelectorError", "StaleObjectError", "NotActionableError", "LiberaQtTimeoutError",
-    "IdleTimeoutError",
+    "IdleTimeoutError", "FetchError", "OpenedUrl", "Opened", "Page", "UrlCapture", "fetch",
     "UnsupportedOperationError", "PROTOCOL_VERSION", "__version__",
 ]
 

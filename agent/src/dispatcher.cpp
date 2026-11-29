@@ -11,6 +11,7 @@
 #include "screenshot.h"
 #include "signal_waiter.h"
 #include "selector_engine.h"
+#include "url_capture.h"
 #include "value_codec.h"
 #include "widget_backend.h"
 
@@ -23,6 +24,7 @@
 #include <QMenuBar>
 #include <QStringList>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QWidget>
 #include <QVariantList>
@@ -531,6 +533,13 @@ void Dispatcher::registerBuiltins()
 
     // What a combo box or a tab bar offers. Read, not clicked: both hold their entries while
     // closed. Menus are different, below.
+    // Links have no widget of their own: this gives each one's click point, so the client can
+    // follow it with an ordinary click, and scrolls one into view first when asked.
+    registerCommand(QStringLiteral("widget.links"), [this](const QVariantMap &params) {
+        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        return WidgetBackend::links(object, params.value(QStringLiteral("reveal"), -1).toInt());
+    });
+
     registerCommand(QStringLiteral("widget.entries"), [this](const QVariantMap &params) {
         QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
         return WidgetBackend::entries(object, params.value(QStringLiteral("kind")).toString());
@@ -705,6 +714,57 @@ void Dispatcher::registerBuiltins()
         const QString handle = params.value(QStringLiteral("handle")).toString();
         QVariantMap out;
         out.insert(QStringLiteral("exists"), m_registry.resolveOrNull(handle) != nullptr);
+        return out;
+    });
+
+    // Stands in as QDesktopServices' handler for these schemes, so every URL the application
+    // opens through it -- a help page, a web link, a local document -- is recorded rather than
+    // (or, with passthrough, as well as) handed to the desktop. See url_capture.h for what this
+    // can and cannot see.
+    registerCommand(QStringLiteral("desktop.capture_urls"),
+                    [](const QVariantMap &params) -> QVariant {
+        const QRegularExpression schemeSyntax(QStringLiteral("^[a-z][a-z0-9+.-]*$"));
+        QStringList schemes;
+        // Not inside the for statement: Qt 5's QStringLiteral is a lambda, which MSVC cannot
+        // compile in a range-for's range expression (C2280).
+        const QVariantList requested = params.value(QStringLiteral("schemes")).toList();
+        for (const QVariant &value : requested) {
+            const QString scheme = value.toString().trimmed().toLower();
+            if (!schemeSyntax.match(scheme).hasMatch()) {
+                throw CommandError(ErrorCode::InvalidParams,
+                                   QStringLiteral("'%1' is not a URL scheme; give it without "
+                                                  "the colon, e.g. 'https'")
+                                       .arg(value.toString()));
+            }
+            if (!schemes.contains(scheme))
+                schemes << scheme;
+        }
+        if (schemes.isEmpty())
+            schemes << QStringLiteral("http") << QStringLiteral("https") << QStringLiteral("file");
+        const bool passthrough = params.value(QStringLiteral("passthrough")).toBool();
+        QVariantMap out;
+        out.insert(QStringLiteral("routes"), UrlCapture::instance().start(schemes, passthrough));
+        out.insert(QStringLiteral("schemes"), schemes);
+        out.insert(QStringLiteral("passthrough"), passthrough);
+        return out;
+    });
+
+    registerCommand(QStringLiteral("desktop.opened_urls"),
+                    [](const QVariantMap &params) -> QVariant {
+        UrlCapture &capture = UrlCapture::instance();
+        QVariantMap out;
+        out.insert(QStringLiteral("urls"),
+                   capture.opened(params.value(QStringLiteral("clear")).toBool()));
+        out.insert(QStringLiteral("capturing"), capture.schemes());
+        return out;
+    });
+
+    registerCommand(QStringLiteral("desktop.release_urls"),
+                    [](const QVariantMap &) -> QVariant {
+        UrlCapture &capture = UrlCapture::instance();
+        QVariantMap out;
+        out.insert(QStringLiteral("released"), capture.stop());
+        out.insert(QStringLiteral("urls"), capture.opened(true));
         return out;
     });
 

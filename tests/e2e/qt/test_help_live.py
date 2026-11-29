@@ -1,0 +1,87 @@
+"""Help that opens another Qt application, and captures that let go when they should.
+
+``tests/e2e/libero/test_libero_docs.py`` covers documentation that opens in a browser, through
+both routes the agent intercepts, and in a window inside the application. What it cannot cover
+is the fourth way: help that starts a separate Qt program. Qt Linguist does exactly that --
+``Help > Manual`` launches Qt Assistant -- and Assistant inherits the injection environment, so
+it loads an agent of its own and can be driven too.
+
+The capture's release is pinned here as well, on an application cheap to start: a capture that
+outlived its test would leave the application's links going nowhere, silently.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from liberaqt import LiberaQt, LiberaQtError
+from liberaqt.protocol import Cmd
+from liberaqt.waits import retry
+
+
+@pytest.fixture(scope="module")
+def lq():
+    with LiberaQt(default_timeout=15.0) as driver:
+        yield driver
+
+
+@pytest.fixture(scope="module")
+def linguist(lq, qt_tool):
+    app = lq.launch(str(qt_tool("linguist")), timeout=90.0)
+    app.wait_for_idle(timeout=30.0)
+    if not app.supports(Cmd.DESKTOP_CAPTURE_URLS):
+        pytest.skip("this agent predates desktop.capture_urls; rebuild it")
+    return app
+
+
+def _main(app):
+    return next(w for w in app.windows if w.title.startswith("Qt Linguist"))
+
+
+def test_the_manual_opens_qt_assistant_as_a_child_process(linguist):
+    with linguist.expect_opened(timeout=30.0) as opened:
+        _main(linguist).menu("Help > Manual").trigger()
+    target = opened.value
+    assert target.kind == "process", f"the manual opened a {target.kind}: {target}"
+
+    assistant = linguist.attach_child(target.child)
+    try:
+        assistant.wait_for_window(title="Qt Assistant", timeout=30.0)
+    finally:
+        assistant.close()
+
+
+def test_about_qt_opens_a_window_in_the_application(linguist):
+    with linguist.expect_opened(timeout=15.0) as opened:
+        _main(linguist).menu("Help > About Qt").trigger()
+    target = opened.value
+    assert target.kind == "window", f"About Qt opened a {target.kind}: {target}"
+    try:
+        # Titled after the application -- Linguist passes its own name to QMessageBox::aboutQt --
+        # so it is recognised by what it says, not by its title.
+        texts = [label.text for label in target.window.locator("QLabel").all()]
+        assert any("About Qt" in text for text in texts), texts
+    finally:
+        target.window.close()
+
+
+def test_a_capture_is_released_when_the_block_ends(linguist):
+    with linguist.capture_urls() as capture:
+        assert "QDesktopServices" in capture.routes
+        held = linguist._session.call(Cmd.DESKTOP_OPENED_URLS)["capturing"]
+        assert sorted(held) == ["file", "http", "https"]
+    after = linguist._session.call(Cmd.DESKTOP_OPENED_URLS)["capturing"]
+    assert after == [], f"still capturing {after} after the block"
+
+
+def test_a_capture_is_released_when_its_client_goes_away(lq, linguist):
+    """A test that dies mid-capture must not leave the application's links going nowhere."""
+    port = linguist._session.transport.port
+    linguist.capture_urls()                      # deliberately never released
+    linguist._session.transport.close()
+
+    # The agent accepts one client; the disconnect may take a moment to be noticed.
+    again = retry(lambda: lq.connect(port, token=linguist.token), timeout=10.0,
+                  retry_on=(LiberaQtError, OSError), description="reconnecting to Linguist")
+    held = again._session.call(Cmd.DESKTOP_OPENED_URLS)["capturing"]
+    assert held == [], f"the capture outlived its client: still capturing {held}"

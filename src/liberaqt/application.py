@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
+from .desktop import DEFAULT_SCHEMES, ExpectOpened, UrlCapture
 from .errors import LiberaQtError, UnsupportedOperationError
 from .launcher import AgentEndpoint
 from .protocol import Cmd, Event
@@ -263,6 +264,77 @@ class Application:
             The matching :class:`~liberaqt.window.Window`.
         """
         return self.window(title=title, timeout=timeout)
+
+    # ------------------------------------------------------------------ outside the application
+    def capture_urls(self, schemes: Iterable[str] = DEFAULT_SCHEMES,
+                     passthrough: bool = False) -> UrlCapture:
+        """Record every URL and document the application hands to the desktop.
+
+        A Help menu or a documentation link opens its page in a browser that no agent can see
+        into. While a capture runs, the agent records the hand-off instead -- through
+        ``QDesktopServices`` everywhere, and the Windows shell as well -- and the page can then
+        be read with :meth:`~liberaqt.desktop.OpenedUrl.fetch`. Without ``passthrough`` nothing
+        actually opens, which is what a test on a build machine wants.
+
+        Args:
+            schemes: URL schemes to intercept. ``"file"`` covers documents opened by path too.
+            passthrough: Also let the desktop open each one, as it would have.
+
+        Returns:
+            A started :class:`~liberaqt.desktop.UrlCapture`; use it as a context manager so it
+            is always released.
+
+        Raises:
+            UnsupportedOperationError: The agent predates URL capture.
+
+        Example:
+            Every page a menu opens, read without a browser::
+
+                with app.capture_urls() as capture:
+                    win.menu("Help > Release Notes").trigger()
+                    page = capture.wait().fetch()
+                assert page.ok and "Release Notes" in page.title
+        """
+        return UrlCapture(self._session, schemes, passthrough).start()
+
+    def expect_opened(self, timeout: float = 10.0, *, kind: str | None = None,
+                      schemes: Iterable[str] = DEFAULT_SCHEMES,
+                      passthrough: bool = False) -> ExpectOpened:
+        """Find out what the actions in a ``with`` block opened, whatever it was.
+
+        Documentation opens in one of three ways, and a test should not have to know which in
+        advance: a URL or document handed to the desktop, a Qt application started as a child
+        process (Qt Assistant, say), or a new window inside the application. The block's actions
+        run with a URL capture on, and when the block ends this waits for the first of the
+        three to appear.
+
+        Args:
+            timeout: Seconds to wait after the block.
+            kind: Accept only ``"url"``, ``"process"`` or ``"window"``; any of them when
+                ``None``.
+            schemes: URL schemes to intercept.
+            passthrough: Also let the desktop open a captured URL.
+
+        Returns:
+            An :class:`~liberaqt.desktop.ExpectOpened`, whose ``value`` is the
+            :class:`~liberaqt.desktop.Opened` once the block has ended.
+
+        Raises:
+            TimeoutError: Nothing opened in time. The cause names every place that was watched.
+
+        Example:
+            A help entry, whichever way it opens::
+
+                with app.expect_opened() as opened:
+                    win.menu("Help > Help Topics").trigger()
+                target = opened.value
+                if target.kind == "url":
+                    assert target.url.fetch().title == "Libero SoC Design Suite Help Documentation"
+                elif target.kind == "process":
+                    viewer = app.attach_child(target.child)
+        """
+        return ExpectOpened(self, timeout=timeout, kind=kind, schemes=schemes,
+                            passthrough=passthrough)
 
     # ------------------------------------------------------------------ misc
     def screenshot(self, path: str | None = None) -> bytes:

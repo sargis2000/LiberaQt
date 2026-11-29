@@ -3,6 +3,7 @@
 #include "server.h"
 
 #include "dispatcher.h"
+#include "url_capture.h"
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -71,6 +72,9 @@ void Server::onNewConnection()
     connect(m_client, &QTcpSocket::disconnected, this, [this] {
         m_client = nullptr;
         m_authenticated = false;
+        // A driver that went away mid-capture must not leave the application's links going
+        // nowhere: nobody is left to read what they opened.
+        UrlCapture::releaseIfActive();
     });
 
     sendHello();

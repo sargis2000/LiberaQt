@@ -37,6 +37,12 @@
 #include <QRect>
 #include <QPoint>
 #include <QWidget>
+#include <QVector>
+#include <QTextEdit>
+#include <QTextDocument>
+#include <QTextCursor>
+#include <QTextBlock>
+#include <QScrollBar>
 #include <QWindow>
 
 namespace liberaqt {
@@ -837,6 +843,95 @@ QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params
     out.insert(QStringLiteral("column"), index.column());
     out.insert(QStringLiteral("text"), index.data(Qt::DisplayRole).toString());
     return out;
+}
+
+QVariantMap WidgetBackend::links(QObject *object, int reveal)
+{
+    auto *edit = qobject_cast<QTextEdit *>(object);
+    if (!edit) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("%1 is not a rich-text view (QTextEdit, QTextBrowser), "
+                                          "so it has no links to list")
+                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    }
+
+    // One entry per run of text carrying the same href: a link styled in two places -- bold in
+    // the middle, say -- is two fragments of the document, but one link to a reader.
+    struct Anchor
+    {
+        QString href;
+        QString text;
+        int start;
+        int end;
+    };
+    QVector<Anchor> anchors;
+    QTextDocument *document = edit->document();
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid())
+                continue;
+            const QTextCharFormat format = fragment.charFormat();
+            const QString href = format.isAnchor() ? format.anchorHref() : QString();
+            if (href.isEmpty())
+                continue;
+            const int start = fragment.position();
+            if (!anchors.isEmpty() && anchors.last().href == href && anchors.last().end == start) {
+                anchors.last().text += fragment.text();
+                anchors.last().end = start + fragment.length();
+            } else {
+                anchors.append({href, fragment.text(), start, start + fragment.length()});
+            }
+        }
+    }
+
+    // The middle of a link's middle character, in the viewport: between the caret positions on
+    // either side of it, so the point is on the link rather than on the boundary with the text
+    // before it -- which a one-letter link's own caret position would be.
+    QWidget *viewport = edit->viewport();
+    const auto pointOf = [&](const Anchor &anchor) {
+        QTextCursor cursor(document);
+        cursor.setPosition(anchor.start + (anchor.end - anchor.start - 1) / 2);
+        const QRect before = edit->cursorRect(cursor);
+        cursor.movePosition(QTextCursor::NextCharacter);
+        const QRect after = edit->cursorRect(cursor);
+        const int x = after.top() == before.top() ? (before.left() + after.left()) / 2
+                                                  : before.left() + 2;
+        return QPoint(x, before.center().y());
+    };
+
+    if (reveal >= 0) {
+        if (reveal >= anchors.size()) {
+            throw CommandError(ErrorCode::NotFound,
+                               QStringLiteral("there is no link %1; the view has %2")
+                                   .arg(reveal).arg(anchors.size()));
+        }
+        const QPoint point = pointOf(anchors.at(reveal));
+        if (!viewport->rect().contains(point)) {
+            QScrollBar *vertical = edit->verticalScrollBar();
+            QScrollBar *horizontal = edit->horizontalScrollBar();
+            if (point.y() < 0 || point.y() >= viewport->height())
+                vertical->setValue(vertical->value() + point.y() - viewport->height() / 2);
+            if (point.x() < 0 || point.x() >= viewport->width())
+                horizontal->setValue(horizontal->value() + point.x() - viewport->width() / 2);
+        }
+    }
+
+    QVariantList out;
+    for (const Anchor &anchor : anchors) {
+        const QPoint inViewport = pointOf(anchor);
+        const QPoint inView = viewport->mapTo(edit, inViewport);
+        QVariantMap link;
+        link.insert(QStringLiteral("href"), anchor.href);
+        link.insert(QStringLiteral("text"), anchor.text.simplified());
+        link.insert(QStringLiteral("x"), inView.x());
+        link.insert(QStringLiteral("y"), inView.y());
+        link.insert(QStringLiteral("visible"), viewport->rect().contains(inViewport));
+        out.append(link);
+    }
+    QVariantMap result;
+    result.insert(QStringLiteral("links"), out);
+    return result;
 }
 
 QVariantMap WidgetBackend::entries(QObject *object, const QString &kind)

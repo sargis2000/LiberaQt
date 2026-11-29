@@ -361,6 +361,7 @@ Synthetic delivery skips these checks deliberately.
 | `widget.entries` | `{"handle", "kind": "options"\|"tabs"}` | `{"entries": [{"text", "enabled", "current", "visible"?}]}` |
 | `widget.menu_entries` | `{"window", "path", "mode"?}` | `{"entries": [{"text", "enabled", "checked", "submenu"}]}` |
 | `widget.context_menu_entries` | `{"handle", "path"?, "pos"?}` | `{"entries": [{"text", "enabled", "checked", "submenu"}]}` |
+| `widget.links` | `{"handle", "reveal"?}` | `{"links": [{"href", "text", "x", "y", "visible"}]}` |
 
 `column` accepts an index or a header caption, since a caller thinks in terms of "the Part Number
 column" rather than column 17. `text` lookups search the whole grid, recursively, and call
@@ -418,6 +419,16 @@ with `close()` rather than hiding the recorded menus, since an application is fr
 menu with `QMenu::exec()` and hiding such a menu from inside its own nested loop does not
 dismiss it. So a failed walk does not leave a menu hanging over the next action.
 
+**Following a link.** A hyperlink in a `QTextEdit` or `QTextBrowser` is a run of rich text, not
+a widget, so nothing can resolve to it. `widget.links` reads the document and gives every link
+in reading order -- consecutive fragments with one `href` are one link -- with the point a user
+would click to follow it, in the view's own coordinates: the middle of the link's middle
+character, so a one-letter link is not clicked on its boundary with the text before it.
+`visible` says whether that point is scrolled into view. `"reveal": i` first scrolls link *i*
+into view, as a user would, and the coordinates returned are the ones after scrolling. The
+client then sends an ordinary `input.click` there. Anything else is `unsupported`; a `QLabel`'s
+links are not reachable this way.
+
 #### Addressing a cell
 
 A cell is not a `QObject`, so it cannot hold a handle of its own. `widget.item_rect` returns a
@@ -439,6 +450,43 @@ Given a composite handle as `handle`, `widget.item_rect`, `widget.select_item` a
 `widget.model_data` work **beneath that row**: its children are the rows they count, search and
 read. That is how a client walks down a tree. A row that has gone since its handle was issued is
 `stale`.
+
+### Desktop
+
+What the application hands to a browser, a PDF viewer or a mail client -- a Help menu entry, a
+documentation link -- is out of every agent's reach once it has left, so the agent stands in for
+the hand-off while a capture runs, and records it.
+
+| Command | Params | Result |
+| --- | --- | --- |
+| `desktop.capture_urls` | `{"schemes"?: [..], "passthrough"?: bool}` | `{"schemes", "passthrough", "routes"}` |
+| `desktop.opened_urls` | `{"clear"?: bool}` | `{"urls": [url...], "capturing": [scheme...]}` |
+| `desktop.release_urls` | – | `{"released": [scheme...], "urls": [url...]}` |
+
+Each `url` is `{"url", "scheme", "via", "passed_through", "opened_by_desktop"?, "local_file"?,
+"sequence", "elapsed_ms"}`: `url` percent-encoded, as it would reach a browser; `local_file` the
+path of a `file:` URL in the platform's own form; `via` the route it came by.
+
+`schemes` defaults to `http`, `https` and `file`, lower-case and without the colon; `file` also
+covers a document opened by path rather than by URL. Starting a capture replaces any earlier one
+and what it recorded. Without `passthrough`, nothing opens: the application is told the open
+succeeded. With it, each one is also opened exactly as it would have been, and
+`opened_by_desktop` says whether that worked.
+
+`routes` names what is intercepted:
+
+* `QDesktopServices`, on every platform, through `QDesktopServices::setUrlHandler`. That replaces
+  any handler the application registered for the same scheme, and Qt cannot read one back, so
+  releasing leaves the scheme with none.
+* On Windows, `ShellExecuteA`, `ShellExecuteW`, `ShellExecuteExA` and `ShellExecuteExW`: every
+  loaded module's import table is pointed at a recorder for as long as the capture runs, and
+  restored on release. Only an `open` (or verb-less) call on a URL of a captured scheme, or on a
+  document that is not a program or a folder, is captured. A routine looked up with
+  `GetProcAddress`, or a module loaded after the capture started, is not seen.
+
+A browser started as a program -- `QProcess`, `CreateProcess`, `system("xdg-open ...")` -- is not
+seen on any platform. A capture is released when the client disconnects, so a driver that dies
+mid-capture does not leave the application's links going nowhere.
 
 ### Quick
 

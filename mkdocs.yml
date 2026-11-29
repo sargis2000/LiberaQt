@@ -94,6 +94,7 @@ nav:
       - Waiting and assertions: guide/waiting.md
       - Object maps: guide/object-maps.md
       - Child processes and ABIs: guide/child-processes.md
+      - Documentation and links: guide/documentation.md
       - Running under pytest: guide/pytest.md
       - Command line: guide/cli.md
   - Troubleshooting: troubleshooting.md

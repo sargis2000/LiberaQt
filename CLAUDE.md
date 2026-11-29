@@ -37,8 +37,8 @@ looked right silently broke something, and only the skill says how.
 
 ## Project state — read this before planning work
 
-The Python client is written ahead of the agent. `protocol.Cmd` lists **45** commands;
-`agent/src/dispatcher.cpp` registers **39**. An unregistered command
+The Python client is written ahead of the agent. `protocol.Cmd` lists **49** commands;
+`agent/src/dispatcher.cpp` registers **43**. An unregistered command
 returns `code: "unsupported"`, which maps to `UnsupportedOperationError` (`retryable = False`), so
 the client API for it exists and fails cleanly rather than hanging.
 
@@ -107,7 +107,7 @@ carries the docs. That proves an agent *loads* on every ABI; it says nothing abo
 selectors in depth, which only `tests/e2e/` exercises.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 118, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 152, and says which command asks
 for each part. A marker is never consent, and neither is an option's value
 (`--ignore tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this
 and `tests/unit/test_live_gate.py` pins it with real inner sessions. The first version shipped
@@ -122,10 +122,12 @@ project has had was found. It skips cleanly when the application it needs is abs
 | `tests/e2e/qt/test_selectors_live.py` | Qt Assistant | Every selector rule, operator, pseudo-class, strictness, scoped chaining |
 | `tests/e2e/qt/test_qml_live.py` | qmleasing | The Quick tree, `Window.kind`, and rootless searches across both trees |
 | `tests/e2e/qt/test_docs_examples.py` | Qt Assistant | The getting-started page's code, run as a test so the tutorial cannot rot |
+| `tests/e2e/qt/test_help_live.py` | Qt Linguist | Help that starts another Qt program (`Help > Manual` launches Assistant as a child), a window it opens, and a URL capture released at the end of its block and when its client disconnects |
 | `tests/e2e/libero/test_libero_smartdesign.py` | Libero SoC | Reading/writing a self-painting widget through its slots |
 | `tests/e2e/libero/test_libero_configurator.py` | Libero SoC | Driving an out-of-process dialog through a child agent |
 | `tests/e2e/libero/test_libero_smarttime.py` | Libero SoC | Opening SmartTime from the Design Flow and driving it — a **64-bit** child of a 32-bit parent |
 | `tests/e2e/libero/test_libero_nlview.py` | Libero SoC | Reading a schematic out of an NLview canvas through `call_native` |
+| `tests/e2e/libero/test_libero_docs.py` | Libero SoC | Its documentation, every way in: the six Help entries (through the Windows shell), the Start Page's five web links (through `QDesktopServices`) and three local pages (shown in place), and About; each URL held to what Libero's own status tip or link promises, and each page fetched and its title checked. Read-only, opens no browser; online checks need the network |
 | `tests/e2e/libero/test_libero_selectors.py` | Libero SoC | `:has`, `:parent`, `parent()`, `ancestor()` on a **different ABI** (Qt 5.15, MSVC, 32-bit); read-only |
 | `tests/e2e/libero/test_libero_synthesis.py` | Libero SoC | One end-to-end flow: new project → SmartDesign → import HDL → synthesise. Writes to disk, ~75s |
 | `tests/e2e/libero/test_libero_cores.py` | Libero SoC | Every Catalog core in the vault: instantiate it, promote every pin to the top level, generate the SmartDesign, delete it again. One test, a result per core, with seconds per step; unlicensed and unsupported cores are reported, not failed; if Libero (32-bit) exits mid-run it is relaunched and that core retried once. `LIBERAQT_LIBERO_CORES` picks a subset; `LIBERAQT_LIBERO_DOWNLOAD=1` also downloads the cores missing from the vault. What looks like Libero's own defect goes in `LIBERO_DEFECTS.md` beside it. Writes to disk; long |
@@ -192,11 +194,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 118   everything live
-pytest tests/e2e/qt          #  77   Qt's own tools
-pytest tests/e2e/libero      #  41   Libero SoC
-pytest tests/e2e -m "libero and not writes_disk"   # 10, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 116, all but the synthesis and cores runs
+pytest tests/e2e             # 152   everything live
+pytest tests/e2e/qt          #  81   Qt's own tools
+pytest tests/e2e/libero      #  71   Libero SoC
+pytest tests/e2e -m "libero and not writes_disk"   # 40, the read-only Libero suite
+pytest tests/e2e -m "live and not slow"            # 150, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -253,6 +255,7 @@ not need Qt on `PATH`; it loads its own DLLs from its own directory.
 | `agent_build.py` | Discover installed Qt kits and build an agent from one (`liberaqt agents kits` / `build`) |
 | `agent_install.py` | Fetch, verify and unpack an agent archive (`liberaqt agents install`) |
 | `nlview.py` | Drive an embedded NLview schematic canvas through its own command language |
+| `desktop.py` | What the application hands to a browser or viewer (`capture_urls`, `expect_opened`), and reading that page from Python (`fetch`, `Page`) |
 | `application.py` / `window.py` | Windows, screenshots, geometry, activate, close, event callbacks |
 | `locator.py` | Lazy resolution, chaining, actions, auto-wait retry (by far the biggest module) |
 | `selectors.py` | Parse the selector mini-language into a JSON query |
@@ -284,6 +287,7 @@ the client** (that is what keeps `pytest tests/unit` runnable with no Qt at all)
 | `input_synth` | Mouse/key/touch/wheel, drag-drop, IME text |
 | `menu_walker` | Staged, async walk of a menu path — one click per level |
 | `signal_waiter` | One-shot runtime-named signal connection behind `sync.wait_signal` |
+| `url_capture` | Records URLs the application opens: `QDesktopServices` everywhere, the Windows shell's `ShellExecute*` by patching import tables |
 | `screenshot` | `QWidget::grab`, `QQuickWindow::grabWindow`, PNG encode |
 | `recorder` | Global event filter feeding codegen |
 | `idle_tracker` | "UI settled" heuristic: queue drained, no animations/timers |
@@ -442,6 +446,11 @@ same staged way, read the last one and close it all. Every level is checked to b
 *before* its click (`requireSubmenu`), because clicking an ordinary entry activates it --
 listing "File > Quit" must never quit.
 
+**Following a link is clicking it.** A link in a `QTextBrowser`/`QTextEdit` has no widget, so
+`widget.links` reads the document for each anchor's click point (the middle of its middle
+character, after scrolling it into view when asked) and `click_link()` clicks there natively.
+A `QLabel`'s links are not reachable this way.
+
 `input.set_text` is the deliberate exception: it writes the property, for cheap setup. It refuses
 a read-only widget, because succeeding where a user could not type is a false pass.
 
@@ -466,6 +475,31 @@ retry around the resolution's, so `loc.click()` gives `TimeoutError -> TimeoutEr
 ObjectNotFoundError` while `loc.resolve()` gives `TimeoutError -> ObjectNotFoundError`. Walk to
 the root cause rather than asserting on `exc.value.__cause__`, which is right for only one of
 them. `timeout=0` gives exactly one attempt.
+
+## What the application opens outside itself
+
+Documentation opens in four ways, and `app.expect_opened()` reports whichever happened: a URL
+handed to the desktop (`kind="url"`), a Qt program started as a child (`"process"`), a window
+inside the application (`"window"`) -- and, the fourth, a page shown in place in the
+application's own view, which only that view's text can tell. Rules, each measured:
+
+* **Two routes, because real applications use both.** `QDesktopServices::openUrl` is caught
+  through `setUrlHandler` on every platform. Libero's Help menu goes around Qt entirely --
+  `base.dll` calls `ShellExecuteA` -- so on Windows `url_capture.cpp` also points every loaded
+  module's `shell32` imports at a recorder while a capture runs. Only an "open" of a URL or a
+  non-program document is captured; anything else, and every call while capture is off, goes
+  through untouched. Not seen: a module loaded after the capture started, `GetProcAddress`, and a
+  browser started as a program (`QProcess`, `system("xdg-open")`) -- the Linux shell-out route
+  is not covered yet.
+* **A capture must never outlive its test.** Without passthrough the application's links go
+  nowhere, so the server releases it when the client disconnects (pinned by
+  `test_help_live.py`), and passthrough opens through the real route with a thread-local guard
+  so `QDesktopServices` -> `ShellExecuteW` does not record twice.
+* **A fetched page is the first request, not the rendered page.** No JavaScript runs, so a
+  WebHelp `contextId` cannot be resolved to its topic, and a status of 200 can be a "Content not
+  found" page (onlinedocs does this): assert the title. A 403 from a CDN's bot protection is
+  reported as unverifiable and skipped -- never worked around, and probing for a way around it is
+  refused by this session's permissions.
 
 ## pytest plugin
 

@@ -77,6 +77,13 @@ public:
     // current, ...}]}.
     static QVariantMap entries(QObject *object, const QString &kind);
 
+    // The hyperlinks in a rich-text view (QTextEdit, QTextBrowser), in document order, each with
+    // the point a user would click to follow it, in the view's own coordinates:
+    // {"links": [{href, text, x, y, visible}]}. A link has no widget of its own, so this is the
+    // only way to aim at one. With `reveal` >= 0, link `reveal` is first scrolled into view, as
+    // a user would scroll to it; the coordinates returned are the ones after scrolling.
+    static QVariantMap links(QObject *object, int reveal);
+
     // Splits "o17~0/4~2" into its parts: the view, the chain of rows from the root down to the
     // item, and the column. A chain rather than a single row because a tree keeps children under
     // their parent, so "row 4" is meaningless without knowing whose row 4 it is.

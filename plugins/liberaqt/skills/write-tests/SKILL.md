@@ -257,5 +257,11 @@ checklist for each error type.
   has its own agent. Reach it with `app.wait_for_child_agent()` and then
   `app.attach_child(endpoint)`. A child process can outlive the application, so terminate it in
   your fixture teardown if necessary.
+- **Documentation, Help menus and links.** What they open is usually outside the application.
+  Wrap the action in `with app.expect_opened() as opened:` and check `opened.value.kind`: a
+  `"url"` is captured rather than opened (no browser tab appears), and `opened.value.url.fetch()`
+  reads the page so you can assert its `title`; a `"process"` is a Qt program you can
+  `app.attach_child()`; a `"window"` is a dialog in the application. A link inside a
+  `QTextBrowser` is followed with `view.click_link("its text")`.
 - **QML.** Locators find Quick items and can read their properties. Input is only partly
   supported: see [references/limitations.md](references/limitations.md) before writing a QML test.

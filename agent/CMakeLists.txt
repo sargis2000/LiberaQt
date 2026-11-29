@@ -37,6 +37,7 @@ set(LIBERAQT_SOURCES
   src/recorder.cpp
   src/idle_tracker.cpp
   src/signal_waiter.cpp
+  src/url_capture.cpp
   src/value_codec.cpp
 )
 

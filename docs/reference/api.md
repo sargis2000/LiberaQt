@@ -25,6 +25,21 @@ The largest surface, and the one you use most.
 
 ::: liberaqt.locator.Locator
 
+## What the application opens
+
+What a Help entry or a link hands to the desktop, and reading the page it points at. See
+[Documentation and links](../guide/documentation.md).
+
+::: liberaqt.desktop
+    options:
+      members:
+        - OpenedUrl
+        - Opened
+        - Page
+        - UrlCapture
+        - ExpectOpened
+        - fetch
+
 ## Assertions
 
 ::: liberaqt.expect.expect
