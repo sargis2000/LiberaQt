@@ -133,8 +133,10 @@ win.menu("View > Zoom In").trigger()      # fails: no such entry
 When it fails, the agent lists what really is there, so you rarely have to go looking:
 
 ```
-no menu entry 'Zoom In' under View ; there is: Zoom in, Zoom out, Normal Size, Contents, ...
+no menu entry 'Zoom In' under View; there is: Zoom in, Zoom out, Normal Size, Contents, ...
 ```
+
+To look before you write the path, ask the menu: `win.menu("View").entries()`.
 
 ## Step 5 — the gotcha worth learning early
 

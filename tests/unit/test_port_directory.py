@@ -17,11 +17,24 @@ directory is a list of every agent in the process tree, which is what makes an o
 dialog reachable at all.
 """
 
+import os
+import subprocess
+import sys
 import time
 
 import pytest
 
+from liberaqt import launcher
 from liberaqt.launcher import AgentEndpoint, LaunchedProcess, build_environment, read_endpoints
+
+
+@pytest.fixture(autouse=True)
+def _fake_pids_are_running(monkeypatch):
+    """The pids these tests publish (1000, 2000, ...) are made up, so call them all running.
+
+    The tests about processes that have exited override this for the pids they need dead.
+    """
+    monkeypatch.setattr(launcher, "pid_alive", lambda pid: True)
 
 
 class FakeAgentBuild:
@@ -153,6 +166,46 @@ def test_terminate_removes_the_whole_directory(tmp_path):
     _publish(tmp_path, 2000, 62158)
     LaunchedProcess(FakePopen(pid=1000, returncode=0), 62118, "tok", [], tmp_path).terminate()
     assert not tmp_path.exists()
+
+
+# ------------------------------------------------------------------ children that have exited
+
+
+def test_a_child_that_exited_is_not_listed(tmp_path, monkeypatch):
+    """A port file outlives its process: the agent never deletes it, and a killed one could not.
+
+    Measured on Libero, driving one core configurator after another: once the first
+    ``coreconfig.exe`` had closed, ``child_agents`` still listed it, and
+    ``wait_for_child_agent()`` handed that dead endpoint straight back for the next core,
+    instantly, instead of waiting for the configurator that was still starting.
+    """
+    _publish(tmp_path, 1000, 62118)
+    _publish(tmp_path, 2000, 62158, age=5.0)   # the first configurator, closed since
+    _publish(tmp_path, 3000, 62199)
+    monkeypatch.setattr(launcher, "pid_alive", lambda pid: pid != 2000)
+    proc = LaunchedProcess(FakePopen(pid=1000), 62118, "tok", [], tmp_path)
+
+    assert proc.child_agents() == [AgentEndpoint(3000, 62199)]
+
+
+def test_an_exited_childs_port_file_is_removed(tmp_path, monkeypatch):
+    """So a later process that happens to reuse the pid cannot inherit the dead one's port."""
+    _publish(tmp_path, 1000, 62118)
+    _publish(tmp_path, 2000, 62158)
+    monkeypatch.setattr(launcher, "pid_alive", lambda pid: pid != 2000)
+    LaunchedProcess(FakePopen(pid=1000), 62118, "tok", [], tmp_path).child_agents()
+
+    assert not (tmp_path / "2000.port").exists()
+    assert (tmp_path / "1000.port").exists()
+
+
+def test_pid_alive_tells_a_running_process_from_one_that_exited(monkeypatch):
+    monkeypatch.undo()                  # the real check, not the autouse stand-in
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished.wait()
+
+    assert launcher.pid_alive(os.getpid())
+    assert not launcher.pid_alive(finished.pid)
 
 
 # ------------------------------------------------------------------ waiting for a child

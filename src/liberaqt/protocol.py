@@ -56,6 +56,9 @@ class Cmd:
     MENU_TRIGGER = "widget.menu_trigger"
     CONTEXT_MENU = "widget.context_menu"
     TAB_SELECT = "widget.tab_select"
+    ENTRIES = "widget.entries"
+    MENU_ENTRIES = "widget.menu_entries"
+    CONTEXT_MENU_ENTRIES = "widget.context_menu_entries"
 
     # quick
     QUICK_FIND_BY_ID = "quick.find_by_id"

@@ -4,9 +4,12 @@
 
 #include "dispatcher.h"
 
+#include <QList>
 #include <QPoint>
 #include <QStringList>
+#include <QVariantList>
 
+class QAction;
 class QComboBox;
 class QMenuBar;
 class QWidget;
@@ -38,6 +41,23 @@ void selectComboEntry(QComboBox *combo, int index,
 // genuinely opening it. A wrong entry name fails listing what the menu really offers, which
 // doubles as the way to discover an unfamiliar application's context menus.
 void walkContextMenu(QWidget *target, const QPoint &point, const QStringList &path,
+                     Dispatcher::Resolver resolve, Dispatcher::Rejecter reject);
+
+// What a menu offers as a user sees it: every visible entry that is not a separator, as
+// {text, enabled, checked, submenu}, accelerators removed.
+QVariantList entriesOf(const QList<QAction *> &actions);
+
+// Open `path` the way walkMenu does -- a real click per level -- then read the menu the last
+// click opened, close everything, and resolve with {"entries": [...]}. Listing is opening: a menu
+// that builds its entries in aboutToShow has nothing to read until it is on screen. Every level
+// must be a submenu, and is checked *before* it is clicked, because clicking an ordinary entry
+// would activate it. An empty path lists the menu bar itself, which needs no click at all.
+void listMenu(QMenuBar *bar, const QStringList &path,
+              Dispatcher::Resolver resolve, Dispatcher::Rejecter reject);
+
+// Right-click `point` inside `target`, click down into `path` (empty: the menu itself), read the
+// menu, and close it all without choosing anything; resolves with {"entries": [...]}.
+void listContextMenu(QWidget *target, const QPoint &point, const QStringList &path,
                      Dispatcher::Resolver resolve, Dispatcher::Rejecter reject);
 
 } // namespace menu_walker

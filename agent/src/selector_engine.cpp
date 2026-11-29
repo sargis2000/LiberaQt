@@ -2,7 +2,9 @@
 // Copyright 2026 Sargis Khachatryan
 #include "selector_engine.h"
 
-#include <QSet>
+#include <QVector>
+
+#include <algorithm>
 
 #include "object_registry.h"
 
@@ -105,16 +107,18 @@ bool SelectorEngine::matchesType(const QObject *object, const Step &step)
     return false;
 }
 
+QString SelectorEngine::attrValue(const QObject *object, const QString &key)
+{
+    if (key == QLatin1String("text"))
+        return displayText(object);
+    if (key == QLatin1String("objectName"))
+        return object->objectName();
+    return object->property(key.toUtf8().constData()).toString();
+}
+
 bool SelectorEngine::matchesAttr(const QObject *object, const Attr &attr)
 {
-    QString actual;
-    if (attr.key == QLatin1String("text"))
-        actual = displayText(object);
-    else if (attr.key == QLatin1String("objectName"))
-        actual = object->objectName();
-    else
-        actual = object->property(attr.key.toUtf8().constData()).toString();
-
+    const QString actual = attrValue(object, attr.key);
     const QString &expected = attr.value;
     if (attr.op == QLatin1String("="))
         return actual.simplified() == expected.simplified();
@@ -288,16 +292,63 @@ QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, i
     return current;
 }
 
+namespace {
+
+// Case-insensitive edit distance: how far a near miss's value is from the one asked for.
+int editDistance(const QString &a, const QString &b)
+{
+    const QString x = a.toCaseFolded();
+    const QString y = b.toCaseFolded();
+    QVector<int> row(y.size() + 1);
+    for (int j = 0; j <= y.size(); ++j)
+        row[j] = j;
+    for (int i = 1; i <= x.size(); ++i) {
+        int diagonal = row[0];
+        row[0] = i;
+        for (int j = 1; j <= y.size(); ++j) {
+            const int above = row[j];
+            const int substitute = diagonal + (x.at(i - 1) == y.at(j - 1) ? 0 : 1);
+            row[j] = qMin(qMin(above + 1, row[j - 1] + 1), substitute);
+            diagonal = above;
+        }
+    }
+    return row[y.size()];
+}
+
+// 0 for the same text, 1 for nothing in common.
+double textDistance(const QString &actual, const QString &wanted)
+{
+    const auto longest = qMax(actual.size(), wanted.size());
+    return longest == 0 ? 0.0 : double(editDistance(actual, wanted)) / double(longest);
+}
+
+// Past this many candidates the ranking stops reading more. A type as broad as QWidget matches
+// thousands of objects in a real application, and a not-found error must not take seconds to
+// explain itself.
+constexpr int MaxCandidates = 1000;
+
+struct Candidate
+{
+    QObject *object = nullptr;
+    QStringList failed;
+    double distance = 0.0;
+};
+
+} // namespace
+
 QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root, int limit)
 {
     QVariantList result;
     if (selector.steps.isEmpty())
         return result;
 
-    // Relax the last step to type-only, then report what we found and how it differed.
+    // Relax the last step to its type alone, find what that matches, then rank every candidate
+    // by the predicates it fails and how far off it is. Ranking is the point: taking the first
+    // few in tree order listed Assistant's first five tool buttons for `text='Zoom inn'`, and
+    // never the "Zoom in" button that was the 23rd.
+    const Step wanted = selector.steps.last();
     Selector relaxed = selector;
     Step &last = relaxed.steps.last();
-    const QList<Attr> droppedAttrs = last.attrs;
     last.attrs.clear();
     last.states.clear();
     last.objectName.clear();
@@ -305,40 +356,81 @@ QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root,
     last.has.reset();
     last.parent.reset();
 
-    QObjectList candidates = find(relaxed, root, limit);
+    QObjectList found = find(relaxed, root, 0);
 
     // Relaxing everything *except* the type means a typo'd type relaxes to itself and finds
     // nothing -- so the best diagnostic in the product switched off for the commonest mistake
-    // of all. "QPushButtonn" reported no near misses while "QDockWidget#IndexWindw" reported a
-    // perfect list. When the type alone matches nothing, drop it too and show what is actually
-    // there, which turns "no such thing" into "did you mean one of these".
-    if (candidates.isEmpty() && !last.type.isEmpty() && last.type != QStringLiteral("*")) {
-        Selector anyType = relaxed;
-        anyType.steps.last().type.clear();
-        QSet<QString> seen;
-        for (QObject *candidate : find(anyType, root, -1)) {
-            const QString className = QString::fromUtf8(candidate->metaObject()->className());
-            if (seen.contains(className))
-                continue;
-            seen.insert(className);
-            candidates.append(candidate);
-            if (candidates.size() >= limit)
-                break;
+    // of all. When the type alone matches nothing, drop it too; the ranking then puts the
+    // nearest class names first, so "QPushButtonn" leads with the QPushButtons.
+    bool typeDropped = false;
+    if (found.isEmpty() && !last.type.isEmpty() && last.type != QStringLiteral("*")) {
+        last.type.clear();
+        found = find(relaxed, root, 0);
+        typeDropped = true;
+    }
+    if (found.size() > MaxCandidates)
+        found = found.mid(0, MaxCandidates);
+
+    QVector<Candidate> ranked;
+    ranked.reserve(found.size());
+    for (QObject *object : found) {
+        Candidate candidate;
+        candidate.object = object;
+        if (typeDropped) {
+            candidate.failed.append(QStringLiteral("type"));
+            candidate.distance +=
+                textDistance(QString::fromUtf8(object->metaObject()->className()), wanted.type);
         }
+        // `#name` is held apart from the attributes, so it used to be dropped without ever
+        // being reported: a typo'd `#name` listed every candidate with no failed predicate.
+        if (!wanted.objectName.isEmpty() && object->objectName() != wanted.objectName) {
+            candidate.failed.append(QStringLiteral("objectName"));
+            candidate.distance += textDistance(object->objectName(), wanted.objectName);
+        }
+        for (const Attr &attr : wanted.attrs) {
+            if (attr.key.startsWith(QLatin1String("__")) || matchesAttr(object, attr))
+                continue;
+            candidate.failed.append(attr.key);
+            const bool literal = attr.op == QLatin1String("=") || attr.op == QLatin1String("*=")
+                                 || attr.op == QLatin1String("^=")
+                                 || attr.op == QLatin1String("$=");
+            candidate.distance += literal ? textDistance(attrValue(object, attr.key).simplified(),
+                                                         attr.value.simplified())
+                                          : 1.0;
+        }
+        for (const QString &state : wanted.states) {
+            if (!matchesState(object, state)) {
+                candidate.failed.append(QLatin1Char(':') + state);
+                candidate.distance += 1.0;
+            }
+        }
+        if (wanted.has && !matchesHas(object, wanted)) {
+            candidate.failed.append(QStringLiteral(":has"));
+            candidate.distance += 1.0;
+        }
+        if (wanted.parent && !matchesParent(object, wanted)) {
+            candidate.failed.append(QStringLiteral(":parent"));
+            candidate.distance += 1.0;
+        }
+        ranked.append(candidate);
     }
 
-    for (QObject *candidate : candidates) {
+    // Fewest failed predicates first, then the nearest values; stable, so ties keep tree order.
+    std::stable_sort(ranked.begin(), ranked.end(), [](const Candidate &a, const Candidate &b) {
+        if (a.failed.size() != b.failed.size())
+            return a.failed.size() < b.failed.size();
+        return a.distance < b.distance;
+    });
+
+    for (const Candidate &candidate : ranked) {
+        if (limit > 0 && result.size() >= limit)
+            break;
         QVariantMap entry;
         entry.insert(QStringLiteral("class"),
-                     QString::fromUtf8(candidate->metaObject()->className()));
-        entry.insert(QStringLiteral("objectName"), candidate->objectName());
-        entry.insert(QStringLiteral("text"), displayText(candidate));
-        QStringList failed;
-        for (const Attr &attr : droppedAttrs) {
-            if (!matchesAttr(candidate, attr))
-                failed.append(attr.key);
-        }
-        entry.insert(QStringLiteral("failed_predicates"), failed);
+                     QString::fromUtf8(candidate.object->metaObject()->className()));
+        entry.insert(QStringLiteral("objectName"), candidate.object->objectName());
+        entry.insert(QStringLiteral("text"), displayText(candidate.object));
+        entry.insert(QStringLiteral("failed_predicates"), candidate.failed);
         result.append(entry);
     }
     return result;

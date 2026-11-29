@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .protocol import Cmd
+from .waits import settle
 
 if TYPE_CHECKING:
     from .session import Session
@@ -49,7 +50,7 @@ class Mouse:
         self._session.call(Cmd.CLICK, self._params(pos=[x, y], button=button,
                                                    modifiers=modifiers or [], count=count,
                                                    mode=mode))
-        self._session.wait_for_idle()
+        settle(self._session, f"{Cmd.CLICK} at ({x}, {y})")
 
     def move(self, x: int, y: int, mode: str | None = None) -> None:
         """Move the pointer without pressing anything.
@@ -95,7 +96,7 @@ class Mouse:
         """
         self._session.call(Cmd.DRAG, self._params(from_pos=list(from_xy), to_pos=list(to_xy),
                                                   steps=steps, mode=mode))
-        self._session.wait_for_idle()
+        settle(self._session, f"{Cmd.DRAG} from {from_xy} to {to_xy}")
 
     def wheel(self, x: int, y: int, dx: int = 0, dy: int = 0,
               mode: str | None = None) -> None:
@@ -109,7 +110,7 @@ class Mouse:
             mode: ``"native"`` or ``"synthetic"`` for this call only.
         """
         self._session.call(Cmd.WHEEL, self._params(pos=[x, y], dx=dx, dy=dy, mode=mode))
-        self._session.wait_for_idle()
+        settle(self._session, f"{Cmd.WHEEL} at ({x}, {y})")
 
     def _params(self, **kw) -> dict:
         """Command parameters, dropping a `mode` that was not asked for.

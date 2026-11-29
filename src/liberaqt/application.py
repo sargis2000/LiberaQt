@@ -55,6 +55,9 @@ class Application:
         configurator is a separate ``coreconfig.exe``, invisible to this application's agent
         because it is a different process entirely, and reachable only through its own.
 
+        Only processes still running are listed. A child that has exited -- a configurator
+        whose OK was pressed -- drops out, although the port file it wrote is left behind.
+
         Empty when this application was attached rather than launched -- there is no process
         tree of ours to look in.
         """
@@ -62,10 +65,11 @@ class Application:
 
     def wait_for_child_agent(self, timeout: float = 30.0,
                              pid: int | None = None) -> AgentEndpoint:
-        """Wait for a child process to publish an agent, and return it.
+        """Wait for a running child process to publish an agent, and return it.
 
         Spawning one is not instant -- Libero's configurator takes several seconds to come up --
-        so polling beats a fixed sleep.
+        so polling beats a fixed sleep. A child that has exited is never returned: once one
+        configurator has closed, the next wait is for the next one, not the one that closed.
 
         Args:
             timeout: Seconds to wait.

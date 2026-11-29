@@ -30,8 +30,9 @@ for window in child.windows:
 child.window(title="Configurator").locator("QPushButton[text='OK']").click()
 ```
 
-`app.child_agents` lists every agent in the process tree that is not the one you launched. The
-same inherited token authenticates all of them.
+`app.child_agents` lists every agent in the process tree that is not the one you launched and is
+still running: once a configurator closes it drops out, so the next `wait_for_child_agent()` waits
+for the next one. The same inherited token authenticates all of them.
 
 ```python
 for endpoint in app.child_agents:

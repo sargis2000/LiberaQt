@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from .protocol import Cmd
+from .waits import settle
 
 if TYPE_CHECKING:
     from .session import Session
@@ -67,7 +68,7 @@ class Keyboard:
                 default set by :meth:`~liberaqt.application.Application.set_input_mode`.
         """
         self._session.call(Cmd.KEY, self._params(key=key, count=count, mode=mode))
-        self._session.wait_for_idle()
+        settle(self._session, f"{Cmd.KEY} {key!r}")
 
     def type(self, text: str, delay: float = 0.0, mode: str | None = None) -> None:
         """Type text character by character, then wait for the UI to settle.
@@ -89,7 +90,7 @@ class Keyboard:
                     Cmd.TYPE_TEXT,
                     self._params(text=value, delay_ms=int(delay * 1000), mode=mode),
                 )
-        self._session.wait_for_idle()
+        settle(self._session, f"typing {text!r}")
 
     def down(self, key: str, mode: str | None = None) -> None:
         """Press a key and hold it.

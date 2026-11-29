@@ -2,11 +2,13 @@
 
 import json
 import socket
+import struct
 import threading
+import time
 
 import pytest
 
-from liberaqt.errors import LiberaQtError, ObjectNotFoundError
+from liberaqt.errors import ConnectionLostError, LiberaQtError, ObjectNotFoundError
 from liberaqt.protocol import PROTOCOL_VERSION
 from liberaqt.transport import Transport
 
@@ -115,3 +117,75 @@ def test_history_is_bounded(agent):
         t.call("session.ping")
     assert len(t.history) <= 10
     t.close()
+
+
+# ------------------------------------------------------------------ losing the agent mid-call
+
+
+class DroppingAgent(FakeAgent):
+    """Says hello, then drops the connection on the first request instead of answering.
+
+    ``reset`` aborts it (RST: WinError 10054 on Windows, ECONNRESET elsewhere), which is what a
+    process that exits mid-request looks like; otherwise it closes cleanly.
+    """
+
+    def __init__(self, reset: bool):
+        self.reset = reset
+        super().__init__()
+
+    def _serve(self):
+        conn, _ = self._server.accept()
+        conn.sendall(json.dumps({
+            "type": "hello", "protocol": PROTOCOL_VERSION, "agent": "test",
+            "qt": "6.7.0", "platform": "linux", "pid": 1,
+        }).encode() + b"\n")
+        buf = b""
+        while b'"cmd"' not in buf:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return
+            buf += chunk
+        if self.reset:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        conn.close()
+
+
+@pytest.mark.parametrize("reset", [True, False], ids=["reset", "closed"])
+def test_losing_the_agent_mid_call_is_always_connection_lost(reset):
+    """One event, one exception type.
+
+    Measured on Libero, clicking OK in a core configurator -- which closes the configurator
+    before it can reply: the same click raised ``ConnectionLostError`` on some runs and
+    ``LiberaQtError: [internal] [WinError 10054]`` on others, depending on which side of the
+    race the reader thread was on. Code catching the first missed the second.
+    """
+    agent = DroppingAgent(reset=reset)
+    t = Transport(port=agent.port, token="tok")
+    t.connect()
+    with pytest.raises(ConnectionLostError):
+        t.call("input.click", {"handle": "o1"}, timeout=5.0)
+    t.close()
+
+
+def test_a_call_racing_a_dead_reader_fails_at_once_rather_than_timing_out(monkeypatch):
+    """The reader can die between the connection check and the request being registered.
+
+    The request is then in nobody's pending table, so nothing ever answers it and the caller
+    used to sit out its whole timeout before reporting a TimeoutError -- a third exception type
+    for the same lost connection.
+    """
+    t = Transport(port=1, token="tok")
+
+    class AcceptsAnything:
+        def sendall(self, data):
+            pass
+
+    t._sock = AcceptsAnything()
+    t._failure = ConnectionResetError(10054, "reset")
+    t._closed.set()
+    monkeypatch.setattr(Transport, "is_connected", property(lambda self: True))
+
+    started = time.monotonic()
+    with pytest.raises(ConnectionLostError):
+        t.call("session.ping", timeout=2.0)
+    assert time.monotonic() - started < 1.0

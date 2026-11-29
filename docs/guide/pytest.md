@@ -74,8 +74,9 @@ def test_a_dock_is_present(app):
     `app.capabilities`, or to reach a second window.
 
 !!! note "These are built around a *single* configured executable"
-    A suite that drives several different applications in one session has to build its own
-    fixtures on top of `LiberaQt` directly. That is a deliberate limit, not an oversight.
+    That is a deliberate limit, not an oversight. A suite that drives several different
+    applications in one session builds its own fixtures on the `liberaqt` fixture, which
+    launches any executable: see [Writing your own fixtures](#writing-your-own-fixtures).
 
 ## Command-line options
 
@@ -121,23 +122,29 @@ be uploaded as a CI artifact, and while an application is running that token is 
 
 ## Writing your own fixtures
 
-For anything the built-ins do not cover, use `LiberaQt` directly:
+For anything the built-ins do not cover, build on the `liberaqt` fixture. It is the session's
+driver and launches any executable, and an application launched through it gets the failure
+diagnostics above and honours `--liberaqt-timeout`, `--liberaqt-slowmo` and
+`--liberaqt-input-mode`:
 
 ```python
 import pytest
-from liberaqt import LiberaQt, LiberaQtError
+from liberaqt import LiberaQtError
 
 @pytest.fixture(scope="module")
-def configured_app():
-    with LiberaQt(default_timeout=20.0) as lq:
-        app = lq.launch(EXE, timeout=240.0, object_map="objects.yaml")
-        app.set_input_mode("native")
-        try:
-            app.wait_for_window(title="Update", timeout=30).obj("startup.dismiss").click()
-        except LiberaQtError:
-            pass                       # the prompt does not always appear
-        yield app
+def configured_app(liberaqt):
+    app = liberaqt.launch(EXE, timeout=240.0, object_map="objects.yaml")
+    try:
+        app.wait_for_window(title="Update", timeout=30).obj("startup.dismiss").click()
+    except LiberaQtError:
+        pass                       # the prompt does not always appear
+    yield app
+    app.close()
 ```
+
+A fixture that constructs its own `LiberaQt()` also works, but the plugin cannot see it: a
+failure leaves nothing in `liberaqt-trace/`, and none of the command-line options apply. For a
+slow application, raise the default with `timeout = 20.0` in `liberaqt.toml` rather than in code.
 
 !!! warning "A fixture *error* escapes an `xfail` marker"
     Only call-phase failures are covered by `xfail`. A fixture that raises will fail the test

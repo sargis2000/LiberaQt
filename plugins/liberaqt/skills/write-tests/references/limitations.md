@@ -83,7 +83,7 @@ nothing. Use real property names, which `loc.properties()` lists, such as `[acce
 
 Every action waits for "idle", which in 0.1.x means only that the event loop has caught up.
 Running `QPropertyAnimation`s, sliding panels and expanding trees are **not** detected, although
-parts of the documentation say they are. After an action that starts an animation, assert the
+the documentation shipped with early 0.1.0 builds says they are. After an action that starts an animation, assert the
 final state with `expect(...)` rather than reading geometry or acting on something that is still
 moving.
 
@@ -105,18 +105,20 @@ whichever window is active instead. Take screenshots while the window is open.
 
 `expect(win)` returns a different assertion object from `expect(loc)`. It has only
 `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).to_be_visible()` and
-`expect(dlg).not_...` both raise `AttributeError`. After a window closes, `dlg.exists` and
-`dlg.is_visible` raise `StaleObjectError` rather than returning `False`. To assert that a window
-has gone, wait on `app.windows` as shown in the `write-tests` skill. To assert on what is inside a
-window, use a locator: `expect(dlg.locator("QPushButton#ok")).to_be_visible()`.
+`expect(dlg).not_...` both raise `AttributeError`. After a window closes, `dlg.is_visible` raises
+`StaleObjectError` rather than returning `False`; `dlg.exists` returns `False` (early 0.1.0 builds
+raise there too). To assert that a window has gone, wait on `dlg.exists` as shown in the
+`write-tests` skill. To assert on what is inside a window, use a locator:
+`expect(dlg.locator("QPushButton#ok")).to_be_visible()`.
 
 **Fixed yet?** `hasattr(expect(win), "not_")`.
 
-## Waiting and enumeration gaps
+## Waiting gaps
 
-- **Menus never retry**, and there is no call that lists menu entries, tab captions or combo box
-  entries. When a path is wrong, the error message lists the entries that do exist; that is the
-  only way to enumerate them.
+- **Menus never retry.** When a path is wrong, the error message lists the entries that do exist.
+  To look first, list them: `win.menu("View").entries()`, `row.context_menu_entries()`,
+  `bar.tabs()`, `combo.options()`. Early 0.1.0 builds have none of these, and there the error
+  message is the only enumeration.
 - **Actionability names whatever covers the target, but does not click around it.** The check
   always probes the widget's own interaction point (its centre, or a checkbox's indicator), and
   `click(position=...)` does not change which point is checked. Close or move the covering widget.

@@ -113,8 +113,10 @@ those cases the message is the whole diagnosis and lists what *was* there. Clien
 it in favour of a selector-shaped message of their own.
 
 Errors always carry `data.context` with the selector and, for `not_found`, `data.near_misses`:
-a short list of candidates that matched some but not all predicates. This is what makes failures
-debuggable without re-running under a spy.
+a short list of candidates that matched some but not all predicates, closest first -- fewest
+failed predicates, then the nearest values -- each naming the predicates it failed (`objectName`
+for a `#name`, `type` when no object has the type at all, `:visible` for a state). This is what
+makes failures debuggable without re-running under a spy.
 
 ## 3. Command surface (v1)
 
@@ -355,7 +357,10 @@ Synthetic delivery skips these checks deliberately.
 | `widget.select_item` | `{"handle", "text"\|"row"\|"index", "column"?, "mode"?}` | `{"row", "column", "text"}` (`{"index", "text"}` for a combo box) |
 | `widget.menu_trigger` | `{"window", "path", "probe"?, "mode"?}` | `{"enabled", "checked", "text", "clicked"\|"queued"}` |
 | `widget.tab_select` | `{"handle", "text"\|"index", "mode"?}` | `{"index"}` |
-| `widget.context_menu` | `{"handle", "path"}` | `{"enabled", "checked", "text", "clicked"}` |
+| `widget.context_menu` | `{"handle", "path", "pos"?}` | `{"enabled", "checked", "text", "clicked"}` |
+| `widget.entries` | `{"handle", "kind": "options"\|"tabs"}` | `{"entries": [{"text", "enabled", "current", "visible"?}]}` |
+| `widget.menu_entries` | `{"window", "path", "mode"?}` | `{"entries": [{"text", "enabled", "checked", "submenu"}]}` |
+| `widget.context_menu_entries` | `{"handle", "path"?, "pos"?}` | `{"entries": [{"text", "enabled", "checked", "submenu"}]}` |
 
 `column` accepts an index or a header caption, since a caller thinks in terms of "the Part Number
 column" rather than column 17. `text` lookups search the whole grid, recursively, and call
@@ -386,7 +391,20 @@ whether an entry is enabled without activating anything in either mode.
 `widget.context_menu` right-clicks the handle — a widget, or a cell when the handle is composite
 — and walks `path` inside the menu that appears, clicking all the way. It has no synthetic mode:
 a context menu is built inside `contextMenuEvent`, so there is nothing to trigger without
-genuinely opening it.
+genuinely opening it. `pos` right-clicks that point inside the target instead of its centre --
+the way to reach a canvas that paints its own contents, such as Libero's SmartDesign.
+
+**Listing what is offered.** `widget.entries` reads a combo box's entries (`kind: "options"`) or
+a tab bar's tabs (`kind: "tabs"`, a `QTabWidget` or its `QTabBar`) without clicking anything —
+both hold their entries while closed — in index order, so entry *i* is what `select_item` /
+`tab_select` with `index: i` chooses. Menus are different: they are built as they open.
+`widget.menu_entries` opens `path` exactly as `menu_trigger` does, a click per level, reads the
+last menu, and closes everything without choosing; `widget.context_menu_entries` does the same
+after a right-click, `path` naming a submenu to read instead of the menu itself. Every level is
+checked to be a submenu **before** it is clicked, because clicking an ordinary entry would
+activate it: listing one is `unsupported`. Separators and hidden entries are left out. An empty
+`path` to `menu_entries` lists the menu bar; `"mode": "synthetic"` reads the menus closed, which
+sees only entries that exist while they are.
 
 > A right-click delivered natively must **not** be followed by a hand-made `QContextMenuEvent`:
 > `QWidgetWindow::handleMouseEvent` already derives one from the right button, and posting a
@@ -416,6 +434,11 @@ cell rather than the view, and `input.click` clicks the cell's centre.
 The row part is a **path**, not a single number, because a tree keeps its children under their
 parent — "row 4" is meaningless without knowing whose row 4 it is. A flat encoding silently
 resolved nested items to the wrong top-level row.
+
+Given a composite handle as `handle`, `widget.item_rect`, `widget.select_item` and
+`widget.model_data` work **beneath that row**: its children are the rows they count, search and
+read. That is how a client walks down a tree. A row that has gone since its handle was issued is
+`stale`.
 
 ### Quick
 
@@ -473,6 +496,9 @@ not required: a covered or off-window object is exactly the one worth looking at
 | --- | --- |
 | `sync.wait_idle` | `{"quiet_ms": 50, "animations": true, "network": false, "timeout_ms": 10000}` |
 | `sync.wait_signal` | `{"handle", "signal", "timeout_ms"}` |
+
+`animations` and `network` are accepted but have no effect yet: the agent detects neither, so
+idle means the event loop has caught up and stayed quiet for `quiet_ms`.
 
 Both are asynchronous (§1). `signal` may be a full signature (`"valueChanged(int)"`) or the bare
 name (`"valueChanged"`); an unknown one reports `unsupported` and lists the signals the class does

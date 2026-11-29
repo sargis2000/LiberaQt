@@ -69,8 +69,13 @@ dock.locator("QPushButton").click()    # "a button inside that one dock"
 resolve to exactly one object (retry at 50 ms)
    → check actionability: exists → visible → enabled → not obscured → has geometry
       → act
-         → wait for idle: event queue drained, animations done, one more event-loop turn
+         → wait for idle: event queue drained, one more event-loop turn
 ```
+
+!!! warning "Idle does not include animations in 0.1.x"
+    The agent cannot see a running animation yet, so an action right after one that starts a
+    slide or an expansion can land mid-animation. Assert the end state with `expect(...)`, which
+    retries, before acting on what the animation reveals.
 
 Locators are **strict** by default: if a selector matches several objects, resolving it is an
 error rather than a silent pick of the first. Choose deliberately with `.first`, `.last`, or

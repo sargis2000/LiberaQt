@@ -138,7 +138,12 @@ QVariant WidgetBackend::synthetic(QObject *object, const QString &name, const QV
                        QStringLiteral("unknown synthetic method '%1'").arg(name));
 }
 
-QVariantMap WidgetBackend::modelData(QObject *object, int maxRows)
+namespace {
+// Defined with the other item-view helpers, below.
+QModelIndex scopeOf(QAbstractItemView *view, const QString &handle);
+} // namespace
+
+QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle, int maxRows)
 {
     auto *view = qobject_cast<QAbstractItemView *>(object);
     if (!view) {
@@ -168,16 +173,20 @@ QVariantMap WidgetBackend::modelData(QObject *object, int maxRows)
         headers.append(header);
     }
 
-    int rowCount = model->rowCount();
+    const QModelIndex parent = scopeOf(view, handle);
+    if (parent.isValid() && model->canFetchMore(parent))
+        model->fetchMore(parent);
+    int rowCount = model->rowCount(parent);
     if (maxRows >= 0 && maxRows < rowCount)
         rowCount = maxRows;
 
     QVariantList rows;
     for (int r = 0; r < rowCount; ++r) {
         QVariantMap row;
-        for (int c = 0; c < columns; ++c)
-            row.insert(headers.at(c),
-                       ValueCodec::encode(model->data(model->index(r, c), Qt::DisplayRole)));
+        for (int c = 0; c < columns; ++c) {
+            const QModelIndex cell = model->index(r, c, parent);
+            row.insert(headers.at(c), ValueCodec::encode(model->data(cell, Qt::DisplayRole)));
+        }
         rows.append(row);
     }
 
@@ -496,26 +505,32 @@ QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params)
     const QVariant text = params.value(QStringLiteral("text"));
     const QVariant row = params.value(QStringLiteral("row"));
     const int column = columnFor(model, params.value(QStringLiteral("column")));
+    const QModelIndex parent = scopeOf(view, params.value(QStringLiteral("handle")).toString());
+    if (parent.isValid() && model->canFetchMore(parent))
+        model->fetchMore(parent);
+    const QString within =
+        parent.isValid() ? QStringLiteral("that row") : QStringLiteral("the view");
 
     if (text.isValid() && !text.isNull()) {
         const QString wanted = text.toString();
         // row(has_text=) means containing; select_item(text=) means exactly.
         const bool contains =
             params.value(QStringLiteral("match")).toString() == QLatin1String("contains");
-        const QModelIndex found = searchByText(model, QModelIndex(), wanted, contains);
+        const QModelIndex found = searchByText(model, parent, wanted, contains);
         if (found.isValid())
             return found;
-        throw CommandError(ErrorCode::NotFound, QStringLiteral("no item reads '%1'").arg(wanted));
+        throw CommandError(ErrorCode::NotFound,
+                           QStringLiteral("no item in %1 reads '%2'").arg(within, wanted));
     }
 
     if (row.isValid() && !row.isNull()) {
         const int r = row.toInt();
-        if (r < 0 || r >= model->rowCount()) {
+        if (r < 0 || r >= model->rowCount(parent)) {
             throw CommandError(ErrorCode::NotFound,
-                               QStringLiteral("row %1 is out of range; the view has %2")
-                                   .arg(r).arg(model->rowCount()));
+                               QStringLiteral("row %1 is out of range; %2 has %3")
+                                   .arg(r).arg(within).arg(model->rowCount(parent)));
         }
-        return model->index(r, column);
+        return model->index(r, column, parent);
     }
 
     throw CommandError(ErrorCode::InvalidParams,
@@ -564,6 +579,23 @@ QModelIndex indexFromHandle(QAbstractItemView *view, const QString &handle)
             return {};
     }
     return index;
+}
+
+// The index a lookup works beneath: the root for a view's own handle, or the row a composite
+// handle names when the call was chained off a row -- `view.item("Arithmetic").to_records()`
+// reads that row's children. Chaining used to ignore the row and answer for the whole view.
+QModelIndex scopeOf(QAbstractItemView *view, const QString &handle)
+{
+    if (!WidgetBackend::splitItemHandle(handle, nullptr, nullptr, nullptr))
+        return {};
+    const QModelIndex row = indexFromHandle(view, handle);
+    if (!row.isValid()) {
+        throw CommandError(
+            ErrorCode::Stale,
+            QStringLiteral("the row this was chained from is no longer in the view"));
+    }
+    // Children hang off column 0, whichever cell of the row the handle names.
+    return row.siblingAtColumn(0);
 }
 
 // The inverse: the chain of rows from the root down to this index.
@@ -748,9 +780,12 @@ int WidgetBackend::comboEntry(QComboBox *combo, const QVariantMap &params)
             QStringList available;
             for (int i = 0; i < combo->count(); ++i)
                 available.append(combo->itemText(i));
+            const QString there =
+                available.isEmpty()
+                    ? QStringLiteral("the combo box is empty")
+                    : QStringLiteral("there is: ") + available.join(QStringLiteral(", "));
             throw CommandError(ErrorCode::NotFound,
-                               QStringLiteral("no entry '%1'; there is: %2")
-                                   .arg(text.toString(), available.join(QStringLiteral(", "))));
+                               QStringLiteral("no entry '%1'; %2").arg(text.toString(), there));
         }
         return target;
     }
@@ -804,6 +839,58 @@ QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params
     return out;
 }
 
+QVariantMap WidgetBackend::entries(QObject *object, const QString &kind)
+{
+    const QString className = QString::fromUtf8(object->metaObject()->className());
+    QVariantList entries;
+    if (kind == QLatin1String("options")) {
+        auto *combo = qobject_cast<QComboBox *>(object);
+        if (!combo) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("%1 is not a QComboBox, so it has no options")
+                                   .arg(className));
+        }
+        for (int i = 0; i < combo->count(); ++i) {
+            const QModelIndex index =
+                combo->model()->index(i, combo->modelColumn(), combo->rootModelIndex());
+            QVariantMap entry;
+            entry.insert(QStringLiteral("text"), combo->itemText(i));
+            entry.insert(QStringLiteral("enabled"), index.flags().testFlag(Qt::ItemIsEnabled));
+            entry.insert(QStringLiteral("current"), i == combo->currentIndex());
+            entries.append(entry);
+        }
+    } else if (kind == QLatin1String("tabs")) {
+        // Either half of the pair, as for tabSelect.
+        auto *bar = qobject_cast<QTabBar *>(object);
+        auto *tabs = qobject_cast<QTabWidget *>(object);
+        if (!bar && !tabs) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("%1 is neither a QTabWidget nor a QTabBar, so it "
+                                              "has no tabs")
+                                   .arg(className));
+        }
+        const int count = bar ? bar->count() : tabs->count();
+        for (int i = 0; i < count; ++i) {
+            QString label = bar ? bar->tabText(i) : tabs->tabText(i);
+            QVariantMap entry;
+            entry.insert(QStringLiteral("text"), label.remove(QLatin1Char('&')));
+            entry.insert(QStringLiteral("enabled"),
+                         bar ? bar->isTabEnabled(i) : tabs->isTabEnabled(i));
+            entry.insert(QStringLiteral("visible"),
+                         bar ? bar->isTabVisible(i) : tabs->isTabVisible(i));
+            entry.insert(QStringLiteral("current"),
+                         i == (bar ? bar->currentIndex() : tabs->currentIndex()));
+            entries.append(entry);
+        }
+    } else {
+        throw CommandError(ErrorCode::InvalidParams,
+                           QStringLiteral("'kind' must be 'options' or 'tabs'"));
+    }
+    QVariantMap out;
+    out.insert(QStringLiteral("entries"), entries);
+    return out;
+}
+
 QVariantMap WidgetBackend::tabSelect(QObject *object, const QVariantMap &params)
 {
     // Either half of the pair is accepted: tests say "the tab widget", but the tabs live on its
@@ -835,9 +922,12 @@ QVariantMap WidgetBackend::tabSelect(QObject *object, const QVariantMap &params)
             QStringList available;
             for (int i = 0; i < count; ++i)
                 available.append(bar ? bar->tabText(i) : tabs->tabText(i));
+            const QString there =
+                available.isEmpty()
+                    ? QStringLiteral("there are no tabs")
+                    : QStringLiteral("there is: ") + available.join(QStringLiteral(", "));
             throw CommandError(ErrorCode::NotFound,
-                               QStringLiteral("no tab labelled '%1'; there is: %2")
-                                   .arg(wanted, available.join(QStringLiteral(", "))));
+                               QStringLiteral("no tab labelled '%1'; %2").arg(wanted, there));
         }
     } else {
         target = params.value(QStringLiteral("index"), -1).toInt();
@@ -930,12 +1020,16 @@ QList<QAction *> WidgetBackend::menuPath(QObject *window, const QVariantMap &par
                 if (!label.isEmpty())
                     available.append(label);
             }
+            const QString there =
+                available.isEmpty()
+                    ? QStringLiteral("it is empty")
+                    : QStringLiteral("there is: ") + available.join(QStringLiteral(", "));
             throw CommandError(ErrorCode::NotFound,
-                               QStringLiteral("no menu entry '%1' under %2; there is: %3")
+                               QStringLiteral("no menu entry '%1' under %2; %3")
                                    .arg(wanted,
                                         walked.isEmpty() ? QStringLiteral("the menu bar")
                                                          : walked.join(QStringLiteral(" > ")),
-                                        available.join(QStringLiteral(", "))));
+                                        there));
         }
         walked.append(wanted);
         chain.append(found);

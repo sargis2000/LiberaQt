@@ -37,8 +37,8 @@ looked right silently broke something, and only the skill says how.
 
 ## Project state — read this before planning work
 
-The Python client is written ahead of the agent. `protocol.Cmd` lists **42** commands;
-`agent/src/dispatcher.cpp` registers **36**. An unregistered command
+The Python client is written ahead of the agent. `protocol.Cmd` lists **45** commands;
+`agent/src/dispatcher.cpp` registers **39**. An unregistered command
 returns `code: "unsupported"`, which maps to `UnsupportedOperationError` (`retryable = False`), so
 the client API for it exists and fails cleanly rather than hanging.
 
@@ -107,7 +107,7 @@ carries the docs. That proves an agent *loads* on every ABI; it says nothing abo
 selectors in depth, which only `tests/e2e/` exercises.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 103, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 118, and says which command asks
 for each part. A marker is never consent, and neither is an option's value
 (`--ignore tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this
 and `tests/unit/test_live_gate.py` pins it with real inner sessions. The first version shipped
@@ -128,6 +128,15 @@ project has had was found. It skips cleanly when the application it needs is abs
 | `tests/e2e/libero/test_libero_nlview.py` | Libero SoC | Reading a schematic out of an NLview canvas through `call_native` |
 | `tests/e2e/libero/test_libero_selectors.py` | Libero SoC | `:has`, `:parent`, `parent()`, `ancestor()` on a **different ABI** (Qt 5.15, MSVC, 32-bit); read-only |
 | `tests/e2e/libero/test_libero_synthesis.py` | Libero SoC | One end-to-end flow: new project → SmartDesign → import HDL → synthesise. Writes to disk, ~75s |
+| `tests/e2e/libero/test_libero_cores.py` | Libero SoC | Every Catalog core in the vault: instantiate it, promote every pin to the top level, generate the SmartDesign, delete it again. One test, a result per core, with seconds per step; unlicensed and unsupported cores are reported, not failed; if Libero (32-bit) exits mid-run it is relaunched and that core retried once. `LIBERAQT_LIBERO_CORES` picks a subset; `LIBERAQT_LIBERO_DOWNLOAD=1` also downloads the cores missing from the vault. What looks like Libero's own defect goes in `LIBERO_DEFECTS.md` beside it. Writes to disk; long |
+
+**New Libero tests build on `tests/e2e/libero/libero_ui.py`**: page objects with one method per
+thing a user does (`LiberoApp.new_project`, `Project.new_smartdesign`, `Catalog.download`,
+`SmartDesign.instantiate` / `promote_all_pins` / `generate` / `delete`), each checking its own
+outcome and raising `LiberoStepError(step, reason)`. Its docstring records how Libero's UI really
+behaves -- the canvas is NLview, aimed at with `bbox` and right-clicked with
+`context_menu(position=...)`; Promote to Top Level is a pin's entry. The older Libero modules
+predate it and keep their own helpers.
 
 There is deliberately **no purpose-built sample application**, and there should never be one. A toy
 agrees with whatever the driver happens to do; three separate bugs that made LiberaQT unusable on
@@ -161,6 +170,8 @@ pip install -e ".[dev]"        # re-run after renaming or moving anything under 
 # What CI runs, verbatim:
 ruff check src tests           # note: src tests, not agent/ (that is C++)
 pytest tests/unit -q           # unit tests, no Qt needed
+# In a session, spell these `python -m ruff` / `python -m pytest`: .claude/settings.json
+# allowlists only that form, so the bare commands prompt every time.
 
 pytest tests/unit/test_selectors.py::test_parse_type_with_nth -v   # single test
 ruff format src tests
@@ -181,11 +192,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 103   everything live
-pytest tests/e2e/qt          #  63   Qt's own tools
-pytest tests/e2e/libero      #  40   Libero SoC
+pytest tests/e2e             # 118   everything live
+pytest tests/e2e/qt          #  77   Qt's own tools
+pytest tests/e2e/libero      #  41   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 10, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 102, all but the synthesis run
+pytest tests/e2e -m "live and not slow"            # 116, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -369,12 +380,16 @@ diagnose an agent that never attaches.
   step**. After changing either, `liberaqt doctor` must not report `STALE`.
 * **Every Qt child the application spawns loads an agent too.** That is how out-of-process windows
   are reached (`app.child_agents`, `app.attach_child()`); port files are keyed by pid, each child
-  runs its own server, and a child may outlive the parent.
+  runs its own server, and a child may outlive the parent. A port file also outlives its process,
+  so `child_agents` lists only children still running.
 * **A statically linked Qt is never injectable, and neither is a process that never constructs a
   `QGuiApplication`** — `liberaqt doctor` sees the first, not the second.
 
 Exercised: Qt 5.15, 6.5.3 and 6.7.3; 6.6 is untested. Generic-plugin injection is the only mode
-that works: the fallbacks in `docs/INJECTION.md` are not implemented.
+that works: the fallbacks in `docs/INJECTION.md` are not implemented. `agent/injector_win/` and
+`agent/preload/` hold only a README each, and `agent/src/embed.h` declares an in-app entry point
+(`liberaqt::startIfRequested`) that is installed with the agent but has no definition anywhere,
+so code linking against it fails.
 
 **Distributing agents.** Each installed agent carries a `liberaqt-agent.json` manifest (revision,
 Qt, plugin key, compiler, bitness, protocol). The revision is fixed at **configure** time, so a
@@ -420,6 +435,12 @@ once silently followed the session default and no longer do. The session default
 embedded key chords (`"abc<Ctrl+A>xyz"`) through one shared splitter in `keyboard.py`, so
 the same string means the same thing whichever is handed it.
 
+**Listing is opening, for menus.** `options()` and `tabs()` read a combo box or tab bar
+(`widget.entries`); `menu(path).entries()` and `context_menu_entries()` click the menus open the
+same staged way, read the last one and close it all. Every level is checked to be a submenu
+*before* its click (`requireSubmenu`), because clicking an ordinary entry activates it --
+listing "File > Quit" must never quit.
+
 `input.set_text` is the deliberate exception: it writes the property, for cheap setup. It refuses
 a read-only widget, because succeeding where a user could not type is a false pass.
 
@@ -427,9 +448,14 @@ a read-only widget, because succeeding where a user could not type is a false pa
 
 Every action: resolve the selector to exactly one object (retry at 50 ms) → check actionability
 (exists → visible → enabled → not obscured → has geometry) → act → wait for idle (queue drained,
-extra event-loop turn). Failures raise structured exceptions carrying near-miss suggestions.
-**Idle does not include animations**, whatever `docs/` says: `IdleTracker::hasRunningAnimations()`
-is a `TODO(m2)` that returns `false`, and `hasPendingNetwork()` a `TODO(m4)` that does the same.
+extra event-loop turn). Failures raise structured exceptions carrying near-miss suggestions,
+ranked closest first by the agent. The idle wait follows the session timeout, not the action's
+`timeout=`; when it runs out the action **has** happened, so it raises `IdleTimeoutError`, which is
+never retried (every post-action wait goes through `waits.settle()`).
+**Idle does not include animations**: `IdleTracker::hasRunningAnimations()` is a `TODO(m2)` that
+returns `false`, and `hasPendingNetwork()` a `TODO(m4)` that does the same. The `animations` and
+`network` parameters are accepted and change nothing; `docs/` says so, and must keep saying so
+until that changes.
 
 `retry()` retries any `LiberaQtError` whose class sets `retryable = True` and re-raises as
 `LiberaQtTimeoutError` (exported from the package root; the class in `errors.py` is named
@@ -447,9 +473,11 @@ Auto-loaded via the `pytest11` entry point once the package is installed. **Do n
 and pytest aborts. Only declare it when running against a source checkout that is not
 pip-installed.
 
-These fixtures are built around a *single* configured `executable`. A suite that needs several
-different applications in one session has to build its own on top of `LiberaQt` directly — which
-is what the deleted `integration/` suite did, and the reason it used none of these.
+`app`, `app_session` and `win` are built around a *single* configured `executable`. A suite that
+needs several different applications builds its own fixtures on the `liberaqt` fixture, which
+launches anything. A fresh `LiberaQt()` works too, but it is not in `config.stash`, so its
+applications get no failure diagnostics and ignore `--liberaqt-timeout`, `--liberaqt-slowmo` and
+`--liberaqt-input-mode`. `tests/e2e/` builds its own `LiberaQt()` and has exactly that gap.
 
 Fixtures: `app` (per-test Application), `app_session` (session-scoped), `win`, `liberaqt`,
 `liberaqt_config`. Options: `--liberaqt-exe`, `--liberaqt-qt`, `--liberaqt-headless`,
@@ -508,6 +536,12 @@ Two things worth knowing before asserting on any of this:
 * **Chaining off a narrowed locator scopes to it.** `win.locator("X").first.locator("Y")` means
   "Y inside that one X", and `.all()` elements behave the same way. This was once not true, and
   the silent widening it caused is covered by `tests/unit/test_locator_scoping.py`.
+* **A locator that is already one object answers about itself.** An `.all()` element, a row or
+  cell, a `parent()`/`ancestor()` result and a `Window` override `_bound`; their `first`, `nth`,
+  `all`, `count` and `exists` come from that handle, never from re-running the selector they came
+  from (which once made `buttons[2].first` a different button and `.count` 30). Chaining an
+  item-view call off a row works beneath that row. Both pinned by `test_bound_locators.py` and
+  `test_chaining_off_a_row_reads_its_children`.
 
 ## Coding style
 

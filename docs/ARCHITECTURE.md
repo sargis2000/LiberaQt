@@ -95,7 +95,7 @@ Design rules for the client:
 | `input_synth` | Mouse/key/touch/wheel synthesis, drag and drop, IME text input. |
 | `screenshot` | `QWidget::grab`, `QQuickWindow::grabWindow`, item-level crops, PNG encode. |
 | `recorder` | Global event filter that streams semantic user actions to the client for codegen. |
-| `idle_tracker` | Heuristic "UI is settled" signal: event queue drained, no active animations, no pending timers. |
+| `idle_tracker` | Heuristic "UI is settled" signal: the event loop keeps up (a zero-delay tick arrives on time) for `quiet_ms`, then one more turn. Animation and network checks are hooks that report nothing yet. |
 
 **Threading rule:** every handler that touches a `QObject` runs on the GUI thread. The socket lives
 on a worker thread; requests are marshalled with `QMetaObject::invokeMethod(..., Qt::QueuedConnection)`
@@ -130,7 +130,8 @@ in the process tree was locked out in silence.
 
 This works for Qt 5.15 and 6.7, on Windows and Linux, for both widget and QML apps, and requires
 nothing from the application. Fallbacks (`LD_PRELOAD`, Windows DLL injection for attach-to-running,
-and an opt-in in-app `LiberaQt::start()` call) are described in `INJECTION.md`.
+and an opt-in in-app `LiberaQt::start()` call) are described in `INJECTION.md`; none is
+implemented yet.
 
 ---
 
@@ -165,8 +166,8 @@ Every action follows the same loop, bounded by `timeout` (default 5 s):
    `.nth()` / `.first` was used).
 2. Check actionability: exists -> visible -> enabled -> not obscured -> non-empty geometry.
 3. Perform the action.
-4. Wait for idle: event queue drained, no running animations, no pending network replies (opt-in),
-   one extra event-loop turn.
+4. Wait for idle: event queue drained, one extra event-loop turn. Running animations and pending
+   network replies (opt-in) belong here too, but the agent does not detect either yet.
 
 Steps 1-2 retry on a 50 ms poll. Failures raise structured exceptions with a dump of near-miss
 candidates ("found 3 QPushButton, none with text 'OK'; closest was 'Ok'").

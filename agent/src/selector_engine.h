@@ -73,6 +73,7 @@ public:
 
     // Objects that matched some but not all predicates. Attached to `not_found` errors so a
     // failure explains itself: "found 3 QPushButton, none with text 'OK'; closest was 'Ok'".
+    // Closest first: fewest failed predicates, then the nearest values, then tree order.
     QVariantList nearMisses(const Selector &selector, QObject *root, int limit);
 
     // Normalised display text: text / title / windowTitle / plainText / currentText,
@@ -99,6 +100,9 @@ public:
 
 private:
     static bool matchesType(const QObject *object, const Step &step);
+    // What an attribute key reads on an object: `text` and `objectName` are synthetic, anything
+    // else is a Qt property.
+    static QString attrValue(const QObject *object, const QString &key);
     static bool matchesAttr(const QObject *object, const Attr &attr);
     static bool matchesState(const QObject *object, const QString &state);
 

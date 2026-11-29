@@ -13,7 +13,7 @@ import os
 from collections.abc import ItemsView
 from typing import Any
 
-from .errors import LiberaQtError
+from .errors import IdleTimeoutError, LiberaQtError, TimeoutError
 from .protocol import Cmd
 from .transport import Transport
 from .waits import TimeoutPolicy
@@ -225,9 +225,14 @@ class Session:
 
         Args:
             quiet_ms: Milliseconds the event queue must stay empty.
-            animations: Whether to wait for running animations to finish.
-            network: Whether to wait for in-flight network replies. Opt-in.
+            animations: Whether to wait for running animations to finish. No effect in 0.1.x:
+                the agent does not detect animations yet.
+            network: Whether to wait for in-flight network replies. Opt-in, and like
+                ``animations`` not yet detected by the agent.
             timeout: Seconds to wait. Defaults to the session timeout.
+
+        Raises:
+            IdleTimeoutError: The application was still busy when the timeout ran out.
         """
         opts = dict(self.idle_options)
         if quiet_ms is not None:
@@ -242,7 +247,10 @@ class Session:
         # capped at ten seconds, which is nowhere near enough for an application that has just
         # been told to do real work.
         opts["timeout_ms"] = int(self.timeouts.resolve(timeout) * 1000)
-        self.call(Cmd.WAIT_IDLE, opts, timeout=timeout)
+        try:
+            self.call(Cmd.WAIT_IDLE, opts, timeout=timeout)
+        except TimeoutError as exc:
+            raise IdleTimeoutError(str(exc)) from exc
 
     def grab(self, handle: str | None = None, path: str | None = None) -> bytes:
         """Capture a PNG screenshot.

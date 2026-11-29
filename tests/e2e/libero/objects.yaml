@@ -32,6 +32,29 @@ import_files:
   file_name: "QLineEdit#fileNameEdit"
   open: "QPushButton[text='Open']"
 
+# The Catalog dock. A tree: fifteen category rows, the cores beneath them.
+catalog:
+  view: "QDockWidget[objectName='Catalog'] Idedock::CoresViewImpl#catalogWidget"
+  # The visible filter above the view. The dock also holds a hidden twin (`quickFilter`), so the
+  # parent's objectName is what makes this unique.
+  filter: "QDockWidget[objectName='Catalog'] Catutl::FilterField2#FilterCores2 QLineEdit#commonFilter"
+
+# What "Instantiate in <SmartDesign>" opens for a configurable core, before the configurator.
+create_component:
+  name: "QLineEdit#componentName"
+  # Hidden until Libero rejects the name; then it says why.
+  error: "QLabel#errorLabel"
+  ok: "QPushButton[text='OK']"
+
+# coreconfig.exe's window, in its own process: reached through the child agent's object map.
+configurator:
+  ok: "QPushButton[text='OK']"
+
+# The Log tab of the Message dock. Four of these exist, one per filter tab; the first holds every
+# message.
+log:
+  messages: "Mdbctrl::LogWindowWidgetEx"
+
 main:
   # Scoped to the dock on purpose. Libero has two of these buttons -- the Design Hierarchy dock
   # and the Stimulus Hierarchy one -- and they are indistinguishable on their own: same class,

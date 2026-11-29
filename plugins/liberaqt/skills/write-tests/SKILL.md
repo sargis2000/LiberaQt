@@ -196,23 +196,25 @@ at the bottom of an overlong menu, therefore fails in native mode. `mode="synthe
 state directly instead.
 
 **Menus do not retry.** `win.menu("File > Export > PDF...")` must match every level exactly,
-including case, and it fails at once. The error lists the entries that do exist, so copy the
-path from there.
+including case, and it fails at once. List a level before writing the path --
+`win.menu("File > Export").entries()`, or `loc.context_menu_entries()` for a context menu -- or
+copy it from the error, which lists the entries that do exist.
 
 **Expect a refusal quickly.** When a test asserts that an action fails, pass `timeout=0`.
 Otherwise the test waits out the whole timeout before raising the error it predicted.
 
-**Check that a window closed by asking the application.** `expect(win)` only offers
-`to_have_title` and `to_be_active`, and has no `not_`. Once a window has closed, every read
-through its old `Window`, `exists` included, raises `StaleObjectError`. Wait on the list of
-window titles instead:
+**Check that a window closed with `exists`.** `expect(win)` only offers `to_have_title` and
+`to_be_active`, and has no `not_`. Once a window has closed, `win.exists` is `False` and every
+other read through its old `Window` raises `StaleObjectError`:
 
 ```python
 from liberaqt.waits import wait_until
 
-wait_until(lambda: "Preferences" not in [w.title for w in app.windows],
-           timeout=10, description="Preferences closed")
+wait_until(lambda: not dlg.exists, timeout=10, description="Preferences closed")
 ```
+
+Older 0.1.0 builds raise from `exists` too; there, wait on
+`"Preferences" not in [w.title for w in app.windows]` instead.
 
 ## When it fails
 
@@ -248,7 +250,9 @@ checklist for each error type.
   (`win.mouse.click(x=..., y=...)`) are the last resort.
 - **Item views.** A cell has no object of its own, so `row()`, `cell()` and `item()` address one
   by position or text. They retry and scroll the view themselves:
-  `table.row(has_text="Widget A").context_menu("Delete")`.
+  `table.row(has_text="Widget A").context_menu("Delete")`. Chained off a row they work beneath
+  it, which is how to walk down a tree: `tree.item("Arithmetic").to_records()` reads that row's
+  children. Where names repeat, address by position, `tree.row(index=2).cell(0, "Name")`.
 - **A window that belongs to a child process** (a configurator or viewer the application starts)
   has its own agent. Reach it with `app.wait_for_child_agent()` and then
   `app.attach_child(endpoint)`. A child process can outlive the application, so terminate it in

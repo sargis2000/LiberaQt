@@ -19,7 +19,7 @@ import io
 
 import pytest
 
-from liberaqt import expect
+from liberaqt import UnsupportedOperationError, expect
 
 #: The Bookmarks dock's filter box: visible, enabled, empty, and wired to nothing destructive.
 #: The ideal scratchpad for text input -- once its dock is actually in front, see `bookmarks`.
@@ -200,6 +200,110 @@ def test_row_addresses_a_row_by_containing_text(win):
     assert caption, "the documentation tree read back no rows at all"
     assert tree.row(has_text=caption[: max(3, len(caption) // 2)]).exists
     assert tree.item(caption).exists
+
+
+def test_chaining_off_a_row_reads_its_children(win):
+    """`row()`, `item()` and `to_records()` off a row work beneath that row: the way down a tree.
+
+    They used to ignore the row and answer for the whole view. Measured before the fix:
+    `tree.row(index=0).to_records()` returned the 72 top-level rows again, and
+    `tree.row(index=0).row(index=0)` was the same row it was called on.
+    """
+    tree = win.locator("QHelpContentWidget")
+    top = tree.row(index=0)
+    children = top.to_records()
+    assert children, "the first documentation row has no children to read"
+    assert children != tree.to_records(max_rows=len(children)), (
+        "chaining off a row read the view's top level instead of that row's children"
+    )
+
+    first_child = top.row(index=0)
+    assert first_child.resolve() != top.resolve()
+    caption = next(str(v).strip() for v in children[0].values() if str(v).strip())
+    assert first_child.text == caption
+    assert top.item(caption).resolve() == first_child.resolve()
+
+
+def test_a_row_from_all_is_one_object(win):
+    """A located row counts as one object; `.first` and `.last` of it are itself."""
+    row = win.locator("QHelpContentWidget").row(index=0)
+    assert row.count == 1
+    assert row.first.resolve() == row.last.resolve() == row.resolve()
+
+
+# ------------------------------------------------------------------ listing what is offered
+
+
+def _open_menus(win) -> list[str]:
+    return [menu["title"] for menu in win.locator("QMenu").all() if menu.is_visible]
+
+
+def test_a_menu_lists_its_entries_and_closes_again(win):
+    """Listing opens the menu with a real click, reads it, and leaves nothing open behind it."""
+    entries = win.menu("View").entries()
+    assert {"Zoom in", "Zoom out", "Toolbars"} <= set(entries), entries
+    assert _open_menus(win) == [], "listing left a menu open, which would swallow the next click"
+
+
+def test_the_menu_bar_lists_its_menus(win):
+    assert {"File", "View", "Help"} <= set(win.menu("").entries())
+
+
+def test_a_submenu_reads_the_same_opened_or_not(win):
+    """A static submenu: what clicking it open shows is what its QActions say while closed."""
+    opened = win.menu("View > Toolbars").entries()
+    assert "Filter Toolbar" in opened, opened
+    assert win.menu("View > Toolbars").entries(mode="synthetic") == opened
+
+
+def test_listing_an_entry_is_refused_before_it_is_clicked(win):
+    """Listing clicks each level open, so an ordinary entry must be refused *before* its click.
+
+    "Filter Toolbar" is a checkable entry: had listing clicked it, the toolbar would have been
+    toggled.
+    """
+    toolbar = win.locator("QToolBar[windowTitle='Filter Toolbar']")
+    shown = toolbar.is_visible
+    with pytest.raises(UnsupportedOperationError, match="not a submenu"):
+        win.menu("View > Toolbars > Filter Toolbar").entries()
+    assert toolbar.is_visible == shown, "listing activated the entry it was asked to list"
+    assert _open_menus(win) == []
+
+
+def test_a_menu_error_names_the_path_as_written(win):
+    """Each caption used to keep the spaces around its '>': "under View  >  Toolbars ;"."""
+    with pytest.raises(Exception, match=r"under View > Toolbars; there is: ") as excinfo:
+        win.menu("View > Toolbars > No Such Entry").trigger()
+    assert "  " not in str(excinfo.value).splitlines()[0]
+
+
+def test_a_context_menu_lists_its_entries_and_closes_again(win, assistant):
+    show_dock(win, "Contents")
+    row = win.locator("QHelpContentWidget").row(index=0)
+    windows = [w.title for w in assistant.windows]
+    entries = row.context_menu_entries()
+    assert "Open Link" in entries, entries
+    assert _open_menus(win) == []
+    assert [w.title for w in assistant.windows] == windows, "listing activated an entry"
+
+
+def test_tabs_and_options_are_read_in_index_order(win):
+    bars = [bar for bar in win.locator("QTabBar").all() if bar.is_visible]
+    docks = next((bar for bar in bars if "Contents" in bar.tabs()), None)
+    assert docks is not None, f"no visible tab bar lists Contents: {[b.tabs() for b in bars]}"
+    tabs = docks.tabs()
+    assert {"Contents", "Index"} <= set(tabs)
+    assert len(tabs) == docks["count"]
+
+    combo = win.locator("QComboBox").first
+    assert len(combo.options()) == combo["count"]
+
+
+def test_listing_the_wrong_kind_of_widget_says_what_it_needs(win):
+    with pytest.raises(UnsupportedOperationError, match="neither a QTabWidget nor a QTabBar"):
+        win.locator("QHelpContentWidget").tabs()
+    with pytest.raises(UnsupportedOperationError, match="not a QComboBox"):
+        win.locator("QHelpContentWidget").options()
 
 
 # ------------------------------------------------------------------ scrolling

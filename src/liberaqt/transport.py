@@ -17,7 +17,13 @@ import threading
 import time
 from typing import Any, Callable
 
-from .errors import ConnectionLostError, ProtocolError, TimeoutError, from_agent_error
+from .errors import (
+    ConnectionLostError,
+    LiberaQtError,
+    ProtocolError,
+    TimeoutError,
+    from_agent_error,
+)
 from .protocol import PROTOCOL_VERSION
 
 #: A string longer than this is replaced in the *recorded* history (never on the wire).
@@ -55,11 +61,13 @@ def _elide_large(value: Any) -> Any:
 
 
 class _Pending:
-    __slots__ = ("event", "response")
+    __slots__ = ("event", "response", "failure")
 
     def __init__(self) -> None:
         self.event = threading.Event()
         self.response: dict | None = None
+        #: Why the reader stopped before this request was answered.
+        self.failure: BaseException | None = None
 
 
 class Transport:
@@ -172,7 +180,7 @@ class Transport:
             The command's result payload.
 
         Raises:
-            ConnectionLostError: The socket is not open.
+            ConnectionLostError: The socket is not open, or dropped before the reply arrived.
             TimeoutError: No reply arrived -- either the AUT's GUI thread is blocked or
                 this process is not reading the socket. See :meth:`_timeout_hint`.
             LiberaQtError: The agent reported an error, translated to the matching subclass.
@@ -187,6 +195,12 @@ class Transport:
         pending = _Pending()
         with self._lock:
             self._pending[req_id] = pending
+        # The reader may have died since the check above, after handing out its failure to
+        # everything pending -- which did not yet include this. Nothing would ever answer it.
+        if self._closed.is_set():
+            with self._lock:
+                self._pending.pop(req_id, None)
+            raise self._lost(cmd, self._failure)
 
         message = {
             "id": req_id,
@@ -204,10 +218,37 @@ class Transport:
                 hint=self._timeout_hint(),
             )
 
+        if pending.failure is not None:
+            raise self._lost(cmd, pending.failure)
         response = pending.response or {}
         if not response.get("ok", False):
             raise from_agent_error(response.get("error", {}), selector=selector)
         return response.get("result")
+
+    @staticmethod
+    def _lost(cmd: str, failure: BaseException | None) -> LiberaQtError:
+        """The error for a request the reader stopped before answering.
+
+        A dropped connection is one event, so it is one exception type, whichever way the
+        socket reported it: a clean close, or a reset (``WinError 10054``) from a process that
+        exited mid-request -- which used to surface as ``LiberaQtError: [internal]`` instead.
+        Anything else that stopped the reader is a protocol fault.
+
+        Args:
+            cmd: The command that was waiting.
+            failure: What stopped the reader.
+
+        Returns:
+            The exception to raise, chained to ``failure`` by the caller's ``raise``.
+        """
+        if failure is None or isinstance(failure, (OSError, ConnectionLostError)):
+            error: LiberaQtError = ConnectionLostError(
+                f"the connection to the agent was lost while waiting for {cmd}: {failure}"
+            )
+        else:
+            error = ProtocolError(f"the agent's reply to {cmd} could not be read: {failure!r}")
+        error.__cause__ = failure
+        return error
 
     def _timeout_hint(self) -> str:
         """Why no reply arrived. Two very different causes look identical from here.
@@ -290,7 +331,7 @@ class Transport:
             with self._lock:
                 pending, self._pending = self._pending, {}
             for p in pending.values():
-                p.response = {"ok": False, "error": {"code": "internal", "message": str(exc)}}
+                p.failure = exc
                 p.event.set()
 
     def _dispatch(self, message: dict) -> None:

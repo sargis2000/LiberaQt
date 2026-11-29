@@ -107,9 +107,13 @@ QAction *findEntry(const QList<QAction *> &actions, const QString &wanted,
         if (!label.isEmpty())
             available.append(label);
     }
-    throw CommandError(ErrorCode::NotFound,
-                       QStringLiteral("no menu entry '%1' under %2; there is: %3")
-                           .arg(wanted, context, available.join(QStringLiteral(", "))));
+    // An empty menu used to end its message on "there is: " and nothing else, which reads as a
+    // truncated error rather than as the answer.
+    const QString there = available.isEmpty()
+                              ? QStringLiteral("the menu is empty")
+                              : QStringLiteral("there is: ") + available.join(QStringLiteral(", "));
+    throw CommandError(ErrorCode::NotFound, QStringLiteral("no menu entry '%1' under %2; %3")
+                                                .arg(wanted, context, there));
 }
 
 // What the walk has learned so far. Shared between the stages, because each stage's target can
@@ -203,9 +207,179 @@ QPoint entryPoint(QMenu *menu, QAction *action)
     return rect.center();
 }
 
+// The enabled entry `wanted` on the menu bar, and the rectangle to click it at.
+QAction *barEntry(QMenuBar *bar, const QString &wanted, QRect *rect)
+{
+    QAction *entry = findEntry(bar->actions(), wanted, QStringLiteral("the menu bar"));
+    if (!entry->isEnabled()) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("the menu entry '%1' is disabled").arg(wanted));
+    }
+    *rect = bar->actionGeometry(entry);
+    if (rect->isEmpty()) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("'%1' has no geometry on the menu bar").arg(wanted));
+    }
+    return entry;
+}
+
+// Listing clicks each level open, and clicking an entry that is not a submenu would *activate*
+// it -- listing "File > Quit" would quit. So every level is checked before its click.
+void requireSubmenu(const QAction *entry, const QString &where)
+{
+    if (!entry->menu()) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("'%1' is an entry, not a submenu, so it has no entries "
+                                          "to list")
+                               .arg(where));
+    }
+}
+
+// A listing's step down one level: click `wanted` open inside the menu the last click opened.
+ClickFlow::Fn openStage(const std::shared_ptr<Walk> &walk, const QString &wanted,
+                        const QString &context)
+{
+    return [walk, wanted, context]() {
+        if (!walk->current)
+            throw CommandError(ErrorCode::Stale, QStringLiteral("a menu entry disappeared"));
+        QMenu *menu = walk->current->menu();
+        if (!menu || !menu->isVisible())
+            return ClickFlow::Step::Wait;
+        walk->opened.append(menu);
+        QAction *entry = findEntry(menu->actions(), wanted, context);
+        requireSubmenu(entry, context + QStringLiteral(" > ") + wanted);
+        if (!entry->isEnabled()) {
+            throw CommandError(ErrorCode::NotActionable,
+                               QStringLiteral("the menu entry '%1' is disabled").arg(wanted));
+        }
+        walk->current = entry;
+        InputSynth::clickNative(menu, entryPoint(menu, entry));
+        return ClickFlow::Step::Next;
+    };
+}
+
+// A listing's last step: once the menu the last click opened is on screen -- aboutToShow has
+// run -- read it, then close everything the walk opened. Listing leaves the screen as it found
+// it; a menu left hanging would swallow the next click.
+ClickFlow::Fn readStage(const std::shared_ptr<Walk> &walk)
+{
+    return [walk]() {
+        if (!walk->current)
+            throw CommandError(ErrorCode::Stale, QStringLiteral("a menu entry disappeared"));
+        QMenu *menu = walk->current->menu();
+        if (!menu || !menu->isVisible())
+            return ClickFlow::Step::Wait;
+        walk->opened.append(menu);
+        walk->leaf.insert(QStringLiteral("entries"), menu_walker::entriesOf(menu->actions()));
+        closeOpened(walk)();
+        return ClickFlow::Step::Next;
+    };
+}
+
 } // namespace
 
 namespace menu_walker {
+
+QVariantList entriesOf(const QList<QAction *> &actions)
+{
+    QVariantList entries;
+    for (const QAction *action : actions) {
+        // What a user sees: a separator or a hidden entry is not a choice.
+        if (action->isSeparator() || !action->isVisible())
+            continue;
+        const QString label = actionLabel(action);
+        if (label.isEmpty())
+            continue;
+        QVariantMap entry;
+        entry.insert(QStringLiteral("text"), label);
+        entry.insert(QStringLiteral("enabled"), action->isEnabled());
+        entry.insert(QStringLiteral("checked"), action->isChecked());
+        entry.insert(QStringLiteral("submenu"), action->menu() != nullptr);
+        entries.append(entry);
+    }
+    return entries;
+}
+
+void listMenu(QMenuBar *bar, const QStringList &path,
+              Dispatcher::Resolver resolve, Dispatcher::Rejecter reject)
+{
+    if (path.isEmpty()) {
+        QVariantMap out;
+        out.insert(QStringLiteral("entries"), entriesOf(bar->actions()));
+        resolve(out);
+        return;
+    }
+
+    QList<ClickFlow::Fn> steps;
+    const QPointer<QMenuBar> guard(bar);
+    auto walk = std::make_shared<Walk>();
+
+    steps.append([guard, walk, wanted = path.first()]() {
+        if (!guard)
+            throw CommandError(ErrorCode::Stale, QStringLiteral("the menu bar was destroyed"));
+        QRect rect;
+        QAction *entry = barEntry(guard, wanted, &rect);
+        requireSubmenu(entry, wanted);
+        walk->current = entry;
+        InputSynth::clickNative(guard, rect.center());
+        return ClickFlow::Step::Next;
+    });
+    for (int i = 1; i < path.size(); ++i)
+        steps.append(openStage(walk, path.at(i), path.mid(0, i).join(QStringLiteral(" > "))));
+    steps.append(readStage(walk));
+
+    new ClickFlow(steps, [walk, resolve](const QVariant &) { resolve(walk->leaf); },
+                  std::move(reject), closeOpened(walk),
+                  QStringLiteral("a menu did not appear after being clicked (stage %1)"));
+}
+
+void listContextMenu(QWidget *target, const QPoint &point, const QStringList &path,
+                     Dispatcher::Resolver resolve, Dispatcher::Rejecter reject)
+{
+    QList<ClickFlow::Fn> steps;
+    const QPointer<QWidget> guard(target);
+    auto walk = std::make_shared<Walk>();
+
+    steps.append([guard, point]() {
+        if (!guard)
+            throw CommandError(ErrorCode::Stale, QStringLiteral("the target was destroyed"));
+        InputSynth::contextClickNative(guard, point);
+        return ClickFlow::Step::Next;
+    });
+
+    // The popup the right-click opened: read it, or click down into the path's first submenu.
+    steps.append([walk, path]() {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu || !menu->isVisible())
+            return ClickFlow::Step::Wait;
+        walk->opened.append(menu);
+        if (path.isEmpty()) {
+            walk->leaf.insert(QStringLiteral("entries"), entriesOf(menu->actions()));
+            closeOpened(walk)();
+            return ClickFlow::Step::Next;
+        }
+        QAction *entry = findEntry(menu->actions(), path.first(),
+                                   QStringLiteral("the context menu"));
+        requireSubmenu(entry, path.first());
+        if (!entry->isEnabled()) {
+            throw CommandError(ErrorCode::NotActionable,
+                               QStringLiteral("the menu entry '%1' is disabled")
+                                   .arg(path.first()));
+        }
+        walk->current = entry;
+        InputSynth::clickNative(menu, entryPoint(menu, entry));
+        return ClickFlow::Step::Next;
+    });
+    for (int i = 1; i < path.size(); ++i)
+        steps.append(openStage(walk, path.at(i), path.mid(0, i).join(QStringLiteral(" > "))));
+    if (!path.isEmpty())
+        steps.append(readStage(walk));
+
+    new ClickFlow(steps, [walk, resolve](const QVariant &) { resolve(walk->leaf); },
+                  std::move(reject), closeOpened(walk),
+                  QStringLiteral("the context menu did not appear after the right-click "
+                                 "(stage %1)"));
+}
 
 void walkMenu(QMenuBar *bar, const QStringList &path,
               Dispatcher::Resolver resolve, Dispatcher::Rejecter reject)
@@ -220,17 +394,8 @@ void walkMenu(QMenuBar *bar, const QStringList &path,
                   lastStage = path.size() == 1]() {
         if (!guard)
             throw CommandError(ErrorCode::Stale, QStringLiteral("the menu bar was destroyed"));
-        QAction *entry = findEntry(guard->actions(), wanted, QStringLiteral("the menu bar"));
-        if (!entry->isEnabled()) {
-            throw CommandError(ErrorCode::NotActionable,
-                               QStringLiteral("the menu entry '%1' is disabled").arg(wanted));
-        }
-        const QRect rect = guard->actionGeometry(entry);
-        if (rect.isEmpty()) {
-            throw CommandError(ErrorCode::NotActionable,
-                               QStringLiteral("'%1' has no geometry on the menu bar")
-                                   .arg(wanted));
-        }
+        QRect rect;
+        QAction *entry = barEntry(guard, wanted, &rect);
         if (lastStage)
             noteLeaf(walk, entry);  // a bar entry with no menu is itself the action
         walk->current = entry;

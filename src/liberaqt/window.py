@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from . import selectors as sel
 from .locator import Locator, SelectorLike
 from .protocol import Cmd
+from .waits import settle
 
 if TYPE_CHECKING:
     from .keyboard import Keyboard
@@ -47,6 +48,12 @@ class Window(Locator):
         Returns:
             The agent handle for this window.
         """
+        return self._handle
+
+    @property
+    def _bound(self) -> str | None:
+        # One window, by construction: `exists` says False once it has closed, rather than
+        # searching beneath a dead handle and raising StaleObjectError.
         return self._handle
 
     def _info(self) -> dict:
@@ -240,7 +247,39 @@ class MenuAction:
         if mode:
             params["mode"] = mode
         self._session.call(Cmd.MENU_TRIGGER, params)
-        self._session.wait_for_idle()
+        settle(self._session, f"{Cmd.MENU_TRIGGER} {self._path!r}")
+
+    def entries(self, mode: str | None = None) -> list[str]:
+        """The captions in the menu this path opens, as a user sees them.
+
+        Opened to be read, the way :meth:`trigger` opens it -- a click per level, so entries a
+        menu builds in ``aboutToShow`` are there -- and closed again without choosing anything.
+        Every level is checked to be a submenu *before* it is clicked, so listing never
+        activates an entry. Separators and hidden entries are left out. ``win.menu("")`` lists
+        the menu bar itself.
+
+        Args:
+            mode: ``"synthetic"`` reads the menus without opening them, which sees only the
+                entries that exist while they are closed.
+
+        Returns:
+            The entries' captions, top to bottom, ``&`` accelerators removed.
+
+        Raises:
+            ObjectNotFoundError: A level of the path does not exist; the error lists what does.
+            UnsupportedOperationError: The path ends at an entry rather than a submenu.
+
+        Example:
+            Asserting on what a menu offers::
+
+                assert "Zoom in" in win.menu("View").entries()
+        """
+        params = {"window": self._window, "path": self._path}
+        if mode:
+            params["mode"] = mode
+        result = self._session.call(Cmd.MENU_ENTRIES, params)
+        settle(self._session, f"{Cmd.MENU_ENTRIES} {self._path!r}")
+        return [entry["text"] for entry in result.get("entries", [])]
 
     @property
     def is_enabled(self) -> bool:

@@ -7,9 +7,9 @@ from __future__ import annotations
 import contextlib
 import time
 from collections.abc import Iterator
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
-from .errors import LiberaQtError
+from .errors import IdleTimeoutError, LiberaQtError
 from .errors import TimeoutError as LiberaQtTimeoutError
 from .protocol import DEFAULT_TIMEOUT, POLL_INTERVAL
 
@@ -128,3 +128,25 @@ def wait_until(
         if time.monotonic() >= deadline:
             raise LiberaQtTimeoutError(f"{description} was still false after {timeout:.1f}s")
         time.sleep(poll)
+
+
+def settle(session: Any, after: str) -> None:
+    """Wait for idle after an action, saying so if the action landed and the wait ran out.
+
+    Args:
+        session: The :class:`~liberaqt.session.Session` the action went through.
+        after: What was done, e.g. ``"input.click on QPushButton#ok"``.
+
+    Raises:
+        IdleTimeoutError: The action was performed, and the application was still busy when the
+            session timeout ran out -- not to be confused with an action that never happened.
+    """
+    try:
+        session.wait_for_idle()
+    except IdleTimeoutError as exc:
+        raise IdleTimeoutError(
+            f"{after} was performed, but the application was still busy afterwards: {exc}",
+            hint="the action's timeout= bounds finding its target; the wait afterwards follows "
+                 "the session timeout, so wrap the call in `with lq.timeout(...)` when the "
+                 "application is meant to stay busy",
+        ) from exc

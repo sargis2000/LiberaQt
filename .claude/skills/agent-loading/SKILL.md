@@ -81,7 +81,7 @@ wrong agent that still looked like it worked.
   `compat.h` gates that one at 6.6 rather than on the major version. A 6.5 build found it as a
   compile error rather than a silent failure, which is the good case.
 
-Exercised: Qt 5.15, 6.5.3 and 6.7.3. The Qt suites pass against 6.5 and 6.7 (63 tests each),
+Exercised: Qt 5.15, 6.5.3 and 6.7.3. The Qt suites pass against 6.5 and 6.7 (77 tests each),
 selected with `--liberaqt-qt-bin`. **6.6 is untested.**
 
 ## Plugin keys: one key per ABI
@@ -114,8 +114,13 @@ Every Qt child the application spawns inherits the injection environment and loa
 That is not a leak. It is the only way to reach a window that is not in the application at all:
 Libero's IP core configurator is a separate `coreconfig.exe`, invisible to Libero's own agent.
 
-- `app.child_agents` lists the children that wrote a port file, and `app.attach_child()`
-  connects with the same inherited token. See `tests/e2e/libero/test_libero_configurator.py`.
+- `app.child_agents` lists the children that wrote a port file and are still running, and
+  `app.attach_child()` connects with the same inherited token. See
+  `tests/e2e/libero/test_libero_configurator.py`.
+- **A port file outlives its process.** The agent never deletes it, and a killed process could
+  not, so `LaunchedProcess.agents()` checks each pid (`launcher.pid_alive`) and removes an exited
+  one's file. Without that, a configurator closed a moment ago stayed listed and
+  `wait_for_child_agent()` handed it straight back for the next core.
 - **The port file is keyed by pid** (`<pid>.port` in `LIBERAQT_PORT_DIR`) for exactly this
   reason. One shared path meant the child silently overwrote the parent's port.
 - Every such child stands up its own server, and a child may outlive the parent, because cleanup

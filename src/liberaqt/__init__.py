@@ -34,6 +34,7 @@ from .errors import (
     AgentMismatchError,
     AmbiguousSelectorError,
     ConnectionLostError,
+    IdleTimeoutError,
     InvalidSelectorError,
     LaunchError,
     LiberaQtError,
@@ -58,6 +59,7 @@ __all__ = [
     "ObjectMap", "LiberaQtError", "LaunchError", "AgentMismatchError", "ConnectionLostError",
     "ProtocolError", "SelectorError", "InvalidSelectorError", "ObjectNotFoundError",
     "AmbiguousSelectorError", "StaleObjectError", "NotActionableError", "LiberaQtTimeoutError",
+    "IdleTimeoutError",
     "UnsupportedOperationError", "PROTOCOL_VERSION", "__version__",
 ]
 

@@ -16,7 +16,7 @@ from . import selectors as sel
 from .errors import AmbiguousSelectorError, LiberaQtError, ObjectNotFoundError
 from .keyboard import split_chords
 from .protocol import Cmd, decode_value
-from .waits import retry
+from .waits import retry, settle
 
 if TYPE_CHECKING:
     from .session import Session
@@ -107,6 +107,17 @@ class Locator:
         """
         return self._index is not None
 
+    @property
+    def _bound(self) -> str | None:
+        """The handle this locator is pinned to, or ``None`` when it is a search.
+
+        A bound locator -- an ``.all()`` element, a row or cell, a parent, a window -- is one
+        object by construction. Plural questions about it (``first``, ``nth``, ``all``,
+        ``count``, ``exists``) are answered from that handle, never by re-running the selector it
+        came from: that counted every sibling too, and ``buttons[2].first`` was another button.
+        """
+        return None
+
     def _scoped_child(self, child: sel.Selector) -> Locator:
         """A locator for ``child`` searched beneath whatever this one resolves to.
 
@@ -128,7 +139,15 @@ class Locator:
 
         Returns:
             A new unresolved locator with the conditions applied.
+
+        Raises:
+            TypeError: This locator is already one object, so there is no match set to narrow.
         """
+        if self._bound is not None:
+            raise TypeError(
+                f"filter() narrows a search, and {self!r} is already one object; filter the "
+                "locator before .all(), .row() or .item() resolve it"
+            )
         narrowed = sel.Selector(steps=[sel.Step(**vars(s)) for s in self._selector.steps],
                                 source=self._selector.source)
         last = narrowed.steps[-1]
@@ -150,8 +169,16 @@ class Locator:
             index: Zero-based position. Negative indexes count from the end.
 
         Returns:
-            A new locator bound to that position.
+            A new locator bound to that position; this one itself when it is already one object.
+
+        Raises:
+            IndexError: This locator is already one object and ``index`` is not 0 or -1.
         """
+        if self._bound is not None:
+            if index in (0, -1):
+                return self
+            raise IndexError(f"nth({index}) of {self!r}, which is already one object: only "
+                             "nth(0) and nth(-1) name it")
         return Locator(self._session, self._selector, self._root, index, strict=False,
                        parent=self._parent)
 
@@ -178,6 +205,8 @@ class Locator:
         Returns:
             One locator per matching object, in tree order. Empty when nothing matched.
         """
+        if self._bound is not None:
+            return [self] if self.exists else []
         handles = self._find(limit=0, allow_empty=True)
         return [_HandleLocator(self._session, self._selector, h) for h in handles]
 
@@ -186,7 +215,14 @@ class Locator:
 
     @property
     def count(self) -> int:
-        """How many objects currently match. Zero is a valid answer, not an error."""
+        """How many objects currently match. Zero is a valid answer, not an error.
+
+        For a locator that is already one object, 1 while that object exists and 0 once it has
+        gone. A row or cell counts as existing while its view does.
+        """
+        if self._bound is not None:
+            found = self._session.call(Cmd.EXISTS, {"handle": self._bound})
+            return 1 if found.get("exists") else 0
         return len(self._find(limit=0, allow_empty=True))
 
     # ------------------------------------------------------------------ resolution
@@ -302,7 +338,7 @@ class Locator:
             return self._session.call(cmd, payload)
 
         result = retry(once, timeout=timeout, description=f"action {cmd} on {self._selector}")
-        self._session.wait_for_idle()
+        settle(self._session, f"{cmd} on {self._selector}")
         return result
 
     def click(self, button: str = "left", modifiers: list[str] | None = None,
@@ -524,7 +560,8 @@ class Locator:
             params["mode"] = mode
         self._act(Cmd.TAB_SELECT, params, timeout=timeout)
 
-    def context_menu(self, path: str, timeout: float | None = None) -> None:
+    def context_menu(self, path: str, timeout: float | None = None,
+                     position: tuple | None = None) -> None:
         """Right-click the object and activate an entry in the menu that appears.
 
         Opens the menu and activates an entry in one move, and every step of it is real user
@@ -541,8 +578,72 @@ class Locator:
             path: Entry caption, with ``>`` between submenu levels, as the captions read on
                 screen (``&`` accelerators are ignored).
             timeout: Seconds to wait for the object to become actionable.
+            position: ``(x, y)`` within the object to right-click, instead of its centre -- for a
+                canvas that paints its own contents, where what you mean is a point on it.
         """
-        self._act(Cmd.CONTEXT_MENU, {"path": path}, timeout=timeout)
+        self._act(Cmd.CONTEXT_MENU, _with_position({"path": path}, position), timeout=timeout)
+
+    def context_menu_entries(self, path: str = "", timeout: float | None = None,
+                             position: tuple | None = None) -> list[str]:
+        """Right-click the object, read the menu that appears, and close it without choosing.
+
+        The way to find out what a context menu offers before choosing from it. Every step is
+        real input, as for :meth:`context_menu`: the right-click opens the menu, and a ``path``
+        clicks down into a submenu -- each level checked to be a submenu first, so nothing is
+        ever activated. Separators and hidden entries are left out.
+
+        Args:
+            path: A submenu to read instead of the menu itself, with ``>`` between levels.
+            timeout: Seconds to wait for the object to become actionable.
+            position: ``(x, y)`` within the object to right-click, instead of its centre.
+
+        Returns:
+            The entries' captions, top to bottom, ``&`` accelerators removed.
+
+        Raises:
+            UnsupportedOperationError: An entry on ``path`` is not a submenu.
+
+        Example:
+            Choosing only from what is really there::
+
+                if "Download" in row.context_menu_entries():
+                    pytest.skip("not installed")
+        """
+        result = self._act(Cmd.CONTEXT_MENU_ENTRIES, _with_position({"path": path}, position),
+                           timeout=timeout)
+        return [entry["text"] for entry in (result or {}).get("entries", [])]
+
+    def options(self) -> list[str]:
+        """A combo box's entries, in order, as they read on screen.
+
+        Read rather than clicked: a combo box holds its entries while closed, so nothing opens.
+        ``options()[i]`` is what ``select_option(index=i)`` chooses.
+
+        Returns:
+            Every entry's text, disabled ones included.
+
+        Raises:
+            UnsupportedOperationError: The object is not a ``QComboBox``.
+        """
+        return self._entries("options")
+
+    def tabs(self) -> list[str]:
+        """A tab bar's captions, in order, ``&`` accelerators removed.
+
+        Works on the ``QTabWidget`` or its ``QTabBar``, like :meth:`select_tab`, and
+        ``tabs()[i]`` is what ``select_tab(index=i)`` switches to.
+
+        Returns:
+            Every tab's caption, disabled and hidden ones included.
+
+        Raises:
+            UnsupportedOperationError: The object is neither a tab widget nor a tab bar.
+        """
+        return self._entries("tabs")
+
+    def _entries(self, kind: str) -> list[str]:
+        result = self._session.call(Cmd.ENTRIES, {"handle": self.resolve(), "kind": kind})
+        return [entry["text"] for entry in result.get("entries", [])]
 
     def spin(self, steps: int, timeout: float | None = None, mode: str | None = None) -> None:
         """Step a spin box by clicking its arrow buttons.
@@ -1153,6 +1254,12 @@ class Locator:
         return f"<Locator {self._selector}{suffix}>"
 
 
+def _with_position(params: dict, position: tuple | None) -> dict:
+    if position is not None:
+        params["pos"] = [int(position[0]), int(position[1])]
+    return params
+
+
 class _HandleLocator(Locator):
     """A locator already bound to a resolved handle (result of .all(), .row(), ...).
 
@@ -1177,6 +1284,10 @@ class _HandleLocator(Locator):
         came from and matching every sibling as well.
         """
         return True
+
+    @property
+    def _bound(self) -> str | None:
+        return self._handle
 
     def resolve(self, timeout: float | None = None) -> str:
         """Return the bound handle without searching.

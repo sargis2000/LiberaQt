@@ -67,7 +67,7 @@ Query:
 ```python
 loc.locator(sel)            # descendant
 loc.child(sel)              # direct child
-loc.filter(has=..., has_text=..., has_not=...)
+loc.filter(has=..., has_text=..., has_not=...)  # has_not= is ignored in 0.1.x
 loc.first / .last / .nth(i)
 loc.all() -> list[Locator]  # resolves now
 loc.count -> int
@@ -207,6 +207,7 @@ LiberaQtError
 │   └── StaleObjectError
 ├── NotActionableError     (visible=False / enabled=False / obscured-by)
 ├── TimeoutError
+│   └── IdleTimeoutError   (the action was performed; the app stayed busy after it)
 └── UnsupportedOperationError
 ```
 

@@ -150,6 +150,19 @@ class TimeoutError(LiberaQtError):  # noqa: A001 - intentionally shadows builtin
     """A wait or an agent command exceeded its deadline."""
 
 
+class IdleTimeoutError(TimeoutError):
+    """The application did not go idle in time -- after an action, once the action was done.
+
+    Every action ends by waiting for idle, and when that wait runs out the action has already
+    been delivered: telling it apart from an action that never found its target is the point
+    of this class. That wait follows the session timeout, not the action's ``timeout=``; bound
+    it with ``with lq.timeout(...)`` around an action that leaves the application busy.
+    """
+
+    # Retrying the action would perform it a second time.
+    retryable = False
+
+
 class UnsupportedOperationError(LiberaQtError):
     """Valid request, wrong object type or Qt version."""
 

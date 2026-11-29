@@ -75,8 +75,8 @@ print(format_table(suggest_all(dlg.tree(depth=4), resolver_for(app._session, dlg
   item returns the active window's image. `geometry` is `()`.
 - **`app.screenshot()` raises `nothing to grab` when the application is not the active one.**
   Use `win.screenshot()`.
-- **A closed `Window` raises on every read, `exists` included.** `expect(win)` has no `not_`;
-  check `[w.title for w in app.windows]` instead.
+- **A closed `Window` raises on every read except `exists`**, which turns `False`. `expect(win)`
+  has no `not_`; poll `win.exists` instead.
 - **Waiting for idle does not wait for animations** (`hasRunningAnimations()` is a stub), so a
   geometry read right after an action that starts an animation can catch it halfway.
 - **The agent's own handshake is the truth about what it supports**:

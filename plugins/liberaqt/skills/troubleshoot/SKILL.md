@@ -43,8 +43,9 @@ port") or `AgentMismatchError`. Check these in order:
    application's last 40 output lines in `exc.data["log"]`. That output is long, so for the full
    trace run the application by hand with the variable set.
 
-The `LaunchError` hint in 0.1.x also suggests "LD_PRELOAD mode" and "the in-app embed API".
-Neither is implemented. Generic-plugin injection is the only mode that works.
+Generic-plugin injection is the only mode that works. If the installed version's `LaunchError`
+hint suggests "LD_PRELOAD mode" or "the in-app embed API", ignore it: neither is implemented, and
+later builds no longer offer them.
 
 If `doctor` reports a match but the launch still fails, also check `liberaqt agents list` for the
 tag in use, and look for a second copy of the agent shadowing it from `LIBERAQT_AGENT_PATH`.
@@ -135,6 +136,11 @@ not retried, so it arrives within milliseconds. Check `app.capabilities["command
 `app.supports("...")`. In 0.1.x that means input at QML items, `evaluate()`, the recorder, and
 screenshots of a Quick or background window.
 
+**`IdleTimeoutError`**: the action happened; the application was still busy when the wait for
+idle afterwards ran out. Do not retry the action, which would perform it twice. If the
+application is meant to stay busy (a click that opens a long-running tool), wrap the call in
+`with lq.timeout(3):` and catch `IdleTimeoutError`; otherwise find out what is keeping it busy.
+
 **`InvalidSelectorError`**: the selector does not parse. The message gives the offset and
 puts a `^` under the problem.
 
@@ -160,4 +166,4 @@ puts a `^` under the problem.
 | `ancestor("QDockWidget")` returns another class name | it matches subclasses too; compare `resolve()` handles |
 | QML object counts change between runs | a Quick scene's object count depends on the window size |
 | a child process outlives the test | cleanup only stops what the launcher started |
-| `win.menu("View > Zoom In")` fails | menu paths match exactly, including case |
+| `win.menu("View > Zoom In")` fails | menu paths match exactly, including case; `win.menu("View").entries()` lists what is there |

@@ -129,14 +129,22 @@ there was one, near-miss suggestions, and a one-line remediation hint.
 | `StaleObjectError` | yes | the object was destroyed |
 | `UnsupportedOperationError` | **no** | the agent does not implement it |
 | `InvalidSelectorError` | **no** | the selector does not parse |
+| `IdleTimeoutError` | **no** | the action **was performed**, and the application was still busy afterwards |
 
 A non-retryable error fails immediately rather than burning the timeout, which is why an
 unimplemented command reports in milliseconds instead of thirty seconds.
 
+!!! note "An action's `timeout=` bounds finding its target, not the wait afterwards"
+    The wait for idle after an action follows the session timeout. An action that leaves the
+    application busy on purpose -- a click that opens a long-running tool -- raises
+    `IdleTimeoutError` when that wait runs out, which is a `LiberaQtTimeoutError` but never
+    retried, since the action already happened. Shorten it with `with lq.timeout(3):` around the
+    call, and catch `IdleTimeoutError` if busy is what you expect.
+
 ## Explicit waits, when you need them
 
 ```python
-app.wait_for_idle(timeout=30)                    # queue drained, no animations
+app.wait_for_idle(timeout=30)                    # queue drained; not animations, in 0.1.x
 app.wait_for_window(title="Export", timeout=60)
 win.wait_for_signal("clicked", timeout=5)
 ```

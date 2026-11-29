@@ -63,6 +63,43 @@ def read_endpoints(port_dir: Path) -> list[AgentEndpoint]:
     return found
 
 
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this id is running right now.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        False once the process has exited, even while a handle to it keeps its id reserved.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x1000, False, pid)    # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5             # ERROR_ACCESS_DENIED: it exists
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259                        # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 class LaunchedProcess:
     """A running application we started, and the details needed to talk to its agent.
 
@@ -85,8 +122,20 @@ class LaunchedProcess:
         self.agent_pid = agent_pid if agent_pid is not None else popen.pid
 
     def agents(self) -> list[AgentEndpoint]:
-        """Every agent currently published in this process tree, ours included."""
-        return read_endpoints(self.port_dir)
+        """Every agent running in this process tree, ours included.
+
+        A port file outlives its process -- the agent never deletes it, and a process that is
+        killed could not -- so the files alone would keep listing a child that has closed, and
+        a wait for "a child" would return the dead one at once. An exited process's file is
+        removed when it is seen, so a later process that reuses the id cannot inherit it.
+        """
+        running = []
+        for endpoint in read_endpoints(self.port_dir):
+            if pid_alive(endpoint.pid):
+                running.append(endpoint)
+            else:
+                (self.port_dir / f"{endpoint.pid}.port").unlink(missing_ok=True)
+        return running
 
     def child_agents(self) -> list[AgentEndpoint]:
         """Agents in processes the application spawned, rather than the one we launched.

@@ -49,8 +49,9 @@ public:
     // Centre of the object in window coordinates, adjusted if the centre is obscured.
     static bool interactionPoint(QObject *object, QPoint *out);
 
-    // Read a model-backed view's contents: {"rows": [{header: value, ...}, ...]}.
-    static QVariantMap modelData(QObject *object, int maxRows = -1);
+    // Read a model-backed view's contents: {"rows": [{header: value, ...}, ...]}. Given a
+    // composite handle -- the call was chained off a row -- the rows are that row's children.
+    static QVariantMap modelData(QObject *object, const QString &handle, int maxRows = -1);
 
     // Synthetic invoke targets, named with a "__" prefix by convention.
     //
@@ -69,6 +70,12 @@ public:
                                 ObjectRegistry &registry);
     static QVariantMap selectItem(QObject *object, const QVariantMap &params);
     static QVariantMap tabSelect(QObject *object, const QVariantMap &params);
+
+    // What a combo box offers (kind "options") or a tab bar's tabs (kind "tabs"), read rather
+    // than clicked: both hold their entries while closed. In index order, so entry i is what
+    // select_option(index=i) / select_tab(index=i) chooses: {"entries": [{text, enabled,
+    // current, ...}]}.
+    static QVariantMap entries(QObject *object, const QString &kind);
 
     // Splits "o17~0/4~2" into its parts: the view, the chain of rows from the root down to the
     // item, and the column. A chain rather than a single row because a tree keeps children under

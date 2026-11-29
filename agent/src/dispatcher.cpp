@@ -87,6 +87,40 @@ void Dispatcher::registerInputCommand(const QString &name, Handler handler)
 
 namespace {
 
+// "File > Export > PDF..." as its captions. Splitting alone left the spaces around each '>' on
+// the parts, and they leaked into every error that names the path: "under Bookmarks  >
+// Bookmarks Toolbar ;".
+QStringList menuPathOf(const QVariantMap &params)
+{
+    QStringList path;
+    const QStringList parts = params.value(QStringLiteral("path")).toString()
+                                  .split(QLatin1Char('>'), Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        const QString caption = part.trimmed();
+        if (!caption.isEmpty())
+            path.append(caption);
+    }
+    return path;
+}
+
+// Where to right-click: `pos`, when the caller names a point inside the target -- a canvas that
+// paints its own contents has nothing in its object tree to aim at -- else the target's own
+// interaction point.
+QPoint contextPoint(QWidget *widget, const QString &handle, const QVariantMap &params)
+{
+    const QVariant pos = params.value(QStringLiteral("pos"));
+    if (pos.isValid() && !pos.isNull()) {
+        const QVariantList xy = pos.toList();
+        return QPoint(xy.value(0).toInt(), xy.value(1).toInt());
+    }
+    QPoint point;
+    if (!WidgetBackend::interactionPointFor(widget, handle, &point)) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("cannot compute a point to right-click"));
+    }
+    return point;
+}
+
 QVariantMap okResponse(const QVariant &id, const QVariant &result)
 {
     QVariantMap response;
@@ -488,16 +522,58 @@ void Dispatcher::registerBuiltins()
             throw CommandError(ErrorCode::Unsupported,
                                QStringLiteral("context menus need a widget target"));
         }
-        const QStringList path = params.value(QStringLiteral("path")).toString()
-                                     .split(QLatin1Char('>'), Qt::SkipEmptyParts);
+        const QStringList path = menuPathOf(params);
         if (path.isEmpty())
             throw CommandError(ErrorCode::InvalidParams, QStringLiteral("'path' is required"));
-        QPoint point;
-        if (!WidgetBackend::interactionPointFor(widget, handle, &point)) {
-            throw CommandError(ErrorCode::NotActionable,
-                               QStringLiteral("cannot compute a point to right-click"));
-        }
+        const QPoint point = contextPoint(widget, handle, params);
         menu_walker::walkContextMenu(widget, point, path, resolve, reject);
+    });
+
+    // What a combo box or a tab bar offers. Read, not clicked: both hold their entries while
+    // closed. Menus are different, below.
+    registerCommand(QStringLiteral("widget.entries"), [this](const QVariantMap &params) {
+        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        return WidgetBackend::entries(object, params.value(QStringLiteral("kind")).toString());
+    });
+
+    // Opens each level of `path` with a real click, reads the last menu, and closes it all: a
+    // menu that builds its entries in aboutToShow has nothing to read until it is open. The
+    // synthetic mode reads the menus without opening them, so it sees only what exists while
+    // they are closed. An empty path lists the menu bar itself.
+    registerAsyncCommand(QStringLiteral("widget.menu_entries"),
+                         [this](const QVariantMap &params, Resolver resolve, Rejecter reject) {
+        QObject *window = m_registry.resolve(params.value(QStringLiteral("window")).toString());
+        const QStringList path = menuPathOf(params);
+        if (!path.isEmpty() && InputSynth::modeOf(params) == InputSynth::Mode::Synthetic) {
+            QMenuBar *bar = nullptr;
+            QAction *leaf = WidgetBackend::menuPath(window, params, &bar).last();
+            if (!leaf->menu()) {
+                throw CommandError(ErrorCode::Unsupported,
+                                   QStringLiteral("'%1' is an entry, not a submenu, so it has "
+                                                  "no entries to list")
+                                       .arg(path.join(QStringLiteral(" > "))));
+            }
+            QVariantMap out;
+            out.insert(QStringLiteral("entries"),
+                       menu_walker::entriesOf(leaf->menu()->actions()));
+            resolve(out);
+            return;
+        }
+        menu_walker::listMenu(WidgetBackend::menuBarOf(window), path, resolve, reject);
+    });
+
+    // Right-click the target, read the menu that appears -- or the submenu `path` leads to --
+    // and close it without choosing anything. Native-only, as widget.context_menu is.
+    registerAsyncCommand(QStringLiteral("widget.context_menu_entries"),
+                         [this](const QVariantMap &params, Resolver resolve, Rejecter reject) {
+        const QString handle = params.value(QStringLiteral("handle")).toString();
+        auto *widget = qobject_cast<QWidget *>(m_registry.resolve(handle));
+        if (!widget) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("context menus need a widget target"));
+        }
+        const QPoint point = contextPoint(widget, handle, params);
+        menu_walker::listContextMenu(widget, point, menuPathOf(params), resolve, reject);
     });
 
     registerAsyncCommand(QStringLiteral("widget.menu_trigger"),
@@ -510,8 +586,7 @@ void Dispatcher::registerBuiltins()
         // nothing, and therefore can only see entries that exist while the menus are closed.
         if (!params.value(QStringLiteral("probe")).toBool()
             && InputSynth::modeOf(params) == InputSynth::Mode::Native) {
-            const QStringList path = params.value(QStringLiteral("path")).toString()
-                                         .split(QLatin1Char('>'), Qt::SkipEmptyParts);
+            const QStringList path = menuPathOf(params);
             if (path.isEmpty()) {
                 throw CommandError(ErrorCode::InvalidParams,
                                    QStringLiteral("'path' is required"));
@@ -550,8 +625,9 @@ void Dispatcher::registerBuiltins()
 
     registerCommand(QStringLiteral("widget.model_data"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
-        return WidgetBackend::modelData(object,
+        const QString handle = params.value(QStringLiteral("handle")).toString();
+        QObject *object = m_registry.resolve(handle);
+        return WidgetBackend::modelData(object, handle,
                                         params.value(QStringLiteral("max_rows"), -1).toInt());
     });
 

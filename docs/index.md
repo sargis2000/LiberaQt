@@ -54,10 +54,10 @@ your afternoon rather than its own.
 | Area | State |
 |------|-------|
 | Widget discovery, selectors, actions, item views, menus | Working, exercised against real applications |
-| Auto-waiting and retrying assertions | Working |
+| Auto-waiting and retrying assertions | Working, except that waiting for idle does not include animations |
 | Out-of-process children, including a different CPU architecture | Working — see [Child processes](guide/child-processes.md) |
 | QML **discovery** — locators reach Quick items, read properties | Working |
-| QML **input** — clicking or typing at a `QQuickItem` | Not implemented; raises `UnsupportedOperationError` |
+| QML **input** — clicking or typing at a `QQuickItem` | Not implemented. Clicking raises `UnsupportedOperationError`, but **typing reports success and goes to a different window** — see [Troubleshooting](troubleshooting.md#qml-discovery-works-input-mostly-does-not) |
 | `quick.evaluate` and the other `quick.*` commands | Not implemented |
 | The recorder (`liberaqt record`) | Not wired up; fails immediately |
 

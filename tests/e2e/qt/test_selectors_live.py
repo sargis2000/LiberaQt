@@ -19,6 +19,8 @@ else's screen for no reason at all.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from liberaqt.errors import LiberaQtError
@@ -323,3 +325,60 @@ def test_a_missing_object_reports_what_was_really_there(win):
         win.locator("QPushButton[text='NoSuchButtonAnywhere']").click(timeout=0)
     message = str(excinfo.value) + str(excinfo.value.__cause__ or "")
     assert "QPushButton" in message
+
+
+def _near_misses(win, selector: str) -> list[dict]:
+    with pytest.raises(LiberaQtError) as excinfo:
+        win.locator(selector).resolve(timeout=0)
+    error = excinfo.value
+    while error.__cause__ is not None:
+        error = error.__cause__
+    return error.near_misses
+
+
+def test_near_misses_put_the_closest_first(win):
+    """Ranked by closeness, not taken in tree order.
+
+    Measured before the fix: for `text='Zoom inn'` the five near misses were Assistant's first
+    five tool buttons -- three of them without any text -- and the "Zoom in" button, the 23rd in
+    tree order, was not among them.
+    """
+    texts = [b.text for b in win.locator("QToolButton").all()]
+    assert "Zoom in" in texts, f"Assistant has no 'Zoom in' tool button here: {texts}"
+    assert texts.index("Zoom in") >= 5, "the test needs the button past the first five"
+
+    misses = _near_misses(win, "QToolButton[text='Zoom inn']")
+    assert misses[0]["text"] == "Zoom in", misses
+
+
+def test_a_name_typo_reports_the_objectname_predicate(win):
+    """`#name` used to be dropped from the report: every candidate showed no failed predicate."""
+    misses = _near_misses(win, "QDockWidget#IndexWindw")
+    assert misses[0]["objectName"] == "IndexWindow", misses
+    assert all("objectName" in m["failed_predicates"] for m in misses), misses
+
+
+def test_a_type_typo_leads_with_the_nearest_class(win):
+    """A typo'd class used to list whatever came first in the tree -- layouts, here."""
+    misses = _near_misses(win, "QToolButon[text='Zoom in']")
+    assert misses[0]["class"] == "QToolButton", misses
+    assert misses[0]["text"] == "Zoom in", misses
+    assert misses[0]["failed_predicates"] == ["type"], misses
+
+
+def test_an_empty_menu_says_so(win):
+    """It used to end on "there is: " and nothing else, which reads as a truncated message."""
+    toolbar = "Bookmarks > Bookmarks Toolbar"
+    try:
+        with pytest.raises(LiberaQtError) as excinfo:
+            win.menu(f"{toolbar} > No Such Entry").trigger()
+    finally:
+        for _ in range(3):
+            win.keyboard.press("Escape")
+    message = str(excinfo.value)
+    # Entries after "there is:" mean the profile has toolbar bookmarks. Nothing after it is the
+    # bug itself, so that must fail rather than skip.
+    if re.search(r"there is: \S", message):
+        pytest.skip(f"this Assistant profile has toolbar bookmarks, so the menu is not empty: "
+                    f"{message}")
+    assert "the menu is empty" in message, message

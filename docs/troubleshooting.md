@@ -167,15 +167,14 @@ Note this error is **not retryable**, so it fails in milliseconds rather than bu
 
 ## Checking that a window closed
 
-`expect(win)` has only `to_have_title()` and `to_be_active()` -- no `not_`, no visibility -- and
-once a window has closed every read through its old `Window` raises `StaleObjectError`, `exists`
-included. Wait on the application's window list instead:
+`expect(win)` has only `to_have_title()` and `to_be_active()` -- no `not_`, no visibility. Once a
+window has closed, `win.exists` is `False` and every other read through its old `Window` raises
+`StaleObjectError`. Wait on `exists`:
 
 ```python
 from liberaqt.waits import wait_until
 
-wait_until(lambda: "Preferences" not in [w.title for w in app.windows],
-           timeout=10, description="Preferences closed")
+wait_until(lambda: not dlg.exists, timeout=10, description="Preferences closed")
 ```
 
 ## QML: discovery works, input mostly does not

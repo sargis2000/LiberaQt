@@ -37,7 +37,7 @@ constructing one yourself.
 | `app.logs` | the application's stdout/stderr lines (not its child processes') |
 | `app.screenshot(path=None)` | PNG of the *active* window only. Raises `UnsupportedOperationError` when the application is in the background, so prefer `win.screenshot()` |
 | `app.on("window.opened", callback)` | events: `"window.opened"`, `"window.closed"`, `"object.destroyed"`, `"app.message"`, `"app.about_to_quit"` |
-| `app.child_agents`, `app.wait_for_child_agent(timeout=30.0, pid=None)` | agents in child processes |
+| `app.child_agents`, `app.wait_for_child_agent(timeout=30.0, pid=None)` | agents in child processes that are still running |
 | `app.attach_child(endpoint=None, *, pid=None, object_map=None, timeout=30.0)` | returns an `Application` for that child |
 | `app.close(timeout=5.0)`, `app.kill()` | return the exit code |
 
@@ -52,6 +52,7 @@ does not know which `Application` it belongs to: there is no `win.app`, so keep 
 | `win.locator(selector)` | search inside the window |
 | `win.obj("section.name")` | a locator from the object map |
 | `win.menu("File > Export > PDF...").trigger(mode=None)` | exact path, **no retry**. `.is_enabled` |
+| `win.menu("View").entries(mode=None)` | the captions in that menu: opened with clicks, read, closed unchosen. `win.menu("")` is the menu bar. A path ending at an entry, not a submenu, raises `UnsupportedOperationError` before any click |
 | `win.title`, `win.kind` | `kind` is `"widget"` or `"quick"` |
 | `win.is_active`, `win.activate()`, `win.close()`, `win.move(x, y)`, `win.resize(w, h)` | |
 | `win.tree(depth=-1, visual_only=True)` | the raw object tree as a dict. Large |
@@ -71,7 +72,7 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.first`, `loc.last`, `loc.nth(i)` | properties / method. Choosing one match turns strictness off |
 | `loc.all()` | resolves now: one locator per match |
 | `loc.count` | property. Asks the engine |
-| `loc.filter(has=..., has_text=...)` | `has_not=` does nothing in 0.1.x (see limitations.md) |
+| `loc.filter(has=..., has_text=...)` | `has_not=` does nothing in 0.1.x (see limitations.md). On a located object -- an `.all()` element, a row -- it raises `TypeError`: filter before resolving |
 | `loc.child(selector)` | a direct child |
 | `loc.parent()`, `loc.ancestor(selector)` | move up the tree. Resolve immediately |
 | `loc.resolve(timeout=None)` | the handle string. Compare handles, not class names |
@@ -93,7 +94,9 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.spin(steps)` | clicks a spin box's arrows |
 | `loc.wheel(dx=0, dy=0)` | a positive `dy` scrolls down |
 | `loc.drag_to(target, steps=10)` | |
-| `loc.context_menu("Delete")` | right-click, then choose the entry |
+| `loc.context_menu("Delete", position=None)` | right-click, then choose the entry. `position=(x, y)` right-clicks that point instead of the centre, for a self-painted canvas |
+| `loc.context_menu_entries(path="", position=None)` | right-click, read the menu (or the submenu `path` names), close it unchosen |
+| `loc.options()`, `loc.tabs()` | a combo box's entries, a tab bar's or tab widget's captions, in index order. Read, not clicked |
 | `loc.scroll_into_view()` | only scrolls a `QScrollArea` ancestor; does nothing silently if there is none |
 | `loc.highlight(duration=1.0)` | draws a box around the object, to check you have the right one. Widgets only |
 
@@ -114,6 +117,11 @@ parent), `loc.class_name`, `loc.object_name`, `loc.properties(declared_only=Fals
 | `view.item(text, timeout=None)` | a tree or list item by its text |
 | `view.headers()` | header labels |
 | `view.to_records(max_rows=None)` | rows as dicts keyed by header. Pass `max_rows` for a large model |
+
+Chained off a row (from `row()`, `item()` or `cell()`), `row()`, `cell()`, `item()` and
+`to_records()` work beneath that row: its children are the rows they count, search and read. `tree.item("Arithmetic").to_records()` is that
+row's children, and `tree.row(index=2).cell(0, "Name")` addresses a child by position where names
+repeat. A row is one object: its `.first`, `.last` and `.count` answer about itself.
 
 **Meta-object** (for widgets that draw their own contents)
 
@@ -163,6 +171,7 @@ wait_until(lambda: out_file.exists(), timeout=120, description="export written")
 | `UnsupportedOperationError` | no | the loaded agent does not implement the command |
 | `InvalidSelectorError` | no | the selector does not parse |
 | `LiberaQtTimeoutError` | | what a retried error turns into. The real error is on `__cause__` |
+| `IdleTimeoutError` | no | a `LiberaQtTimeoutError`, but the action **was performed**: the application stayed busy afterwards. An action's `timeout=` does not bound that wait; `with lq.timeout(3):` does |
 | `LaunchError`, `AgentMismatchError`, `ConnectionLostError` | no | the environment; see the `troubleshoot` skill |
 
 All of them derive from `LiberaQtError`.

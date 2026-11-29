@@ -123,7 +123,7 @@ Aim at what a real suite has to do, not at what is easy to assert:
 ## Known rough ground, already measured
 
 Measured at `5b60df0` (2026-10-04) against Assistant and qmleasing 6.7.3, with agents built at
-`77c72cc`. Do not re-derive these; do confirm them if your scenario touches one, and go deeper
+`77c72cc`; the documentation side of each entry re-checked at `8ca8829`. Do not re-derive these; do confirm them if your scenario touches one, and go deeper
 than the one-liner. When something here has been fixed, say so in your report: this list is only
 useful while it is true.
 
@@ -139,9 +139,8 @@ useful while it is true.
   through to `activeWindow()`. This is the `resolveRoot` bug class, missed in this one place.
   Measured: `dlg.screenshot()` after `dlg.close()` returned the main window's 1536x864 image.
 - **Waiting for idle never waits for animations.** `IdleTracker::hasRunningAnimations()` is a
-  `TODO(m2)` that returns `false`. `docs/getting-started/concepts.md` and `docs/guide/waiting.md`
-  both say "animations done".
-- **QML input is partly supported, and the docs say it is not supported at all.**
+  `TODO(m2)` that returns `false`. The docs now say so; what remains is the code.
+- **QML input is partly supported, and fails unevenly** (`docs/troubleshooting.md` has the table).
   `click`/`hover`/`highlight` raise `UnsupportedOperationError`, but `type()`, `press()` and
   `Window.keyboard.type()` at a Quick item or window return normally and **type into the
   application's widget window instead**: `keyTarget()` falls back to `implicitKeyWindow()`, which
@@ -152,23 +151,12 @@ useful while it is true.
   screenshot of a Quick *item* returns the active window's image.
 - **`expect(win)` has a different, much smaller set of assertions.** `WindowAssertions` has only
   `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).not_.to_be_visible()` is an
-  `AttributeError`. After the dialog closes, `dlg.exists` *raises* `StaleObjectError` instead of
-  returning `False`. There is no documented way to assert that a window has closed; waiting on
-  `[w.title for w in app.windows]` works.
-- **A backslash in a quoted selector value is an escape character, and that is documented
-  nowhere.** `[text~='^\w+$']` reaches the agent as `^w+$` and matches nothing. Doubling the
-  backslash works.
-- **`filter(has_not=...)` is a no-op**, and `docs/guide/selectors.md` still demonstrates it. The
-  client emits `__has_not`; `matchesStep` skips every `__`-prefixed attribute.
-- **Selector attributes `role`, `path` and `qmlId` are documented in `docs/SELECTORS.md` but
-  match zero objects.** Every key other than `text` and `objectName` is read with
-  `QObject::property()`.
-- **The `LaunchError` hint for "did not report a port" recommends "LD_PRELOAD mode" and "the
-  in-app embed API"**, and neither is implemented.
-- **The custom-fixture pattern in `docs/guide/pytest.md` builds a fresh `LiberaQt()`**, which is
-  not in `config.stash`, so tests using it get no failure diagnostics and ignore
-  `--liberaqt-timeout` and `--liberaqt-slowmo`. Building on the `liberaqt` fixture keeps all
-  three.
+  `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read
+  (`is_visible` included) raises `StaleObjectError`; `wait_until(lambda: not dlg.exists, ...)` is
+  the documented way to assert a window closed.
+- **`filter(has_not=...)` is a no-op.** The client emits `__has_not`; `matchesStep` skips every
+  `__`-prefixed attribute. The selectors guide and `docs/SELECTORS.md` now say so, so what remains
+  is the code.
 - **A dialog reached by navigation can only be inspected through a private attribute:**
   `suggest_all(dlg.tree(), resolver_for(app._session, dlg.resolve()))`. `liberaqt inspect` sees
   startup windows only.
@@ -177,10 +165,13 @@ useful while it is true.
 
 - `app.windows` is a **property**: `app.windows()` raises `TypeError: 'list' object is not
   callable`.
-- Menus take no `timeout=` and do not retry (`docs/guide/waiting.md` explains why), and there is
-  no API that lists menu entries, tab captions or combo box entries. The error text is the only
-  enumeration available.
-- The agent reports its real command set: `app.capabilities["commands"]` (36 here) and
+- A backslash in a quoted selector value escapes the next character and is dropped, so a regex
+  needs it doubled: `[text~='^\w+$']` reaches the agent as `^w+$`. Documented in
+  `docs/SELECTORS.md` and the selectors guide; judge whether a user would find it in time.
+- Menus take no `timeout=` and do not retry (`docs/guide/waiting.md` explains why). Listing what
+  is on offer is newer: `win.menu(path).entries()`, `loc.context_menu_entries()`, `loc.tabs()`
+  and `loc.options()`. Judge whether a user finds them before parsing an error message.
+- The agent reports its real command set: `app.capabilities["commands"]` (39 here) and
   `app.supports(...)`. The six unregistered commands are the four `quick.*` and
   `record.start`/`record.stop`, so `evaluate()` and `liberaqt record` fail immediately.
 
@@ -200,8 +191,21 @@ of this agent, and each is pinned by a test:
 - `type()` at a widget that cannot take focus typed into something else (F11), for widgets only;
   see QML above.
 - Near misses were empty exactly when the class name was the typo (F12).
+- From the Libero all-cores run: `child_agents` kept listing a configurator that had closed, so
+  `wait_for_child_agent()` returned it again; `.first`, `.last`, `.nth`, `.all()`, `.count` and
+  `exists` on an `.all()` element, a row or a window re-ran the original selector
+  (`buttons[2].first` was another button, `.count` was 30); chaining `row()`/`to_records()` off a
+  tree row answered for the whole view; a dropped connection raised `ConnectionLostError` or
+  `[internal] WinError 10054` depending on a race; an idle wait that ran out after a delivered
+  click looked like a click that never happened (now `IdleTimeoutError`); near misses came in
+  tree order, `#name` reported no failed predicate, and an empty menu read "there is: ".
 - Earlier documentation defects: `strict=False` advertised, `fill()` described as typing, README
-  recommending `pytest_plugins`, and `app_session` failures saving no diagnostics.
+  recommending `pytest_plugins`, and `app_session` failures saving no diagnostics. Then, in
+  `fa3552b`: `role`, `path` and `qmlId` listed as selector keys, the backslash rule documented
+  nowhere, the guide demonstrating `has_not`, and the `LaunchError` hint offering "LD_PRELOAD
+  mode" and "the in-app embed API". After `8ca8829`: "animations done" in the concepts and
+  waiting pages, `index.md` saying typing at a QML item raises, and the custom-fixture pattern
+  in `docs/guide/pytest.md` building a fresh `LiberaQt()` that loses diagnostics and options.
 
 ## Distinguish these three, every time
 

@@ -52,6 +52,20 @@ win.menu("File > Export > PDF...").trigger()
     therefore **fail where a user would fail** — a tab scrolled out of reach, an entry in an
     overlong menu.
 
+To find out what there is to choose from, list it:
+
+```python
+loc.options()                           # a combo box's entries, in index order
+loc.tabs()                              # a tab bar's (or tab widget's) captions
+win.menu("View").entries()              # opens the menu, reads it, closes it again
+win.menu("").entries()                  # the menu bar's own menus
+row.context_menu_entries()              # right-clicks, reads the menu, closes it unchosen
+```
+
+Listing a menu opens it with real clicks, so entries a menu builds as it opens are there, and it
+never activates anything: a path that ends at an ordinary entry rather than a submenu is refused
+before the click.
+
 ## Native versus synthetic
 
 | | Native (default) | Synthetic |
@@ -112,6 +126,19 @@ table.row(has_text="Widget A").context_menu("Delete")
 
 `row()` and `cell()` scroll their own view as part of addressing a cell, so you do not need
 `scroll_into_view()` for them.
+
+Chained off a row, the same calls work **beneath that row** -- the way down a tree:
+
+```python
+tree = win.locator("QTreeView")
+category = tree.item("Arithmetic")
+category.to_records()                     # that row's children, not the whole tree
+category.row(index=0).text                # its first child
+category.cell(2, "Version").text          # its third child's Version column
+```
+
+A row is one object: `.first`, `.last` and `.count` answer about that row, never about every row
+the view's selector could match.
 
 ## Actionability
 
