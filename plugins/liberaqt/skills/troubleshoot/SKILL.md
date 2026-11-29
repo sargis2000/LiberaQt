@@ -21,9 +21,10 @@ port") or `AgentMismatchError`. Check these in order:
    binary itself, then says whether a matching agent is installed:
    - **No matching agent.** An agent has to match the application's Qt *minor* version (6.7, not
      6.8), its compiler family (MSVC and MinGW cannot be swapped) and its architecture (x86 or
-     x86_64). Get one with `liberaqt agents install --tag <tag>`, using the exact tag `doctor`
-     names (`--qt`/`--compiler` assume this machine's architecture, wrong for a 32-bit
-     application on 64-bit Windows), or build it from
+     x86_64). Get one with `liberaqt agents install "<exe>"`, which reads all three from the
+     binary the way `doctor` does (`--tag <tag>` with the tag `doctor` names works too;
+     `--qt`/`--compiler` without the application assume this machine's architecture, wrong for a
+     32-bit application on 64-bit Windows), or build it from
      a local Qt kit with `liberaqt agents build --tag <tag>` (`liberaqt agents kits` lists the
      kits on this machine). An agent built for an older minor version in the same major release
      loads into a newer one (6.5 serves 6.7); an agent built for a newer one is refused.

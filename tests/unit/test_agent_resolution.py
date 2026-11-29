@@ -220,3 +220,115 @@ def test_install_from_parts_refuses_to_guess_a_windows_compiler(monkeypatch, cap
     assert cli.main(["agents", "install", "--qt", "6.7"]) == 2
     out = capsys.readouterr().out
     assert "--compiler" in out and "msvc2019" in out and "mingw" in out
+
+
+# ------------------------------------------------------------------ install reads the application
+
+
+@pytest.fixture
+def install_for(tmp_path, monkeypatch):
+    """Run ``agents install <app>`` for an application reporting a stated Qt, compiler and arch.
+
+    Nothing is fetched: the install is captured, and resolution afterwards finds what it put in.
+    """
+    from liberaqt import agent_install, cli
+
+    app = tmp_path / "app.exe"
+    app.write_bytes(b"MZ")
+    fetched = []
+
+    def run(qt, toolchain, arch="x86_64", *flags, linkage="dynamic"):
+        report = agent_registry.BinaryReport(path=app, qt_version=qt, linkage=linkage,
+                                             toolchain=toolchain, arch=arch,
+                                             reason="Qt is compiled into this binary")
+        monkeypatch.setattr(agent_registry, "inspect_binary", lambda exe: report)
+        monkeypatch.setattr(agent_registry, "target_platform_tag", lambda exe: f"windows-{arch}")
+
+        def fake_install(tag, **kwargs):
+            fetched.append(tag)
+            qt_, plat, arch_, compiler = tag[2:].split("-")
+            return _build(tmp_path / "cache", qt_, compiler=compiler, arch=arch_).root
+
+        monkeypatch.setattr(agent_install, "install", fake_install)
+        monkeypatch.setattr(agent_registry, "installed",
+                            lambda: [_build(tmp_path / "cache", *t[2:].split("-")[::3],
+                                            arch=t.split("-")[2]) for t in fetched])
+        monkeypatch.setattr(agent_registry, "detect_qt_version", lambda exe: qt)
+        monkeypatch.setattr(agent_registry, "_binary_toolchain", lambda exe: toolchain)
+        fetched.clear()
+        code = cli.main(["agents", "install", str(app), *flags])
+        return code, fetched[0] if fetched else None
+    return run
+
+
+def test_install_reads_libero_from_its_binary(install_for, capsys):
+    """Libero: 32-bit MSVC Qt 5.15 on 64-bit Windows -- every default the old form had was wrong.
+
+    ``agents install`` built its tag from the host and defaults of Qt 6.7 and gcc, so it asked for
+    ``qt6.7-windows-x86_64-gcc``: wrong version, architecture and compiler, a tag never published.
+    """
+    assert install_for("5.15", "msvc", "x86") == (0, "qt5.15-windows-x86-msvc2019")
+    assert "will load it" in capsys.readouterr().out
+
+
+def test_install_reads_a_mingw_application(install_for):
+    assert install_for("6.7", "mingw") == (0, "qt6.7-windows-x86_64-mingw")
+
+
+@pytest.mark.parametrize("app_qt, agent_qt", [("6.6", "6.5"), ("6.8", "6.7"), ("6.10", "6.7")])
+def test_a_qt_with_no_agent_of_its_own_gets_the_newest_one_that_loads(install_for, app_qt,
+                                                                       agent_qt):
+    """Only downwards, as in resolve(): Qt refuses a plugin built against a newer Qt in silence."""
+    assert install_for(app_qt, "mingw") == (0, f"qt{agent_qt}-windows-x86_64-mingw")
+
+
+@pytest.mark.parametrize("app_qt", ["6.4", "5.12"])
+def test_a_qt_older_than_every_agent_is_refused_before_fetching(install_for, app_qt, capsys):
+    assert install_for(app_qt, "mingw") == (2, None)
+    assert "agents build" in capsys.readouterr().out
+
+
+def test_a_static_application_is_refused_with_the_reason(install_for, capsys):
+    assert install_for("6.7", "msvc", linkage="static") == (2, None)
+    assert "compiled into" in capsys.readouterr().out
+
+
+def test_an_unnamed_windows_compiler_is_asked_for_not_guessed(install_for, capsys):
+    assert install_for("6.7", None) == (2, None)
+    out = capsys.readouterr().out
+    assert "qt6.7-windows-x86_64-msvc2019" in out and "qt6.7-windows-x86_64-mingw" in out
+    assert install_for("6.7", None, "x86_64", "--compiler", "mingw") == (
+        0, "qt6.7-windows-x86_64-mingw")
+
+
+def test_a_compiler_the_binary_contradicts_is_refused(install_for, capsys):
+    """An agent from another compiler family can never load, so installing one is no help."""
+    assert install_for("5.15", "msvc", "x86", "--compiler", "mingw") == (2, None)
+    assert "another compiler family" in capsys.readouterr().out
+
+
+def test_an_older_qt_may_be_asked_for_but_never_a_newer_one(install_for, capsys):
+    assert install_for("6.7", "mingw", "x86_64", "--qt", "6.5") == (
+        0, "qt6.5-windows-x86_64-mingw")
+    assert install_for("6.5", "mingw", "x86_64", "--qt", "6.7") == (2, None)
+    assert "newer Qt" in capsys.readouterr().out
+
+
+def test_an_unreadable_qt_version_is_asked_for(install_for, capsys):
+    assert install_for(None, "msvc", "x86") == (2, None)
+    assert "--qt" in capsys.readouterr().out
+    assert install_for(None, "msvc", "x86", "--qt", "5.15") == (0, "qt5.15-windows-x86-msvc2019")
+    assert "qt='5.15'" in capsys.readouterr().out   # launch() needs it too
+
+
+def test_an_application_and_a_tag_together_are_refused(install_for):
+    assert install_for("6.7", "mingw", "x86_64", "--tag", "qt6.7-windows-x86_64-mingw") == (
+        2, None)
+
+
+def test_a_missing_application_is_refused(tmp_path, monkeypatch, capsys):
+    from liberaqt import agent_install, cli
+
+    monkeypatch.setattr(agent_install, "install", lambda *a, **k: pytest.fail("should not fetch"))
+    assert cli.main(["agents", "install", str(tmp_path / "nope.exe")]) == 2
+    assert "file not found" in capsys.readouterr().out

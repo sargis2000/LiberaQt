@@ -133,16 +133,32 @@ stamp that Qt writes into whichever binary carries QtCore, and the hint names th
 
 ### Installing a prebuilt agent
 
-Install the tag `doctor` named:
+Point `install` at the application, and it reads the tag from the binary just as `doctor` does:
 
 ```bash
-liberaqt agents install --tag qt5.15-windows-x86-msvc2019
+liberaqt agents install "C:\Program Files\YourApp\yourapp.exe"
 ```
 
-`--qt` with `--compiler` builds a tag from parts instead, but for *this machine's* architecture:
-on 64-bit Windows `--qt 5.15 --compiler msvc2019` asks for the x86_64 agent, which a 32-bit
-application cannot load. On Windows `--compiler` is required, since no Windows agent is built
-with gcc.
+```title="Output"
+C:\Program Files\YourApp\yourapp.exe needs qt5.15-windows-x86-msvc2019
+installed qt5.15-windows-x86-msvc2019 -> C:\Users\you\AppData\Local\liberaqt\agents\qt5.15-windows-x86-msvc2019
+a launch of C:\Program Files\YourApp\yourapp.exe will load it
+```
+
+The last line is the check that matters: it resolves the application against what is now
+installed, exactly as `launch()` will. An application on a Qt minor version that has no agent of
+its own gets the newest older one that loads into it -- Qt 6.8 gets the 6.7 agent -- since Qt
+accepts a plugin built against an older minor version of the same major release and refuses a
+newer one.
+
+When the binary does not say something, `install` asks rather than guessing: `--qt 5.15` for a
+version it cannot read, `--compiler msvc2019` or `--compiler mingw` for a compiler it cannot read.
+One that contradicts the binary is refused, since that agent could never load.
+
+`--tag` installs the tag `doctor` named, outright. `--qt` with `--compiler` and no application
+builds a tag from parts, but for *this machine's* architecture: on 64-bit Windows
+`--qt 5.15 --compiler msvc2019` asks for the x86_64 agent, which a 32-bit application cannot
+load.
 
 !!! note "Where agents are downloaded from"
     By default from the newest release on GitHub,

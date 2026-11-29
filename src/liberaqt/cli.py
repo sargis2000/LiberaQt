@@ -96,8 +96,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"  - {b}  ->  {b.library}{note}")
     else:
         print("agents installed: NONE")
-        print("  fix: liberaqt agents install --tag <tag>  "
-              "(liberaqt doctor <exe> names the tag your application needs)")
+        print("  fix: liberaqt agents install <exe>  "
+              "(reads the tag your application needs from it)")
 
     if stale:
         print(_wrap(
@@ -247,6 +247,73 @@ def _agents_update(args: argparse.Namespace) -> int:
     return 2 if failed else 0
 
 
+def _agents_install(args: argparse.Namespace) -> int:
+    """Install one agent: the one an application needs, a named tag, or a tag built from parts.
+
+    Given the application, the tag is read from it -- Qt version, architecture and compiler, as
+    ``doctor`` reads them. Built from ``--qt``/``--compiler`` it describes *this machine*, which
+    is wrong for a 32-bit application on a 64-bit host, so that form is the last resort.
+
+    Args:
+        args: Parsed ``agents install`` arguments.
+
+    Returns:
+        ``0`` once installed, ``2`` when nothing was installed.
+    """
+    exe = args.executable
+    if exe and args.tag:
+        print("give the application or --tag, not both: the application decides the tag")
+        return 2
+    if exe:
+        try:
+            tag = agent_registry.install_tag_for(exe, qt=args.qt, compiler=args.compiler)
+        except LiberaQtError as exc:
+            print(f"install failed: {exc}")
+            return 2
+        print(f"{exe} needs {tag}")
+    elif args.tag:
+        tag = args.tag
+    else:
+        here = agent_registry.current_platform_tag()
+        # No Windows agent is built with gcc, so defaulting to it could only fail -- after a
+        # download attempt, with a message about the URL rather than the missing choice.
+        compiler = args.compiler or (None if here.startswith("windows-") else "gcc")
+        if compiler is None:
+            print(_wrap(
+                "name the application -- `liberaqt agents install path/to/app.exe` reads the Qt "
+                "version, architecture and compiler from it -- or say which compiler built its "
+                "Qt: --compiler msvc2019 or --compiler mingw. --qt and --compiler describe this "
+                "machine's architecture, so a 32-bit application needs the first form."))
+            return 2
+        tag = f"qt{args.qt or agent_registry.SUPPORTED_QT[0]}-{here}-{compiler}"
+
+    try:
+        prefix = agent_install.install(tag, source=args.source, base_url=args.base_url)
+    except LiberaQtError as exc:
+        print(f"install failed: {exc}")
+        return 2
+    print(f"installed {tag} -> {prefix}")
+    if not exe:
+        return 0
+
+    # Say what a launch will really load. LIBERAQT_AGENT_PATH shadows the cache, and an agent for
+    # the application's own Qt beats an older one installed with --qt. A binary whose Qt cannot be
+    # read resolves to nothing unless the launch names the version too.
+    unreadable = agent_registry.detect_qt_version(exe) is None
+    try:
+        used = agent_registry.resolve(exe, qt=args.qt if unreadable else None)
+    except LiberaQtError as exc:
+        print(f"but a launch of {exe} still finds no agent:\n{exc}")
+        return 2
+    how = f" given qt={args.qt!r}, since its Qt version cannot be read" if unreadable else ""
+    if str(used) == tag and used.root.resolve() == Path(prefix).resolve():
+        print(f"a launch of {exe} will load it{how}")
+    else:
+        print(f"a launch of {exe} will load {used} from {used.root} instead{how}, which comes "
+              f"first")
+    return 0
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     """List, install or remove agent binaries.
 
@@ -284,27 +351,7 @@ def cmd_agents(args: argparse.Namespace) -> int:
         return _agents_update(args)
 
     if args.agents_command == "install":
-        tag = args.tag
-        if not tag:
-            here = agent_registry.current_platform_tag()
-            # No Windows agent is built with gcc, so defaulting to it could only fail -- after a
-            # download attempt, with a message about the URL rather than the missing choice.
-            compiler = args.compiler or (None if here.startswith("windows-") else "gcc")
-            if compiler is None:
-                print(_wrap(
-                    "say which compiler built the application's Qt: --compiler msvc2019 or "
-                    "--compiler mingw. Better, give the whole tag that `liberaqt doctor <exe>` "
-                    "names: --qt and --compiler use this machine's architecture, so a 32-bit "
-                    "application needs --tag anyway."))
-                return 2
-            tag = f"qt{args.qt}-{here}-{compiler}"
-        try:
-            prefix = agent_install.install(tag, source=args.source, base_url=args.base_url)
-        except LiberaQtError as exc:
-            print(f"install failed: {exc}")
-            return 2
-        print(f"installed {tag} -> {prefix}")
-        return 0
+        return _agents_install(args)
 
     if args.agents_command == "kits":
         kits = agent_build.discover_kits()
@@ -892,14 +939,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("agents", help="manage agent binaries")
     asub = p.add_subparsers(dest="agents_command", required=True)
     asub.add_parser("list")
-    pi = asub.add_parser("install")
-    pi.add_argument("--qt", default="6.7", choices=list(agent_registry.SUPPORTED_QT),
-                    help="Qt minor version; with --compiler, builds a tag for this machine's "
-                         "architecture")
+    pi = asub.add_parser("install", help="install the agent an application needs, or a named tag")
+    pi.add_argument("executable", nargs="?",
+                    help="the application to drive; its Qt version, architecture and compiler "
+                         "decide the tag")
+    pi.add_argument("--qt", choices=list(agent_registry.SUPPORTED_QT),
+                    help="Qt minor version: overrides the application's, or with --compiler "
+                         "builds a tag for this machine (default "
+                         f"{agent_registry.SUPPORTED_QT[0]})")
     pi.add_argument("--compiler",
-                    help="toolchain in the tag: msvc2019 or mingw on Windows (required there), "
-                         "gcc elsewhere (the default)")
-    pi.add_argument("--tag", help="full build tag, instead of --qt/--compiler")
+                    help="toolchain, for an application that does not say; without one, msvc2019 "
+                         "or mingw on Windows (required there), gcc elsewhere (the default)")
+    pi.add_argument("--tag", help="full build tag, instead of an application or --qt/--compiler")
     pi.add_argument("--from", dest="source", metavar="URL|PATH",
                     help="archive to install from, instead of looking under the base URL")
     pi.add_argument("--base-url",

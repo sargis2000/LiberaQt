@@ -124,6 +124,18 @@ never `installed()`, which lists a tag once per directory.
 
 ## `liberaqt agents install`
 
+**Given the application, it reads the tag from it** (`agent_registry.install_tag_for`): Qt
+version, target architecture and compiler from `inspect_binary()`, composed by the same
+`suggested_tags()` that `resolve()`'s advice uses, so the tag installed is the tag a launch looks
+for. It then runs `resolve()` and prints what a launch will load -- which is not always what it
+just installed, when `LIBERAQT_AGENT_PATH` shadows the cache. The form from parts
+(`--qt`/`--compiler`) defaulted to Qt 6.7 and gcc for the *host*, so on Windows it could only
+fail and for 32-bit Libero it could never be right; measured on this machine, `install <exe>`
+picks the right tag for Libero and five Assistants across 5.15/6.5/6.7, MSVC/MinGW, x86/x86_64.
+A Qt minor without an agent gets the newest `SUPPORTED_QT` at or below it in the same major (the
+downward-only rule `resolve()` enforces); a `--compiler` from another family than the binary's,
+or a `--qt` newer than its own, is refused before anything is fetched.
+
 **It validates before it replaces.** It unpacks into a dotted staging directory beside the cache
 (the registry skips dotted names), checks *those* bits rather than `installed()`'s first match for
 the tag (which may be a copy on `LIBERAQT_AGENT_PATH`), stamps the manifest, and only then swaps

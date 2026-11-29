@@ -40,15 +40,17 @@ Qt writes into whichever binary carries QtCore.
 
 ```bash
 liberaqt agents list
-liberaqt agents install --tag qt5.15-windows-x86-msvc2019      # the tag `doctor <exe>` names
+liberaqt agents install "C:\Program Files\YourApp\yourapp.exe"  # the agent this application needs
+liberaqt agents install --tag qt5.15-windows-x86-msvc2019      # or name the tag outright
 liberaqt agents install --tag qt5.15-windows-x86-msvc2019 --from ./agent.zip
 liberaqt agents remove qt6.7-windows-x86_64-mingw
 ```
 
 | Option | Meaning |
 |--------|---------|
-| `--tag` | the full tag, as `liberaqt doctor <exe>` names it -- the reliable way |
-| `--qt`, `--compiler` | build the tag from parts, for *this machine's* architecture (so not for a 32-bit application on 64-bit Windows); `--compiler` is required on Windows |
+| `<exe>` | the application: its Qt version, architecture and compiler decide the tag, as `doctor` reads them, and the command ends by saying whether a launch will load what it installed -- the reliable way. A Qt with no agent of its own gets the newest older one that loads into it (6.8 gets 6.7) |
+| `--tag` | the full tag, as `liberaqt doctor <exe>` names it |
+| `--qt`, `--compiler` | with `<exe>`, fill in what the binary does not say; a `--compiler` it contradicts, or a `--qt` newer than its own, is refused, since that agent could never load. Without `<exe>`, build the tag from parts for *this machine's* architecture (so not for a 32-bit application on 64-bit Windows); `--compiler` is required on Windows |
 | `--from URL\|PATH` | install this archive, ignoring the base URL |
 | `--base-url URL` | where `<tag>.zip` lives; defaults to `$LIBERAQT_AGENT_BASE_URL`, else the public releases page |
 

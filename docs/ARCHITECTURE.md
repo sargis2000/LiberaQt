@@ -190,8 +190,9 @@ with a `# TODO: brittle selector` comment.
 ## 7. Packaging and distribution
 
 * `pip install liberaqt` -> pure-Python client + CLI, no agent binaries.
-* `liberaqt agents install --tag <tag>` -> downloads the matching prebuilt agent from GitHub
-  Releases into a user cache dir; `liberaqt doctor <exe>` names the tag an application needs.
+* `liberaqt agents install <exe>` -> reads the Qt version, architecture and compiler from the
+  application and downloads the matching prebuilt agent from GitHub Releases into a user cache
+  dir; `--tag <tag>` names one outright.
 * Optional platform wheels (`liberaqt-agent-qt67-manylinux`, `-win64`) for air-gapped CI.
 * Building the agent from source is one CMake invocation against any Qt install; documented for
   users whose Qt build has a custom ABI.

@@ -735,6 +735,87 @@ def suggested_tags(qt: str | None, platform_tag: str, toolchain: str | None) -> 
     return [f"qt{minor}-{platform_tag}-{c}" for c in compilers]
 
 
+def _newest_supported_at_or_below(qt: str) -> str | None:
+    """The newest Qt that agents are published for which still loads into a host of ``qt``.
+
+    Args:
+        qt: The application's Qt minor version.
+
+    Returns:
+        A member of :data:`SUPPORTED_QT`, or None when every one is newer or another major.
+    """
+    fits = [v for v in SUPPORTED_QT if _same_series(v, qt) and _version_key(v) <= _version_key(qt)]
+    return max(fits, key=_version_key) if fits else None
+
+
+def install_tag_for(executable: str, qt: str | None = None, compiler: str | None = None) -> str:
+    """The agent tag to install for an application, read from the application itself.
+
+    ``agents install`` used to build its tag from the *host* and two defaults, Qt 6.7 and gcc, so
+    on Windows it could only fail, and for 32-bit Libero on 64-bit Windows it named the wrong
+    architecture whatever flags were given. This reads the version, architecture and compiler
+    from the binary -- what ``doctor`` and :func:`resolve` read -- so the tag installed is the one
+    a launch will look for.
+
+    Args:
+        executable: Path to the application under test.
+        qt: A Qt minor version to use instead of the detected one. It must be one Qt will load
+            into the application: the same major release, and no newer.
+        compiler: The toolchain, for a binary that does not say. One from another family than
+            the binary reports is refused, since its agent could never load.
+
+    Returns:
+        A tag such as ``"qt5.15-windows-x86-msvc2019"``.
+
+    Raises:
+        AgentMismatchError: The application cannot take an agent, no published agent fits it, or
+            what it does not say has to be supplied.
+    """
+    report = inspect_binary(executable)
+    if not report.path.exists():
+        raise AgentMismatchError(f"{executable}: file not found")
+    if report.linkage in ("static", "none"):
+        raise AgentMismatchError(f"{executable} cannot load an agent", hint=report.reason)
+
+    app_qt = report.qt_version
+    if qt:
+        if app_qt and not (_same_series(qt, app_qt) and _version_key(qt) <= _version_key(app_qt)):
+            raise AgentMismatchError(
+                f"--qt {qt} cannot serve {executable}, which uses Qt {app_qt}",
+                hint="Qt refuses a plugin built against a newer Qt or another major version, and "
+                     "says nothing: no agent loads and no port file appears. Leave --qt out.")
+        wanted = qt
+    elif app_qt:
+        wanted = _newest_supported_at_or_below(app_qt)
+        if wanted is None:
+            raise AgentMismatchError(
+                f"no published agent can load into Qt {app_qt}",
+                hint=f"Agents are published for Qt {', '.join(SUPPORTED_QT)}, and one loads only "
+                     f"into the same or a newer Qt of its major release. Build one from a "
+                     f"matching kit: liberaqt agents kits, then liberaqt agents build --tag <tag>.")
+    else:
+        raise AgentMismatchError(f"could not read which Qt {executable} uses",
+                                 hint="Name its minor version with --qt, e.g. --qt 5.15.")
+
+    toolchain = report.toolchain
+    if compiler:
+        if toolchain and compiler_family(compiler) != compiler_family(toolchain):
+            raise AgentMismatchError(
+                f"--compiler {compiler} cannot serve {executable}, whose Qt was built with "
+                f"{toolchain}",
+                hint="A plugin from another compiler family will not load into it. Leave "
+                     "--compiler out and the right one is used.")
+        toolchain = compiler
+
+    tags = suggested_tags(wanted, target_platform_tag(executable), toolchain)
+    if len(tags) > 1:
+        raise AgentMismatchError(
+            f"could not read which compiler built the Qt in {executable}",
+            hint="Name it with --compiler msvc2019 or --compiler mingw. The two tags are "
+                 + " and ".join(tags) + ".")
+    return tags[0]
+
+
 def _binary_toolchain(executable: str) -> str | None:
     """The compiler the application's Qt was built with, or None when the binary does not say.
 

@@ -200,6 +200,7 @@ pytest tests/e2e -m "live and not slow"            # 116, all but the synthesis 
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
+liberaqt agents install <exe>  # the agent that application needs, read from its binary
 liberaqt agents update --check # which are behind a published release; downloads nothing
 ```
 
