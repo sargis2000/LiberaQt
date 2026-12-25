@@ -3,6 +3,7 @@
 #include "server.h"
 
 #include "dispatcher.h"
+#include "input_synth.h"
 #include "url_capture.h"
 
 #include <QCoreApplication>
@@ -75,6 +76,7 @@ void Server::onNewConnection()
         // A driver that went away mid-capture must not leave the application's links going
         // nowhere: nobody is left to read what they opened.
         UrlCapture::releaseIfActive();
+        InputSynth::releaseHeld();
     });
 
     sendHello();
@@ -113,6 +115,12 @@ void Server::sendHello()
     // whether Qt Quick was found.
     QVariantMap capabilities;
     capabilities.insert(QStringLiteral("commands"), QVariant(m_dispatcher.commandNames()));
+    // Selector features beyond the base grammar that this build evaluates. An agent that does not
+    // list one would ignore it silently -- has_not was dropped that way for its whole life -- so
+    // the client refuses to send a selector using a feature the agent does not name here.
+    capabilities.insert(QStringLiteral("selectors"),
+                        QStringList{QStringLiteral("has"), QStringLiteral("parent"),
+                                    QStringLiteral("has_not"), QStringLiteral("focused")});
 #ifdef LIBERAQT_HAVE_QUICK
     capabilities.insert(QStringLiteral("quick"), true);
 #else

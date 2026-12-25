@@ -11,9 +11,22 @@ loc.click(button="right")
 loc.click(modifiers=["ctrl", "shift"])
 loc.double_click()
 loc.hover()
-loc.wheel(dy=-3)                    # positive scrolls down
+loc.wheel(dy=-3)                    # notches; positive scrolls down, positive dx right
 loc.drag_to(other)
 ```
+
+For a gesture no locator call describes, `win.mouse` works in the window's coordinates, and
+its button stays down between calls, as a real one does:
+
+```python
+win.mouse.move(x1, y)
+win.mouse.down()                    # where the pointer is
+win.mouse.move(x2, y)               # a move with the button down: a drag
+win.mouse.up()
+```
+
+`down()` and `up()` act where the pointer last moved to, and every move between them reports
+the button held -- which is what lets a field select the text the pointer crosses.
 
 ## Keyboard
 
@@ -30,6 +43,19 @@ splitter, so the same string means the same thing whichever you hand it to:
 ```python
 loc.type("abc<Ctrl+A>xyz")          # types abc, selects all, types xyz
 ```
+
+A modifier can also be held across calls, and every key and click until it is released
+carries it:
+
+```python
+win.keyboard.down("Shift")
+win.keyboard.press("Left", count=3)    # selects three characters
+win.keyboard.up("Shift")
+```
+
+A key name Qt does not know -- `press("Ener")` -- raises rather than pressing nothing. If a
+test dies with a key or button still down, the agent lets go when the test's connection
+closes.
 
 Ordinary text containing `<` types literally — only sequences that look like key chords are
 treated as keys.

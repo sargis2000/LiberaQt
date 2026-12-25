@@ -101,8 +101,8 @@ class LiberaQt:
             executable: Path to the application binary, or a name on ``PATH``.
             args: Arguments passed to the application itself.
             cwd: Working directory for the new process.
-            env: Base environment. The injection variables are added to a copy of it, so passing
-                this does not lose ``PATH`` unless you omit it yourself.
+            env: Variables to set for the application, laid over the current environment, e.g.
+                ``{"QT_DEBUG_PLUGINS": "1"}``. The injection variables are added on top.
             qt: Force a Qt version such as ``"6.7"`` instead of detecting it from the binary.
                 Needed when detection fails, for example for a statically linked build.
             object_map: Path to a YAML object map, which makes :meth:`Window.obj` usable.

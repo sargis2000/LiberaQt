@@ -75,6 +75,37 @@ struct Target
     QWindow *window = nullptr; // the platform window it belongs to, if the widget is mapped
 };
 
+// What the agent's keyboard and mouse are holding between commands: input.press of a modifier
+// key or a mouse button, until its input.release. A real device reports this in every event, and
+// Qt reads it from each event rather than remembering it, so an event sent without it says the key
+// is up -- keyboard.down("Shift") followed by press("Left") moved the caret instead of selecting.
+// The pointer position is held for the same reason: a button goes down where the pointer is.
+struct Held
+{
+    Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+    Qt::MouseButtons buttons = Qt::NoButton;
+    QPointer<QWindow> keyWindow;   // where the held keys were pressed
+    QPointer<QWindow> window;      // where the native pointer last was
+    QPoint global;
+};
+
+Held &held()
+{
+    static Held state;
+    return state;
+}
+
+Qt::KeyboardModifier modifierOf(int key)
+{
+    switch (key) {
+    case Qt::Key_Shift: return Qt::ShiftModifier;
+    case Qt::Key_Control: return Qt::ControlModifier;
+    case Qt::Key_Alt: return Qt::AltModifier;
+    case Qt::Key_Meta: return Qt::MetaModifier;
+    default: return Qt::NoModifier;
+    }
+}
+
 Target locate(QWidget *widget, QPoint point)
 {
     Target target;
@@ -149,8 +180,14 @@ void ensureActive(QWidget *widget, QWindow *window)
 void nativeMouse(const Target &target, QEvent::Type type, Qt::MouseButtons buttons,
                  Qt::MouseButton button, Qt::KeyboardModifiers mods)
 {
+    Held &state = held();
+    // A move reports the buttons that are down: that is what makes it a drag and not a hover.
+    if (type == QEvent::MouseMove)
+        buttons |= state.buttons;
     compat::postMouse(target.window, QPointF(target.window->mapFromGlobal(target.global)),
-                      QPointF(target.global), buttons, button, type, mods);
+                      QPointF(target.global), buttons, button, type, mods | state.modifiers);
+    state.window = target.window;
+    state.global = target.global;
 }
 
 // The pointer arriving in the target's window. A real pointer crosses a boundary to get
@@ -223,12 +260,38 @@ QWidget *mouseReceiver(QWidget *widget, QPoint *point)
 
 void parseChord(const QString &spec, int *keyCode, Qt::KeyboardModifiers *mods)
 {
+    // A modifier on its own -- keyboard.down("Shift") -- is a key in its own right. Qt 6 parses
+    // "Shift" to Key_Shift, but Qt 5.15 answers Key_unknown: measured in Assistant 5.15 and
+    // Libero, a held Shift was delivered as key 0x1ffffff with no modifier, so nothing was held
+    // and the arrows that followed moved the caret instead of selecting. Named here, so both
+    // versions agree.
+    static const struct
+    {
+        const char *name;
+        int key;
+    } lone[] = {{"shift", Qt::Key_Shift}, {"ctrl", Qt::Key_Control}, {"control", Qt::Key_Control},
+                {"alt", Qt::Key_Alt}, {"meta", Qt::Key_Meta}};
+    const QString name = spec.trimmed().toLower();
+    for (const auto &entry : lone) {
+        if (name == QLatin1String(entry.name)) {
+            *keyCode = entry.key;
+            *mods = Qt::NoModifier;
+            return;
+        }
+    }
+
     const QKeySequence sequence(spec);
     if (sequence.isEmpty()) {
         throw CommandError(ErrorCode::InvalidParams,
                            QStringLiteral("cannot parse key sequence '%1'").arg(spec));
     }
     compat::firstChord(sequence, keyCode, mods);
+    // QKeySequence answers a name it does not know with Key_unknown rather than an error, and
+    // posting that "pressed" nothing while reporting success.
+    if (*keyCode == Qt::Key_unknown) {
+        throw CommandError(ErrorCode::InvalidParams,
+                           QStringLiteral("'%1' names no key this Qt knows").arg(spec));
+    }
 }
 
 // Where a keystroke goes: the window it enters through, and the widget inside it that will
@@ -299,7 +362,10 @@ KeyTarget keyTarget(ObjectRegistry &registry, const QVariantMap &params)
                                               "itself, or at the window")
                                    .arg(QString::fromUtf8(named->metaObject()->className())));
         }
-        target.widget = named;
+        // A window passes its keys to its focus widget. Native delivery gets that from Qt, which
+        // routes a key arriving at the platform window; a synthetic event sent to the window
+        // stops there, so Window.keyboard in synthetic mode typed into nothing at all.
+        target.widget = named->isWindow() && named->focusWidget() ? named->focusWidget() : named;
     } else {
         QWidget *top = implicitKeyWindow();
         // focusWidget() is the window's own focus, tracked whether or not the window is active.
@@ -335,19 +401,21 @@ const int ModifierKeyCount = int(sizeof(ModifierKeys) / sizeof(ModifierKeys[0]))
 // everything a user would have triggered on the way to it.
 void nativeChord(QWindow *window, int keyCode, Qt::KeyboardModifiers mods, const QString &text)
 {
-    Qt::KeyboardModifiers held = Qt::NoModifier;
+    const Qt::KeyboardModifiers base = held().modifiers;   // already down, from input.press
+    Qt::KeyboardModifiers down = base;
     for (const ModifierKey &modifier : ModifierKeys) {
-        if (mods.testFlag(modifier.flag)) {
-            held |= modifier.flag;
-            compat::postKey(window, QEvent::KeyPress, modifier.key, held, QString());
+        if (mods.testFlag(modifier.flag) && !base.testFlag(modifier.flag)) {
+            down |= modifier.flag;
+            compat::postKey(window, QEvent::KeyPress, modifier.key, down, QString());
         }
     }
-    compat::postKey(window, QEvent::KeyPress, keyCode, mods, text);
-    compat::postKey(window, QEvent::KeyRelease, keyCode, mods, text);
+    compat::postKey(window, QEvent::KeyPress, keyCode, mods | base, text);
+    compat::postKey(window, QEvent::KeyRelease, keyCode, mods | base, text);
     for (int i = ModifierKeyCount - 1; i >= 0; --i) {
-        if (mods.testFlag(ModifierKeys[i].flag)) {
-            held &= ~ModifierKeys[i].flag;
-            compat::postKey(window, QEvent::KeyRelease, ModifierKeys[i].key, held, QString());
+        const ModifierKey &modifier = ModifierKeys[i];
+        if (mods.testFlag(modifier.flag) && !base.testFlag(modifier.flag)) {
+            down &= ~modifier.flag;
+            compat::postKey(window, QEvent::KeyRelease, modifier.key, down, QString());
         }
     }
 }
@@ -455,10 +523,11 @@ QVariantMap InputSynth::click(ObjectRegistry &registry, const QVariantMap &param
         for (int i = 0; i < count; ++i) {
             const QEvent::Type pressType = (i == 1) ? QEvent::MouseButtonDblClick
                                                     : QEvent::MouseButtonPress;
-            QMouseEvent press(pressType, local, target.global, button, button, mods);
+            QMouseEvent press(pressType, local, target.global, button, button,
+                              mods | held().modifiers);
             QApplication::sendEvent(receiver, &press);
             QMouseEvent release(QEvent::MouseButtonRelease, local, target.global, button,
-                                Qt::NoButton, mods);
+                                Qt::NoButton, mods | held().modifiers);
             QApplication::sendEvent(receiver, &release);
         }
     }
@@ -485,7 +554,7 @@ QVariantMap InputSynth::hover(ObjectRegistry &registry, const QVariantMap &param
         QPoint local = point;
         QWidget *receiver = mouseReceiver(widget, &local);
         QMouseEvent move(QEvent::MouseMove, local, target.global,
-                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                         Qt::NoButton, held().buttons, held().modifiers);
         QApplication::sendEvent(receiver, &move);
     }
 
@@ -512,9 +581,9 @@ QVariantMap InputSynth::key(ObjectRegistry &registry, const QVariantMap &params)
             nativeChord(target.window, keyCode, mods, QString());
     } else {
         for (int i = 0; i < count; ++i) {
-            QKeyEvent press(QEvent::KeyPress, keyCode, mods);
+            QKeyEvent press(QEvent::KeyPress, keyCode, mods | held().modifiers);
             QApplication::sendEvent(target.widget, &press);
-            QKeyEvent release(QEvent::KeyRelease, keyCode, mods);
+            QKeyEvent release(QEvent::KeyRelease, keyCode, mods | held().modifiers);
             QApplication::sendEvent(target.widget, &release);
         }
     }
@@ -531,15 +600,16 @@ QVariantMap InputSynth::typeText(ObjectRegistry &registry, const QVariantMap &pa
         for (const QChar &ch : text) {
             // Shift for an upper-case letter, because that is the keystroke that produced it.
             const Qt::KeyboardModifiers mods =
-                ch.isUpper() ? Qt::ShiftModifier : Qt::KeyboardModifiers(Qt::NoModifier);
+                (ch.isUpper() ? Qt::ShiftModifier : Qt::KeyboardModifiers(Qt::NoModifier))
+                | held().modifiers;
             compat::postKey(target.window, QEvent::KeyPress, keyForChar(ch), mods, QString(ch));
             compat::postKey(target.window, QEvent::KeyRelease, keyForChar(ch), mods, QString(ch));
         }
     } else {
         for (const QChar &ch : text) {
-            QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+            QKeyEvent press(QEvent::KeyPress, 0, held().modifiers, QString(ch));
             QApplication::sendEvent(target.widget, &press);
-            QKeyEvent release(QEvent::KeyRelease, 0, Qt::NoModifier, QString(ch));
+            QKeyEvent release(QEvent::KeyRelease, 0, held().modifiers, QString(ch));
             QApplication::sendEvent(target.widget, &release);
         }
     }
@@ -600,12 +670,25 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
         parseChord(key.toString(), &keyCode, &mods);
         const KeyTarget target = keyTarget(registry, params);
         const QEvent::Type type = down ? QEvent::KeyPress : QEvent::KeyRelease;
+        // A modifier key changes what every later event says is held: down on its press, up on
+        // its release, which is also what the press and release themselves report.
+        Held &state = held();
+        const Qt::KeyboardModifier modifier = modifierOf(keyCode);
+        if (modifier != Qt::NoModifier) {
+            if (down)
+                state.modifiers |= modifier;
+            else
+                state.modifiers &= ~Qt::KeyboardModifiers(modifier);
+            state.keyWindow = target.window;
+        }
+        const Qt::KeyboardModifiers effective =
+            (mods & ~Qt::KeyboardModifiers(modifier)) | state.modifiers;
         if (mode == InputSynth::Mode::Native) {
             if (down)
                 ensureActive(target.widget, target.window);
-            compat::postKey(target.window, type, keyCode, mods, QString());
+            compat::postKey(target.window, type, keyCode, effective, QString());
         } else {
-            QKeyEvent event(type, keyCode, mods);
+            QKeyEvent event(type, keyCode, effective);
             QApplication::sendEvent(target.widget, &event);
         }
         return {};
@@ -613,12 +696,24 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
 
     QPoint point;
     QWidget *widget = targetWidget(registry, params, &point);
-    const Target target = locate(widget, point);
+    Target target = locate(widget, point);
     const Qt::MouseButton button = parseButton(params.value(QStringLiteral("button")).toString());
     const Qt::KeyboardModifiers mods =
         parseModifiers(params.value(QStringLiteral("modifiers")).toList());
     const QEvent::Type type = down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease;
-    const Qt::MouseButtons state = down ? Qt::MouseButtons(button) : Qt::MouseButtons(Qt::NoButton);
+    Held &held = ::liberaqt::held();
+
+    // No position given -- Mouse.down() and up() send none -- means where the pointer already
+    // is, as with a real button. It used to mean the window's centre, so move/down/move/up
+    // pressed somewhere else entirely and never dragged.
+    const QVariant pos = params.value(QStringLiteral("pos"));
+    const bool placed = (pos.isValid() && !pos.isNull())
+                        || !params.value(QStringLiteral("part")).toString().isEmpty();
+    if (!placed && held.window && held.window == target.window) {
+        target.global = held.global;
+        target.point = widget->mapFromGlobal(held.global);
+        point = target.point;
+    }
 
     if (mode == InputSynth::Mode::Native) {
         requireWindow(target);
@@ -626,11 +721,20 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
             ensureActive(widget, target.window);
             nativeMouse(target, QEvent::MouseMove, Qt::NoButton, Qt::NoButton, mods);
         }
-        nativeMouse(target, type, state, button, mods);
+        if (down)
+            held.buttons |= button;
+        else
+            held.buttons &= ~Qt::MouseButtons(button);
+        nativeMouse(target, type, held.buttons, button, mods);
     } else {
+        if (down)
+            held.buttons |= button;
+        else
+            held.buttons &= ~Qt::MouseButtons(button);
         QPoint local = point;
         QWidget *receiver = mouseReceiver(widget, &local);
-        QMouseEvent event(type, local, target.global, button, state, mods);
+        QMouseEvent event(type, local, target.global, button, held.buttons,
+                          mods | held.modifiers);
         QApplication::sendEvent(receiver, &event);
     }
 
@@ -662,8 +766,9 @@ QVariantMap InputSynth::wheel(ObjectRegistry &registry, const QVariantMap &param
     const int dy = params.value(QStringLiteral("dy"), 0).toInt();
     const QPoint angle(dx * -120, dy * -120);
     const QPoint pixels(dx * -20, dy * -20);
+    // Ctrl held with keyboard.down() and a wheel is a zoom in most applications.
     const Qt::KeyboardModifiers mods =
-        parseModifiers(params.value(QStringLiteral("modifiers")).toList());
+        parseModifiers(params.value(QStringLiteral("modifiers")).toList()) | held().modifiers;
 
     if (modeFor(params) == Mode::Native) {
         const Target target = requireWindow(locate(widget, point));
@@ -771,6 +876,32 @@ QVariantMap InputSynth::drag(ObjectRegistry &registry, const QVariantMap &params
     out.insert(QStringLiteral("from"), QVariantList{globalFrom.x(), globalFrom.y()});
     out.insert(QStringLiteral("to"), QVariantList{globalTo.x(), globalTo.y()});
     return out;
+}
+
+void InputSynth::releaseHeld()
+{
+    Held &state = held();
+    if (state.keyWindow) {
+        for (int i = ModifierKeyCount - 1; i >= 0; --i) {
+            const ModifierKey &modifier = ModifierKeys[i];
+            if (state.modifiers.testFlag(modifier.flag)) {
+                state.modifiers &= ~modifier.flag;
+                compat::postKey(state.keyWindow, QEvent::KeyRelease, modifier.key,
+                                state.modifiers, QString());
+            }
+        }
+    }
+    if (state.window) {
+        for (Qt::MouseButton button : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
+            if (state.buttons.testFlag(button)) {
+                state.buttons &= ~Qt::MouseButtons(button);
+                compat::postMouse(state.window, QPointF(state.window->mapFromGlobal(state.global)),
+                                  QPointF(state.global), state.buttons, button,
+                                  QEvent::MouseButtonRelease, state.modifiers);
+            }
+        }
+    }
+    state = Held{};
 }
 
 } // namespace liberaqt

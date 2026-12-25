@@ -154,9 +154,6 @@ useful while it is true.
   `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read
   (`is_visible` included) raises `StaleObjectError`; `wait_until(lambda: not dlg.exists, ...)` is
   the documented way to assert a window closed.
-- **`filter(has_not=...)` is a no-op.** The client emits `__has_not`; `matchesStep` skips every
-  `__`-prefixed attribute. The selectors guide and `docs/SELECTORS.md` now say so, so what remains
-  is the code.
 - **A dialog reached by navigation can only be inspected through a private attribute:**
   `suggest_all(dlg.tree(), resolver_for(app._session, dlg.resolve()))`. `liberaqt inspect` sees
   startup windows only.
@@ -165,9 +162,6 @@ useful while it is true.
 
 - `app.windows` is a **property**: `app.windows()` raises `TypeError: 'list' object is not
   callable`.
-- A backslash in a quoted selector value escapes the next character and is dropped, so a regex
-  needs it doubled: `[text~='^\w+$']` reaches the agent as `^w+$`. Documented in
-  `docs/SELECTORS.md` and the selectors guide; judge whether a user would find it in time.
 - Menus take no `timeout=` and do not retry (`docs/guide/waiting.md` explains why). Listing what
   is on offer is newer: `win.menu(path).entries()`, `loc.context_menu_entries()`, `loc.tabs()`
   and `loc.options()`. Judge whether a user finds them before parsing an error message.
@@ -206,6 +200,19 @@ of this agent, and each is pinned by a test:
   mode" and "the in-app embed API". After `8ca8829`: "animations done" in the concepts and
   waiting pages, `index.md` saying typing at a QML item raises, and the custom-fixture pattern
   in `docs/guide/pytest.md` building a fresh `LiberaQt()` that loses diagnostics and options.
+- From the whole-library Libero pass (`test_libero_widgets.py`, `test_libero_app.py`,
+  `test_libero_tooling.py`): `filter(has_not=...)` matched everything (the agent skipped it; a
+  client now refuses it on an agent that does not list it); `:focused` matched nothing (it read a
+  property no Qt class has); a regex lost its backslashes in the lexer; `keyboard.down("Shift")`
+  was forgotten by the next key, and on Qt 5.15 posted `Key_unknown`; `mouse.down()`/`up()`
+  pressed at the window centre and moves reported no button, so nothing dragged; synthetic
+  window-level keys stopped at the window; an unknown key name was "pressed" silently;
+  `window.opened` fired on focus changes with a handle nothing else used, and `window.closed`
+  was never sent; `exists` inside a closed window raised `StaleObjectError`; `launch(env=...)`
+  replaced the environment, so the launch error's own advice broke the launch; `inspect` gave up
+  on a busy application and died on, or silently skipped, a window that closed; the plugin's
+  fixtures handed over an application still too busy to answer; long trace names lost the test
+  name; and `--liberaqt-exe PATH` (space) rooted the run in the application's folder, now warned.
 
 ## Distinguish these three, every time
 

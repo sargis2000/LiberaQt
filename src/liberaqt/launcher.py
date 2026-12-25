@@ -302,6 +302,22 @@ def build_environment(agent: agent_registry.AgentBuild, token: str, port_dir: Pa
     return env
 
 
+def overlay_environment(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The environment a launch starts from: the current one, with ``env`` laid over it.
+
+    ``env`` used to *replace* the environment, so following the launch error's own advice --
+    ``env={"QT_DEBUG_PLUGINS": "1"}`` -- started the application with no ``PATH`` and, on
+    Windows, no ``SystemRoot``, without which Winsock cannot start: the agent could not even
+    listen, and the launch failed as "did not report a port".
+
+    Args:
+        env: Variables to set or override, or None for the current environment unchanged.
+
+    Returns:
+        The merged environment, or None to mean the current one.
+    """
+    return {**os.environ, **env} if env else None
+
 def launch(executable: str, args: list[str] | None = None, cwd: str | None = None,
            env: dict[str, str] | None = None, qt: str | None = None,
            timeout: float = STARTUP_TIMEOUT, headless: bool = False,
@@ -312,7 +328,7 @@ def launch(executable: str, args: list[str] | None = None, cwd: str | None = Non
         executable: Path to the binary, or a name on ``PATH``.
         args: Arguments for the application itself.
         cwd: Working directory for the new process.
-        env: Base environment to extend.
+        env: Variables to set for the application, on top of the current environment.
         qt: Force a Qt version instead of detecting it from the binary.
         timeout: Seconds to wait for the agent to report its port.
         headless: Use the offscreen QPA platform. Linux only.
@@ -334,7 +350,8 @@ def launch(executable: str, args: list[str] | None = None, cwd: str | None = Non
     token = secrets.token_hex(16)
     port_dir = Path(tempfile.mkdtemp(prefix="liberaqt-"))
 
-    child_env = build_environment(agent, token, port_dir, env, record=record)
+    child_env = build_environment(agent, token, port_dir, overlay_environment(env),
+                                  record=record)
     qt_lib = agent_registry.qt_library_dir(str(exe))
     if qt_lib is not None:
         # The agent's own Qt dependencies (QtNetwork, QtQuick) resolve against the application's

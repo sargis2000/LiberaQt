@@ -15,6 +15,7 @@ On connect the agent sends:
 {"type":"hello","protocol":1,"agent":"0.1.0","qt":"6.7.2","platform":"linux","pid":48211,
  "app":{"name":"sample_app","widgets":true,"quick":true},
  "capabilities":{"commands":["object.find","input.click","..."],
+                 "selectors":["has","parent","has_not","focused"],
                  "quick":false,"abi":64,"abi_key":"liberaqt_6_7_64_gnu"}}
 ```
 
@@ -27,6 +28,12 @@ pointer size with the plugin key that follows from it. `Session.supports()` and
 `Application.capabilities` read it, so a caller can ask before acting rather than learning
 from an `unsupported` error. An agent built before capabilities existed sends none, and is
 assumed capable -- "unknown" must not read as "missing".
+
+`selectors` is the exception to that rule. It names the selector features beyond the base
+grammar that the agent evaluates, and an agent that does not name one would *ignore* it rather
+than refuse it: `has_not` was dropped that way for its whole life and matched everything. So
+the client sends `has_not` only to an agent that lists it, and raises
+`UnsupportedOperationError` otherwise -- including for an agent that lists nothing.
 
 The client replies:
 
@@ -568,11 +575,17 @@ Emits `record.action` events: `{"action":"click","selector":"...","target_info":
 
 | Event | Data |
 | --- | --- |
-| `window.opened` / `window.closed` | handle, title, type |
-| `object.destroyed` | handle |
-| `app.message` | qDebug/qWarning/qCritical output with category |
+| `window.opened` / `window.closed` | handle, title |
 | `app.about_to_quit` | – |
-| `record.action` | recorded semantic action |
+| `record.action` | recorded semantic action (the recorder is not registered yet) |
+
+`window.opened` and `window.closed` are sent when a top-level window is shown and hidden -- a
+widget window, or a `QWindow` that backs no widget -- and carry the handle `window.list` gives
+that window, so a callback can act on it. They used to come from a focus-change hook: the main
+window getting focus back was reported as it opening, the handle named the `QWindow` behind a
+widget (one nothing else hands out), and `window.closed` was never sent.
+
+`object.destroyed` and `app.message` are reserved names: no agent sends them yet.
 
 ## 5. Versioning
 

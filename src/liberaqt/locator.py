@@ -13,7 +13,13 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, Union
 
 from . import selectors as sel
-from .errors import AmbiguousSelectorError, LiberaQtError, ObjectNotFoundError
+from .errors import (
+    AmbiguousSelectorError,
+    LiberaQtError,
+    ObjectNotFoundError,
+    StaleObjectError,
+    UnsupportedOperationError,
+)
 from .keyboard import split_chords
 from .protocol import Cmd, decode_value
 from .waits import retry, settle
@@ -28,6 +34,31 @@ SelectorLike = Union[str, dict, "sel.Selector", None]
 #: ``<`` -- an HTML fragment, a comparison -- types literally. The second pattern is the same
 #: thing with its one group around the whole token, which is what ``re.split`` needs to keep
 #: the tokens in its output.
+
+
+def _uses_has_not(selector: sel.Selector | None) -> bool:
+    if selector is None:
+        return False
+    return any(step.has_not is not None or _uses_has_not(step.has) or _uses_has_not(step.parent)
+               for step in selector.steps)
+
+
+def _require_features(session: Any, selector: sel.Selector) -> None:
+    """Refuse a selector using a feature the agent would ignore rather than evaluate.
+
+    ``filter(has_not=...)`` reached agents for its whole life and was dropped by every one of
+    them, so the filter matched everything. An agent now lists what it evaluates; one that does
+    not list ``has_not`` would drop it the same way, and silence is the one answer not to give.
+    """
+    features = getattr(session, "selector_features", None)
+    if features is None or "has_not" in features or not _uses_has_not(selector):
+        return
+    raise UnsupportedOperationError(
+        f"this agent ignores filter(has_not=...), so {selector} would match as if the filter "
+        "were not there",
+        hint="update the agent (liberaqt agents update, or agents install <exe>); until then, "
+             "filter in Python: [x for x in loc.all() if not x.locator(...).count]",
+    )
 
 
 class Link(NamedTuple):
@@ -168,7 +199,7 @@ class Locator:
         if has is not None:
             last.has = sel.coerce(has)
         if has_not is not None:
-            last.attrs.append(sel.Attr("__has_not", "=", sel.coerce(has_not).source))
+            last.has_not = sel.coerce(has_not)
         if has_text is not None:
             last.attrs.append(sel.Attr("text", "*=", has_text))
         return Locator(self._session, narrowed, self._root, self._index, self._strict,
@@ -245,6 +276,7 @@ class Locator:
         # A scoped child resolves its parent first: the parent is the root to search beneath.
         # Deferred to here rather than done when chaining, so building a locator stays free.
         root = self._parent.resolve() if self._parent is not None else self._root
+        _require_features(self._session, self._selector)
         result = self._session.call(
             Cmd.FIND,
             {"selector": self._selector.to_json(), "root": root, "limit": limit},
@@ -897,9 +929,13 @@ class Locator:
         therefore always true, so ``assert not loc.exists`` could never fail.
 
         Returns:
-            True when at least one object matches.
+            True when at least one object matches. False, too, when the window or object it
+            searches inside has gone: nothing exists in a closed dialog.
         """
-        return self.count > 0
+        try:
+            return self.count > 0
+        except StaleObjectError:
+            return False
 
     def __getitem__(self, name: str) -> Any:
         """Read any ``Q_PROPERTY`` by name, e.g. ``locator["echoMode"]``.
@@ -1230,6 +1266,7 @@ class Locator:
                 view.ancestor("QDockWidget").object_name
         """
         want = sel.coerce(selector, **kwargs)
+        _require_features(self._session, want)
         # No `selector=`, for the reason given in `parent`: it would replace the agent's
         # chain-walking diagnosis with a generic "nothing matched this selector".
         result = self._session.call(

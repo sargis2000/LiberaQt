@@ -117,13 +117,14 @@ Then check, in this order:
 
 ## A regular expression in a selector matches nothing
 
-Inside a quoted selector value a backslash escapes the next character and is then dropped, so
-`[text~='^\w+$']` reaches the agent as `^w+$` -- no error, just no match. Double the backslash in
-the selector text, or avoid it:
+Releases up to 0.1.0-dev.4 unescaped *every* backslash inside a quoted value, so
+`[text~='^\w+$']` reached the agent as `^w+$` -- no error, just no match. Now only `\'`, `\"`
+and `\\` are escapes and every other backslash is kept, so a regular expression is written as
+it is. The doubled form works on every build:
 
 ```python
-win.locator(r"QLabel[text~='^\\w+$']")           # the agent receives ^\w+$
-win.locator("QLabel[text~='^[A-Za-z0-9_]+$']")    # no backslash at all
+win.locator(r"QLabel[text~='^\w+$']")            # releases after 0.1.0-dev.4
+win.locator(r"QLabel[text~='^\\w+$']")           # every build: the agent receives ^\w+$
 ```
 
 ## Typing goes nowhere
@@ -168,8 +169,8 @@ Note this error is **not retryable**, so it fails in milliseconds rather than bu
 ## Checking that a window closed
 
 `expect(win)` has only `to_have_title()` and `to_be_active()` -- no `not_`, no visibility. Once a
-window has closed, `win.exists` is `False` and every other read through its old `Window` raises
-`StaleObjectError`. Wait on `exists`:
+window has closed, `win.exists` is `False` -- so is `exists` on any locator searching inside it
+-- and every other read through its old `Window` raises `StaleObjectError`. Wait on `exists`:
 
 ```python
 from liberaqt.waits import wait_until
@@ -217,6 +218,6 @@ loc.invoke("someSlot", 1, 2)
 | Object counts change between runs of a QML app | a Quick scene's object count tracks the window size |
 | A child process outlives the test | cleanup only terminates what the launcher started |
 | `scroll_into_view()` succeeded but nothing scrolled | only a `QScrollArea` ancestor is scrolled; with none, it does nothing silently |
-| `filter(has_not=...)` returns everything | in 0.1.x the condition never reaches the agent's matching; filter the `.all()` list in Python |
+| `filter(has_not=...)` returns everything | the agent is 0.1.0-dev.4 or older and ignores it; a current client refuses it on such an agent with `UnsupportedOperationError` -- update the agent |
 | `[role=...]`, `[path=...]`, `[qmlId=...]`, `[index=...]` match nothing | any key other than `text` and `objectName` is read as a Qt property, and those are not properties |
 | `[text='Search']` matches an empty line edit | `text` falls back to `placeholderText` when the text is empty |

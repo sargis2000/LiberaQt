@@ -240,3 +240,20 @@ def test_waiting_times_out_when_no_child_arrives():
 
     with pytest.raises(LiberaQtTimeoutError):
         FakeApp([]).wait_for_child_agent(timeout=0)
+
+
+def test_launch_env_adds_to_the_environment_rather_than_replacing_it(monkeypatch):
+    """`env={"QT_DEBUG_PLUGINS": "1"}` is what the launch error advises, and used to wipe PATH.
+
+    Without SystemRoot, Winsock cannot start on Windows, so the agent could not listen and the
+    launch failed as "did not report a port" -- the advice made the failure it diagnoses.
+    """
+    from liberaqt.launcher import overlay_environment
+
+    monkeypatch.setenv("PATH", "/kept/bin")
+    monkeypatch.setenv("LIBERAQT_SAMPLE", "old")
+    merged = overlay_environment({"QT_DEBUG_PLUGINS": "1", "LIBERAQT_SAMPLE": "new"})
+    assert merged["PATH"] == "/kept/bin"
+    assert merged["QT_DEBUG_PLUGINS"] == "1"
+    assert merged["LIBERAQT_SAMPLE"] == "new"
+    assert overlay_environment(None) is None

@@ -55,6 +55,10 @@ Selector Selector::fromJson(const QVariantMap &json)
             step.parent = std::make_shared<Selector>(
                 Selector::fromJson(map.value(QStringLiteral("parent")).toMap()));
         }
+        if (map.contains(QStringLiteral("has_not"))) {
+            step.hasNot = std::make_shared<Selector>(
+                Selector::fromJson(map.value(QStringLiteral("has_not")).toMap()));
+        }
         selector.steps.append(step);
     }
     return selector;
@@ -137,6 +141,17 @@ bool SelectorEngine::matchesAttr(const QObject *object, const Attr &attr)
 
 bool SelectorEngine::matchesState(const QObject *object, const QString &state)
 {
+    // Every state reads the property of the same name -- except :focused, which no Qt class
+    // names that way: a widget calls it "focus", a Quick item "activeFocus" (its own "focus" is
+    // only focus within its scope). Read by name, :focused matched nothing, ever.
+    if (state == QLatin1String("focused")) {
+        for (const char *name : {"activeFocus", "focus"}) {
+            const QVariant value = object->property(name);
+            if (value.isValid())
+                return value.toBool();
+        }
+        return false;
+    }
     const QVariant value = object->property(state.toUtf8().constData());
     return value.isValid() && value.toBool();
 }
@@ -152,8 +167,10 @@ bool SelectorEngine::matchesStep(const QObject *object, const Step &step)
     if (!step.objectName.isEmpty() && object->objectName() != step.objectName)
         return false;
     for (const Attr &attr : step.attrs) {
+        // Reserved for the client. has_not used to travel as `__has_not` and was skipped right
+        // here, so filter(has_not=...) matched everything; it is a field of the step now.
         if (attr.key.startsWith(QLatin1String("__")))
-            continue; // client-side pseudo-attrs (e.g. __has_not); handled in m1
+            continue;
         if (!matchesAttr(object, attr))
             return false;
     }
@@ -209,9 +226,12 @@ QList<QObject *> SelectorEngine::visualChildren(QObject *parent)
 // whole subtree to completion when the first hit settles it turns a filter into a crawl.
 bool SelectorEngine::matchesHas(QObject *object, const Step &step)
 {
-    if (!step.has)
-        return true;
-    return !find(*step.has, object, 1).isEmpty();
+    if (step.has && find(*step.has, object, 1).isEmpty())
+        return false;
+    // has_not, the negation: one match beneath the candidate is enough to rule it out.
+    if (step.hasNot && !find(*step.hasNot, object, 1).isEmpty())
+        return false;
+    return true;
 }
 
 // :parent(...) walked backwards: the last step of the nested selector must match some ancestor,
@@ -404,8 +424,12 @@ QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root,
                 candidate.distance += 1.0;
             }
         }
-        if (wanted.has && !matchesHas(object, wanted)) {
+        if (wanted.has && find(*wanted.has, object, 1).isEmpty()) {
             candidate.failed.append(QStringLiteral(":has"));
+            candidate.distance += 1.0;
+        }
+        if (wanted.hasNot && !find(*wanted.hasNot, object, 1).isEmpty()) {
+            candidate.failed.append(QStringLiteral("has_not"));
             candidate.distance += 1.0;
         }
         if (wanted.parent && !matchesParent(object, wanted)) {

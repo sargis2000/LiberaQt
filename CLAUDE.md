@@ -107,7 +107,7 @@ carries the docs. That proves an agent *loads* on every ABI; it says nothing abo
 selectors in depth, which only `tests/e2e/` exercises.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 152, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 214, and says which command asks
 for each part. A marker is never consent, and neither is an option's value
 (`--ignore tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this
 and `tests/unit/test_live_gate.py` pins it with real inner sessions. The first version shipped
@@ -128,6 +128,9 @@ project has had was found. It skips cleanly when the application it needs is abs
 | `tests/e2e/libero/test_libero_smarttime.py` | Libero SoC | Opening SmartTime from the Design Flow and driving it — a **64-bit** child of a 32-bit parent |
 | `tests/e2e/libero/test_libero_nlview.py` | Libero SoC | Reading a schematic out of an NLview canvas through `call_native` |
 | `tests/e2e/libero/test_libero_docs.py` | Libero SoC | Its documentation, every way in: the six Help entries (through the Windows shell), the Start Page's five web links (through `QDesktopServices`) and three local pages (shown in place), and About; each URL held to what Libero's own status tip or link promises, and each page fetched and its title checked. Read-only, opens no browser; online checks need the network |
+| `tests/e2e/libero/test_libero_widgets.py` | Libero SoC | The widget-level library through New Project, Preferences and Tool Profiles, each cancelled: fill and type, combos, check and radio buttons, the 25-column part table, every `expect` assertion, attribute operators and pseudo-classes, `has_not`, `wait_for_signal`, the error types, held keys, window-level mouse and drag, moving a dialog. Read-only |
+| `tests/e2e/libero/test_libero_app.py` | Libero SoC | The application level: the handshake, window events by handle, input modes, the timeout scope, screenshots, the main window, a disabled menu entry, a dock toggled and restored, tooltips, a dropped connection picked up again, and `kill()` (last, on purpose). Read-only |
+| `tests/e2e/libero/test_libero_tooling.py` | Libero SoC | `liberaqt doctor`, `inspect` and `inspect --validate` run as a user runs them, and the pytest plugin in an inner session pointed at Libero, its failure diagnostics included |
 | `tests/e2e/libero/test_libero_selectors.py` | Libero SoC | `:has`, `:parent`, `parent()`, `ancestor()` on a **different ABI** (Qt 5.15, MSVC, 32-bit); read-only |
 | `tests/e2e/libero/test_libero_synthesis.py` | Libero SoC | One end-to-end flow: new project → SmartDesign → import HDL → synthesise. Writes to disk, ~75s |
 | `tests/e2e/libero/test_libero_cores.py` | Libero SoC | Every Catalog core in the vault: instantiate it, promote every pin to the top level, generate the SmartDesign, delete it again. One test, a result per core, with seconds per step; unlicensed and unsupported cores are reported, not failed; if Libero (32-bit) exits mid-run it is relaunched and that core retried once. `LIBERAQT_LIBERO_CORES` picks a subset; `LIBERAQT_LIBERO_DOWNLOAD=1` also downloads the cores missing from the vault. What looks like Libero's own defect goes in `LIBERO_DEFECTS.md` beside it. Writes to disk; long |
@@ -194,11 +197,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 152   everything live
-pytest tests/e2e/qt          #  81   Qt's own tools
-pytest tests/e2e/libero      #  71   Libero SoC
-pytest tests/e2e -m "libero and not writes_disk"   # 40, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 150, all but the synthesis and cores runs
+pytest tests/e2e             # 214   everything live
+pytest tests/e2e/qt          #  89   Qt's own tools
+pytest tests/e2e/libero      # 125   Libero SoC
+pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
+pytest tests/e2e -m "live and not slow"            # 212, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -446,6 +449,14 @@ same staged way, read the last one and close it all. Every level is checked to b
 *before* its click (`requireSubmenu`), because clicking an ordinary entry activates it --
 listing "File > Quit" must never quit.
 
+**The agent's keyboard and mouse hold state between commands**, as real ones do
+(`input_synth.cpp`, `Held`): `keyboard.down("Shift")` adds Shift to every later key and mouse
+event until `up`, `mouse.down()`/`up()` act where the pointer last moved, and a move with a
+button down reports it, which is what makes a drag. Released when the client disconnects. Two
+traps found doing this: Qt 5.15 parses a lone `"Shift"` as `Key_unknown` (so `parseChord` names
+the four modifiers itself, and refuses any name that parses to `Key_unknown`), and a synthetic
+key sent to a *window* stops there, so it goes to the window's `focusWidget()`.
+
 **Following a link is clicking it.** A link in a `QTextBrowser`/`QTextEdit` has no widget, so
 `widget.links` reads the document for each anchor's click point (the middle of its middle
 character, after scrolling it into view when asked) and `click_link()` clicks there natively.
@@ -520,6 +531,13 @@ Fixtures: `app` (per-test Application), `app_session` (session-scoped), `win`, `
 comes from `<rootdir>/liberaqt.toml` under `[liberaqt]`. On failure the plugin writes a screenshot
 and the last protocol messages to `liberaqt-trace/`.
 
+The fixtures let a launched application settle (`STARTUP_SETTLE`, 60 s) before handing it over,
+because its agent answers long before it is ready: Libero blocks its GUI thread for over ten
+seconds after starting. `--liberaqt-exe` must be written `--liberaqt-exe=PATH`: pytest chooses
+its rootdir before entry-point plugins load, takes a separate value for a test path, and roots
+the run in the application's folder; `pytest_configure` warns. `launch(env=...)` lays the
+variables over the current environment; it used to replace it.
+
 An option the toml can also set has `default=None` (a default cannot lose to the config file);
 diagnostics are written from `pytest_runtest_makereport`, not a fixture teardown; and a config that
 exists and is ignored always warns. `pytest-internals` has each rule and the bug it closed;
@@ -553,6 +571,14 @@ Grammar in `docs/SELECTORS.md`. Four rules that trip people up:
 * **An objectName is not necessarily an identifier.** Applications ship names with spaces and
   slashes, which cannot follow a `#`. `suggest.py` falls back to `[objectName='...']`, and so
   should anything else that builds a selector from a live object.
+
+**`:focused` and `has_not` are evaluated by the agent, which says so.** A pseudo-class reads the
+Qt property of its own name, except `:focused`, which reads `activeFocus` or `focus` (no class
+has "focused", so it matched nothing). `filter(has_not=...)` is a field of the step, mirroring
+`:has`; it used to travel as a `__has_not` attribute that the agent skipped. The hello banner's
+`selectors` list names what the agent evaluates, and the client refuses `has_not` to an agent
+that does not list it (`_require_features`), since silence was the original bug. Inside a quoted
+value only `\'`, `\"` and `\\` are escapes; every other backslash reaches `~=` intact.
 
 **Going upwards.** Every selector searches downwards; `Locator.parent()` and
 `Locator.ancestor(selector)` are the only way up, both backed by `object.ancestor`. `parent()` is
@@ -657,8 +683,8 @@ any file is.
 
 The docs-only rule in `qt-automation-tester` is the point of it: a reviewer who has read
 `src/liberaqt/` can no longer tell you whether the documentation teaches the thing. It has
-already found, among others, that `filter(has_not=...)` is a silent no-op, that the selector
-lexer strips backslashes so every regex character class breaks, and that QML input is partly
+already found, among others, that `filter(has_not=...)` was a silent no-op, that the selector
+lexer stripped backslashes so every regex character class broke (both since fixed), and that QML input is partly
 supported rather than uniformly unsupported as the docs claim.
 
 **No MCP server.** Considered and rejected: this is an offline repo whose only "external

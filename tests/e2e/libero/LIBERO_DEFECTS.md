@@ -135,3 +135,23 @@ In run `cores_15704` the median passing core took 8.7 s. The slowest were the Mi
 processors, at 19 to 22 s, almost all of it instantiating. Neither run is slow enough to call a
 hang. The two slow runs had just downloaded the core, which may be what made them slow; that is
 not yet checked.
+
+---
+
+## LD-6 New Project's device table: the last column carries a carriage return
+
+**Status:** open. Cosmetic as far as a user can see; it shows to anything that reads the data.
+
+Found by `test_libero_widgets.py`, reading Project > New Project > page 2 (device selection)
+through the model.
+
+**Steps:** Project > New Project, give any name, Next. Read the part table's headers and rows.
+
+**Expected:** `Advanced Security`, and cell values such as `No`.
+
+**Actual:** the header is `"Advanced Security\r"` and every value in that column ends in `\r`
+(`"No\r"`). The other 24 columns are clean. The likeliest cause is a device data file with CRLF
+line endings read as if it had LF ones, so the line's last field keeps the CR.
+
+**Evidence:** `partView.to_records()` keys and values, measured on Libero SoC 2026.1,
+SmartFusion2 and IGLOO2 families alike.

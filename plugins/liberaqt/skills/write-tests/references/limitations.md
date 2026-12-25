@@ -35,43 +35,6 @@ items in a taller window), so never assert an exact count of QML objects.
 **Fixed yet?** `app.supports("quick.evaluate")` returns True, or a `click()` on a Quick item no
 longer raises.
 
-## A backslash in a selector value is an escape character
-
-Inside a quoted selector value, `\` escapes the next character and is then dropped. A regular
-expression therefore loses its backslashes: `[text~='^\w+$']` reaches the agent as `^w+$` and
-matches nothing, **without any error**.
-
-Double each backslash in the selector text, or avoid backslashes altogether:
-
-```python
-win.locator(r"QLabel[text~='^\\w+$']")           # agent receives ^\w+$
-win.locator("QLabel[text~='^[A-Za-z0-9_]+$']")    # no backslash needed
-```
-
-**Fixed yet?** This prints `\w` once it is fixed, and `w` while it is not:
-
-```python
-from liberaqt import selectors
-print(selectors.parse(r"X[text~='\w']").steps[0].attrs[0].value)
-```
-
-## `filter(has_not=...)` is ignored
-
-`loc.filter(has_not="QLabel")` matches exactly what `loc` matches: the condition never reaches
-the agent's matching. `filter(has=...)` and `filter(has_text=...)` work. Until this is fixed,
-filter in Python:
-
-```python
-without_label = [x for x in win.locator("QWidget#panel > QFrame").all()
-                 if x.locator("QLabel").count == 0]
-```
-
-A locator taken from `.all()` searches only inside its own object, so the inner `count` is
-scoped correctly.
-
-**Fixed yet?** `loc.filter(has_not=X).count` is lower than `loc.count` for a selector where some
-matches contain `X`.
-
 ## Some documented selector attributes do not exist
 
 Apart from `text` and `objectName`, every attribute in `[key=...]` is looked up as a Qt property

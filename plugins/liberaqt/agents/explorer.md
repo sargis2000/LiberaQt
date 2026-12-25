@@ -69,8 +69,10 @@ with a second read or `expect`.
 - A search inside a window never matches the window itself.
 - In a QML scene, input other than keys raises `UnsupportedOperationError`, `geometry` is `()`,
   and the object count depends on the window size. Never report a QML object count as stable.
-- A regex in a selector needs its backslashes doubled: `[text~='^\\w+$']`.
-- `filter(has_not=...)` has no effect in 0.1.x.
+- A regex in a selector is written as is, `[text~='^\w+$']`; the doubled form `^\\w+$` also
+  works, on older library versions too.
+- `filter(has_not=...)` needs a current agent; with an old one the client raises
+  `UnsupportedOperationError` rather than ignore it.
 
 ## What to return
 

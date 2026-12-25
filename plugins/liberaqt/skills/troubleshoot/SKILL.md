@@ -103,8 +103,8 @@ Then gather the evidence before changing anything:
 - Is the class namespaced? Write `ns::Class`, as `QMetaObject::className()` reports it.
 - Is the `objectName` really an identifier? Names containing spaces or `/` need
   `[objectName='...']`, not `#`.
-- Is a regex in the selector losing its backslashes? See `write-tests` →
-  `references/limitations.md`.
+- Does a regex in the selector use a backslash? Older library versions dropped it (`\d`
+  arrived as `d`); the doubled form, `[text~='^\\d+$']`, works on every version.
 - Does the object exist yet? It may only be created when a menu or tab is opened. Do that first.
 - Take the selector from the live application (`liberaqt inspect`, or the `explorer` agent).
   Do not guess it.

@@ -65,6 +65,11 @@ public:
 
     static QVariantMap wheel(ObjectRegistry &registry, const QVariantMap &params);
 
+    // Lets go of every key and button input.press left down, where it was pressed. Called when
+    // the driver disconnects: a test that dies mid-drag must not leave the application with a
+    // button down or Shift held for whatever the user does next.
+    static void releaseHeld();
+
     // Press on the source, move across in steps, release on the target. The intermediate moves
     // matter: many widgets only begin a drag once the pointer has travelled far enough.
     static QVariantMap drag(ObjectRegistry &registry, const QVariantMap &params);

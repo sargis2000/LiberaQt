@@ -156,6 +156,16 @@ class Session:
         """
         return frozenset(self.capabilities.get("commands") or ())
 
+    @property
+    def selector_features(self) -> frozenset[str]:
+        """Selector features beyond the base grammar that the agent evaluates.
+
+        Returns:
+            Names such as ``"has_not"``; empty for an agent that predates reporting them, which
+            therefore ignores every one of them.
+        """
+        return frozenset(self.capabilities.get("selectors") or ())
+
     def supports(self, cmd: str) -> bool:
         """Whether the agent implements a command.
 

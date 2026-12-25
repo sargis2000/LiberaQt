@@ -51,10 +51,11 @@ QListView:has(QLabel[text='Inbox'])
 Type matching walks `QMetaObject::superClass()`, so `QAbstractButton` matches `QPushButton`,
 `QCheckBox`, and your `MyFancyButton`. Exact-class matching is `QPushButton!` (trailing bang).
 
-**Quoted values and backslashes.** A value may be quoted with `'` or `"`; inside the quotes a
-backslash escapes the next character and is removed. That is why the regular expression above
-doubles its backslash: written `\d+`, it would reach the agent as `d+` and match nothing, with no
-error. In a Python string, use a raw string: `r"QLabel[text~='^Total: \\d+']"`.
+**Quoted values and backslashes.** A value may be quoted with `'` or `"`; inside the quotes
+`\'`, `\"` and `\\` are escapes and every other backslash is kept, so
+`r"QLabel[text~='^Total: \d+']"` reaches the agent as `^Total: \d+`. Releases up to
+0.1.0-dev.4 removed every backslash (`\d+` arrived as `d+` and matched nothing); doubling it, as
+above, works on both.
 
 ## 3. Attribute keys
 
@@ -101,8 +102,10 @@ This needs an agent built with Qt Quick: check `app.capabilities["quick"]`.
   alternative *to* a selector string, so passing both raises `InvalidSelectorError`.
 * `.filter(has=..., has_text=...)` narrows without a second round trip: the filter is compiled
   into the same selector and evaluated by the agent. `has_text` means *contains*.
-  `.filter(has_not=...)` is accepted but **ignored** in 0.1.x -- the agent skips it, so it matches
-  what the unfiltered locator matches.
+  `.filter(has_not=...)` keeps what contains no match. It travels as the step's own `has_not`
+  field and needs an agent that lists `has_not` among its selector features (anything newer than
+  0.1.0-dev.4); on one that does not, the client raises `UnsupportedOperationError` instead of sending
+  a condition that would be ignored.
 
 ## 6. Chaining
 

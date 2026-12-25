@@ -72,6 +72,7 @@ class Step:
         states: Pseudo-classes such as ``visible`` or ``enabled``.
         index: Zero-based ``:nth(i)`` position among this step's matches.
         has: ``:has(...)`` -- keep only objects containing a match for this.
+        has_not: ``filter(has_not=...)`` -- keep only objects containing no match for this.
         parent: Preceding step this one must be a descendant of.
         direct_child: Whether ``parent`` must be the immediate parent rather than any ancestor.
     """
@@ -85,6 +86,7 @@ class Step:
     has: Selector | None = None
     parent: Selector | None = None
     direct_child: bool = False        # this step must be a direct child of the previous one
+    has_not: Selector | None = None
 
     def to_json(self) -> dict:
         """Convert to the protocol's wire form.
@@ -111,6 +113,8 @@ class Step:
             node["has"] = self.has.to_json()
         if self.parent is not None:
             node["parent"] = self.parent.to_json()
+        if self.has_not is not None:
+            node["has_not"] = self.has_not.to_json()
         if self.direct_child:
             node["direct_child"] = True
         return node
@@ -176,7 +180,10 @@ class _Parser:
             out = []
             while self.pos < len(self.text):
                 c = self.text[self.pos]
-                if c == "\\" and self.pos + 1 < len(self.text):
+                if c == "\\" and self.text[self.pos + 1:self.pos + 2] in (ch, "\\"):
+                    # Only the quote and the backslash itself are escapes. Every other backslash
+                    # is kept, because `~=` hands the value to a regular expression: `\d` used
+                    # to arrive as `d`, so every character class silently matched nothing.
                     out.append(self.text[self.pos + 1])
                     self.pos += 2
                     continue

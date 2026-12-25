@@ -16,7 +16,7 @@ import pytest
 
 from liberaqt import LiberaQt, LiberaQtError
 from liberaqt.protocol import Cmd
-from liberaqt.waits import retry
+from liberaqt.waits import retry, wait_until
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +63,30 @@ def test_about_qt_opens_a_window_in_the_application(linguist):
         assert any("About Qt" in text for text in texts), texts
     finally:
         target.window.close()
+
+
+def test_window_events_name_the_window_by_its_handle(linguist):
+    """window.opened / window.closed carry the handle window.list uses, and both are sent.
+
+    "window.opened" used to be a focus-change hook: it fired when focus came back to the main
+    window, and named the QWindow behind a widget, a handle nothing else hands out.
+    "window.closed" was never sent.
+    """
+    opened, closed = [], []
+    linguist.on("window.opened", opened.append)
+    linguist.on("window.closed", closed.append)
+    before = {w._handle for w in linguist.windows}
+    _main(linguist).menu("Help > About Qt").trigger()
+    wait_until(lambda: any(w._handle not in before for w in linguist.windows), timeout=10.0,
+               description="About Qt to open")
+    about = next(w for w in linguist.windows if w._handle not in before)
+    wait_until(lambda: any(e["handle"] == about._handle for e in opened), timeout=10.0,
+               description=f"window.opened naming {about._handle}; got {opened}")
+    about.close()
+    wait_until(lambda: any(e["handle"] == about._handle for e in closed), timeout=10.0,
+               description=f"window.closed naming {about._handle}; got {closed}")
+    main = _main(linguist)._handle
+    assert not any(e["handle"] == main for e in opened), "focus returning is not an opening"
 
 
 def test_a_capture_is_released_when_the_block_ends(linguist):

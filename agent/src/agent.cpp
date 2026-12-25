@@ -12,11 +12,65 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QLoggingCategory>
+#include <QWidget>
 #include <QWindow>
 
 Q_DECLARE_LOGGING_CATEGORY(lcAgent)
 
 namespace liberaqt {
+
+namespace {
+// Reports a top-level window appearing and going away, named by the handle window.list gives
+// it, so a callback can act on the window it was told about.
+//
+// This replaced a focusWindowChanged hook, which was wrong both ways: "window.opened" fired
+// whenever focus moved -- the main window getting it back after a dialog closed was reported as
+// the main window opening -- and named the QWindow behind a widget, a handle window.list never
+// hands out (measured on Libero: the wizard was 'o9' in the event and 'o10' everywhere else).
+// "window.closed" was never sent at all.
+class WindowEvents : public QObject
+{
+public:
+    WindowEvents(Agent *agent, ObjectRegistry &registry)
+        : QObject(agent), m_agent(agent), m_registry(registry) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const QEvent::Type type = event->type();
+        if (type != QEvent::Show && type != QEvent::Hide)
+            return false;
+        QObject *window = nullptr;
+        QString title;
+        if (watched->isWidgetType()) {
+            auto *widget = static_cast<QWidget *>(watched);
+            if (!widget->isWindow())
+                return false;
+            window = widget;
+            title = widget->windowTitle();
+        } else if (auto *qwindow = qobject_cast<QWindow *>(watched)) {
+            // A widget's own platform window is reported as the widget, above.
+            if (qwindow->inherits("QWidgetWindow"))
+                return false;
+            window = qwindow;
+            title = qwindow->title();
+        } else {
+            return false;
+        }
+        QVariantMap data;
+        data.insert(QStringLiteral("handle"), m_registry.handleFor(window));
+        data.insert(QStringLiteral("title"), title);
+        m_agent->emitEvent(type == QEvent::Show ? QStringLiteral("window.opened")
+                                                : QStringLiteral("window.closed"),
+                           data);
+        return false;
+    }
+
+private:
+    Agent *m_agent;
+    ObjectRegistry &m_registry;
+};
+} // namespace
 
 Agent &Agent::instance()
 {
@@ -111,15 +165,8 @@ void Agent::installWindowWatcher()
     if (!gui)
         return;
 
-    // TODO(m0): also watch QWidget top-levels that have no QWindow yet (not yet shown).
-    QObject::connect(gui, &QGuiApplication::focusWindowChanged, this, [this](QWindow *w) {
-        if (!w)
-            return;
-        QVariantMap data;
-        data.insert(QStringLiteral("handle"), m_registry->handleFor(w));
-        data.insert(QStringLiteral("title"), w->title());
-        emitEvent(QStringLiteral("window.opened"), data);
-    });
+    // Show and Hide on every top-level, widget or Quick: what window.list lists, and when.
+    gui->installEventFilter(new WindowEvents(this, *m_registry));
 
     QObject::connect(gui, &QCoreApplication::aboutToQuit, this, [this] {
         emitEvent(QStringLiteral("app.about_to_quit"), {});

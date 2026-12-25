@@ -67,7 +67,7 @@ Query:
 ```python
 loc.locator(sel)            # descendant
 loc.child(sel)              # direct child
-loc.filter(has=..., has_text=..., has_not=...)  # has_not= is ignored in 0.1.x
+loc.filter(has=..., has_text=..., has_not=...)  # has_not= needs an agent newer than 0.1.0-dev.4
 loc.first / .last / .nth(i)
 loc.all() -> list[Locator]  # resolves now
 loc.count -> int

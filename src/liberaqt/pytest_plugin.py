@@ -9,6 +9,7 @@ so tests do not hard-code the executable path.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from typing import Any
 import pytest
 
 from . import LiberaQt
+from .errors import LiberaQtError
 
 #: Every key ``liberaqt.toml`` understands under ``[liberaqt]``. Anything else is a typo, and a
 #: typo used to be silently ignored -- ``executible = "..."`` turned a whole live suite into
@@ -26,6 +28,9 @@ from . import LiberaQt
 CONFIG_KEYS = frozenset(
     {"executable", "args", "qt", "object_map", "headless", "input_mode", "timeout"}
 )
+
+#: Seconds a launched application gets to settle before the first test uses it.
+STARTUP_SETTLE = 60.0
 
 #: Default action timeout, when neither the command line nor ``liberaqt.toml`` gives one.
 DEFAULT_TIMEOUT = 5.0
@@ -187,13 +192,22 @@ def _launch(liberaqt: LiberaQt, liberaqt_config: dict[str, Any], pytestconfig: A
     exe = liberaqt_config.get("executable")
     if not exe:
         pytest.skip(_no_application(pytestconfig))
-    return liberaqt.launch(
+    application = liberaqt.launch(
         exe,
         args=liberaqt_config.get("args"),
         qt=liberaqt_config.get("qt"),
         object_map=liberaqt_config.get("object_map"),
         headless=bool(liberaqt_config.get("headless")),
     )
+    # The agent answers as soon as the application constructs its QGuiApplication, which can be
+    # long before the application is ready: Libero then blocks its GUI thread for more than ten
+    # seconds, and a test's first command timed out as "the GUI thread is probably blocked".
+    # Settle first; an application still busy after that is handed over anyway.
+    try:
+        application.wait_for_idle(timeout=STARTUP_SETTLE)
+    except LiberaQtError:
+        pass
+    return application
 
 
 @pytest.fixture
@@ -226,6 +240,28 @@ def win(app):
         The first :class:`~liberaqt.window.Window`.
     """
     return app.window()
+
+
+def pytest_configure(config: Any) -> None:
+    """Warn when ``--liberaqt-exe`` was given its value as a separate argument.
+
+    pytest chooses its rootdir before it loads entry-point plugins, so the option is still
+    unknown at that point and its value is taken for a test path. ``pytest --liberaqt-exe
+    C:/vendor/app.exe`` therefore roots the run in the application's folder: measured on Libero,
+    the trace was written into Libero's install directory and the project's ini file was passed
+    over. Joined with ``=`` the value is part of the option, and nothing is misread.
+
+    Args:
+        config: The pytest config.
+    """
+    args = [str(a) for a in config.invocation_params.args]
+    for flag, value in zip(args, args[1:]):
+        if flag == "--liberaqt-exe":
+            config.issue_config_time_warning(pytest.PytestConfigWarning(
+                f"liberaqt: write --liberaqt-exe={value} -- given as a separate argument, pytest "
+                f"took it for a test path when choosing its rootdir ({config.rootpath}), so "
+                f"liberaqt.toml, your ini file and liberaqt-trace/ are all looked for there"),
+                stacklevel=2)
 
 
 def pytest_sessionstart(session: Any) -> None:
@@ -281,13 +317,23 @@ def _stem(nodeid: str) -> str:
     drive letter, say -- sent both artifacts into NTFS alternate data streams of a zero-byte
     file, invisible to ``ls``, Explorer and every CI artifact uploader.
 
+    A long id keeps its *end*, where the test's own name is, behind a hash of the whole id. The
+    cap used to keep the first 150 characters, so a deep path pushed out the test name itself:
+    measured with pytest's rootdir at a drive root, a test was saved as
+    ``..._test_a_failure_leaves_its_e``, and a sibling with the same prefix would have written
+    over its evidence.
+
     Args:
         nodeid: The pytest node id.
 
     Returns:
         A name of at most 150 characters from ``[A-Za-z0-9._-]``.
     """
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", nodeid).strip("_")[:150] or "test"
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", nodeid).strip("_") or "test"
+    if len(name) <= 150:
+        return name
+    digest = hashlib.sha1(nodeid.encode("utf-8")).hexdigest()[:10]
+    return f"{digest}_{name[-(150 - len(digest) - 1):].lstrip('_')}"
 
 
 def _write_diagnostics(item: Any, driver: LiberaQt) -> None:

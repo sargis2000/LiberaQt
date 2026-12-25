@@ -20,8 +20,8 @@ python -c "import liberaqt; help(liberaqt.Locator.click)"                     # 
 
 Every public call, verified against 0.1.x, is listed in [references/api.md](references/api.md).
 Behaviour that is broken or surprising in 0.1.x is in
-[references/limitations.md](references/limitations.md). Read that file before working with QML,
-regular expressions in selectors, `filter(has_not=...)` or the recorder.
+[references/limitations.md](references/limitations.md). Read that file before working with QML
+or the recorder.
 
 ## The loop: look, write, run, read the failure
 

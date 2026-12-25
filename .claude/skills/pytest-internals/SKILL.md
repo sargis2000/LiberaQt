@@ -80,9 +80,22 @@ Four things about it each cost a real bug. All are pinned by `tests/unit/test_py
   Teardown is too late for `app`, which closes its application there, and never ran for
   `app_session` at all. The hook fires after the test body and before any teardown, finds the
   driver through `config.stash`, and captures every application still running.
-- **Trace file names come from the scrubbed node id**, capped at 150 characters. The bare test name
+- **Trace file names come from the scrubbed node id**, capped at 150 characters by keeping its
+  *end* behind a hash of the whole id (keeping the start once cut the test name itself off). The bare test name
   collided across files. On Windows a `:` in a parametrize id wrote both files into NTFS alternate
   data streams of a zero-byte file, invisible to everything.
+- **A launched application settles before a test gets it.** `_launch` waits up to
+  `STARTUP_SETTLE` (60 s) for idle and hands over a still-busy one anyway. The agent answers as
+  soon as `QGuiApplication` exists; Libero then blocks its GUI thread for over ten seconds, and
+  the first command of the first test timed out as "the GUI thread is probably blocked".
+- **`--liberaqt-exe` takes its value joined: `--liberaqt-exe=PATH`.** pytest decides the rootdir
+  in `_initini`, before entry-point plugins are loaded, so the option is unknown there and a
+  separate value counts as a test path: the run was rooted in Libero's install folder, the trace
+  written into it, and a project's ini passed over. `pytest_configure` warns about the separate
+  form; nothing in the plugin can stop pytest misreading it.
+- **An inner session against a real application needs the real user profile.** `pytester` points
+  `HOME` and `USERPROFILE` at an empty folder, and Libero started with no profile blocked its GUI
+  thread for minutes. `test_libero_tooling.py` restores them for the inner run.
 - **The auth token is redacted in `Transport._record`**, because the history is what lands in
   `liberaqt-trace/`, and CI uploads that folder. It redacts a *copy*. The wire bytes are serialised
   before `_record` runs, but mutating the caller's dict would still be a trap.

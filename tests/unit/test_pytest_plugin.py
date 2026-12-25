@@ -128,6 +128,25 @@ def test_a_very_long_id_is_bounded():
     assert len(_stem("t.py::test[" + "x" * 1000 + "]")) <= 150
 
 
+def test_long_ids_that_differ_only_at_the_end_do_not_collide():
+    """The cap kept the first 150 characters, so a long path pushed out the test name itself.
+
+    Measured on Libero: a test under a deep temporary directory, with pytest's rootdir at a
+    drive root, was saved as ``..._test_a_failure_leaves_its_e`` -- a sibling test with the
+    same prefix would have overwritten its evidence.
+    """
+    deep = "Users/someone/AppData/Local/Temp/" + "nested/" * 20 + "test_inner.py::"
+    first = _stem(deep + "test_a_failure_leaves_its_evidence")
+    second = _stem(deep + "test_a_failure_leaves_its_else")
+    assert first != second
+    assert first.endswith("test_a_failure_leaves_its_evidence"), first
+    assert len(first) <= 150 and len(second) <= 150
+
+
+def test_a_short_id_keeps_its_readable_stem():
+    assert _stem("tests/test_x.py::test_y[a:b]") == "tests_test_x.py_test_y_a_b"
+
+
 # ------------------------------------------------------------------ what gets captured
 
 
@@ -297,3 +316,67 @@ def test_a_limit_below_the_head_still_bounds_the_history():
     for i in range(500):
         transport._record({"id": i}, True)
     assert len(transport.history) == 10
+
+
+# ------------------------------------------------------------------ settling after launch
+
+
+class _SettlingApp:
+    def __init__(self, busy=False):
+        self.busy = busy
+        self.settles = []
+
+    def wait_for_idle(self, timeout=None):
+        self.settles.append(timeout)
+        if self.busy:
+            from liberaqt import IdleTimeoutError
+            raise IdleTimeoutError("[timeout] UI did not become idle")
+
+
+class _Launcher:
+    def __init__(self, app):
+        self.app = app
+
+    def launch(self, exe, **kwargs):
+        return self.app
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_launched_application_settles_before_the_first_test_uses_it(busy):
+    """Libero's agent answers within seconds, then its GUI thread is busy for more than ten.
+
+    The fixtures returned at once, so a test's first command timed out with "the GUI thread is
+    probably blocked". They now wait for idle first -- and a still-busy application is handed
+    over anyway, since the test may be about exactly that.
+    """
+    from liberaqt.pytest_plugin import STARTUP_SETTLE, _launch
+
+    app = _SettlingApp(busy=busy)
+    assert _launch(_Launcher(app), {"executable": "libero.exe"}, None) is app
+    assert app.settles == [STARTUP_SETTLE] and STARTUP_SETTLE >= 30
+
+
+# ------------------------------------------------------------------ the --liberaqt-exe value
+
+
+def test_a_separate_exe_value_is_warned_about(pytester):
+    """`--liberaqt-exe PATH` roots the whole run in PATH's folder.
+
+    pytest chooses its rootdir before it loads entry-point plugins, so the option is unknown
+    then and its value is taken for a test path. Measured on Libero: the run was rooted in
+    Libero's install folder, the trace written into it, and the project's ini passed over.
+    """
+    app = pytester.mkdir("vendor") / "app.exe"
+    app.write_text("")
+    pytester.makepyfile(test_none="def test_nothing():\n    pass\n")
+    result = pytester.runpytest_subprocess("--liberaqt-exe", str(app), "-p", "no:cacheprovider")
+    result.stdout.fnmatch_lines(["*--liberaqt-exe=*"])
+    assert "vendor" in "\n".join(result.stdout.lines)
+
+
+def test_the_joined_form_is_not_warned_about(pytester):
+    app = pytester.mkdir("vendor") / "app.exe"
+    app.write_text("")
+    pytester.makepyfile(test_none="def test_nothing():\n    pass\n")
+    result = pytester.runpytest_subprocess(f"--liberaqt-exe={app}", "-p", "no:cacheprovider")
+    assert not any("--liberaqt-exe=" in line for line in result.stdout.lines), result.stdout.lines

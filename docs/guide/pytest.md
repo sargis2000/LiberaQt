@@ -82,7 +82,7 @@ def test_a_dock_is_present(app):
 
 | Option | Effect |
 |--------|--------|
-| `--liberaqt-exe PATH` | the application to launch |
+| `--liberaqt-exe=PATH` | the application to launch; write it with `=` (see below) |
 | `--liberaqt-qt 6.7` | force a Qt version instead of detecting it |
 | `--liberaqt-headless` / `--no-liberaqt-headless` | offscreen QPA platform (Linux only), either way |
 | `--liberaqt-slowmo 0.5` | sleep before each command, to watch a test run |
@@ -91,8 +91,16 @@ def test_a_dock_is_present(app):
 | `--liberaqt-input-mode native\|synthetic` | how input reaches the application |
 
 ```bash
-pytest -v --liberaqt-exe "C:/Qt/6.7.3/mingw_64/bin/assistant.exe" --liberaqt-slowmo 0.3
+pytest -v --liberaqt-exe="C:/Qt/6.7.3/mingw_64/bin/assistant.exe" --liberaqt-slowmo 0.3
 ```
+
+!!! warning "Join `--liberaqt-exe` and its value with `=`"
+    pytest chooses its root directory before it loads plugins, so at that moment
+    `--liberaqt-exe` is an option it does not know, and in `--liberaqt-exe C:/vendor/app.exe`
+    it takes the path for a test path. The run is then rooted in the application's folder:
+    `liberaqt-trace/` is written there, and your ini file and `liberaqt.toml` are looked for
+    there too. `--liberaqt-exe=C:/vendor/app.exe` is one argument, and nothing is misread.
+    The plugin warns when it sees the separate form.
 
 `--liberaqt-slowmo` is the one to reach for when a test fails and you cannot see why: it slows
 every command enough to watch.

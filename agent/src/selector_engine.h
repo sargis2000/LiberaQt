@@ -50,6 +50,10 @@ struct Step
     // :parent(...) -- keep only objects with an ancestor matching this selector. The mirror of
     // :has(), which looks downwards. Null when the step carries no :parent.
     std::shared_ptr<Selector> parent;
+
+    // filter(has_not=...) -- keep only objects with *no* match for this selector beneath them.
+    // The negation of `has`, evaluated the same way. Null when the step carries none.
+    std::shared_ptr<Selector> hasNot;
 };
 
 struct Selector

@@ -36,7 +36,7 @@ constructing one yourself.
 | `app.qt_version`, `app.agent_version`, `app.pid`, `app.is_running`, `app.info` | |
 | `app.logs` | the application's stdout/stderr lines (not its child processes') |
 | `app.screenshot(path=None)` | PNG of the *active* window only. Raises `UnsupportedOperationError` when the application is in the background, so prefer `win.screenshot()` |
-| `app.on("window.opened", callback)` | events: `"window.opened"`, `"window.closed"`, `"object.destroyed"`, `"app.message"`, `"app.about_to_quit"` |
+| `app.on("window.opened", callback)` | events: `"window.opened"` and `"window.closed"` when a top-level window is shown or hidden, with its `handle` (the one `app.windows` uses) and `title`; `"app.about_to_quit"`. `"object.destroyed"` and `"app.message"` are never sent |
 | `app.child_agents`, `app.wait_for_child_agent(timeout=30.0, pid=None)` | agents in child processes that are still running |
 | `app.attach_child(endpoint=None, *, pid=None, object_map=None, timeout=30.0)` | returns an `Application` for that child |
 | `app.close(timeout=5.0)`, `app.kill()` | return the exit code |
@@ -59,8 +59,8 @@ does not know which `Application` it belongs to: there is no `win.app`, so keep 
 | `win.is_active`, `win.activate()`, `win.close()`, `win.move(x, y)`, `win.resize(w, h)` | |
 | `win.tree(depth=-1, visual_only=True)` | the raw object tree as a dict. Large |
 | `win.mouse.click(x, y, button="left", modifiers=None, count=1, mode=None)` | window coordinates. Last resort |
-| `win.mouse.move / down / up / drag(from_xy, to_xy) / wheel(x, y, dx, dy)` | |
-| `win.keyboard.type(text) / press(key, count=1) / down(key) / up(key)` | keys go to whatever has focus |
+| `win.mouse.move / down / up / drag(from_xy, to_xy) / wheel(x, y, dx, dy)` | `down()` and `up()` act where the pointer last moved, and the button stays down in between, so move-down-move-up drags. `wheel` counts notches; positive `dy` scrolls down |
+| `win.keyboard.type(text) / press(key, count=1) / down(key) / up(key)` | keys go to whatever has focus. `down("Shift")` holds it for every key and click until `up("Shift")`. An unknown key name raises |
 
 ## Locator
 
@@ -74,7 +74,7 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.first`, `loc.last`, `loc.nth(i)` | properties / method. Choosing one match turns strictness off |
 | `loc.all()` | resolves now: one locator per match |
 | `loc.count` | property. Asks the engine |
-| `loc.filter(has=..., has_text=...)` | `has_not=` does nothing in 0.1.x (see limitations.md). On a located object -- an `.all()` element, a row -- it raises `TypeError`: filter before resolving |
+| `loc.filter(has=..., has_text=...)` | `has_not=` keeps objects with no match beneath them; an agent too old to evaluate it makes the client raise `UnsupportedOperationError`. On a located object -- an `.all()` element, a row -- it raises `TypeError`: filter before resolving |
 | `loc.child(selector)` | a direct child |
 | `loc.parent()`, `loc.ancestor(selector)` | move up the tree. Resolve immediately |
 | `loc.resolve(timeout=None)` | the handle string. Compare handles, not class names |

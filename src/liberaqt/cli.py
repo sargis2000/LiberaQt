@@ -14,12 +14,13 @@ import socket
 import subprocess
 import sys
 import textwrap
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 
 from . import LiberaQt, __version__, agent_build, agent_install, agent_registry
-from .errors import LiberaQtError
+from .errors import LiberaQtError, StaleObjectError
 
 
 def _wrap(text: str, indent: str = "    ", width: int = 94) -> str:
@@ -420,8 +421,15 @@ def _validate_object_map(app, path: str) -> int:
     failures = 0
     for name, selector in sorted(object_map.items()):
         # An entry is valid if it resolves uniquely in *some* window: a dialog's objects are not
-        # in the main window, and that is not an error.
-        counts = [len(resolver_for(app._session, w.resolve())(selector)) for w in windows]
+        # in the main window, and that is not an error. The windows are read afresh for each
+        # entry, and one that closes meanwhile is skipped: Libero's startup prompt and splash
+        # come and go while this runs, and one of them used to end the whole command as stale.
+        counts = []
+        for window in app.windows:
+            try:
+                counts.append(len(resolver_for(app._session, window.resolve())(selector)))
+            except StaleObjectError:
+                continue
         best = max(counts) if counts else 0
         if best == 1:
             print(f"  ok         {name:28} {selector}")
@@ -442,23 +450,51 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     from .suggest import format_table, resolver_for, suggest_all, summarize
 
     with LiberaQt(trace=args.trace) as qd:
-        app = qd.launch(args.exe, args=args.app_args, qt=args.qt)
-        app.wait_for_idle()
+        app = qd.launch(args.exe, args=args.app_args, qt=args.qt, timeout=args.timeout)
+        # A large application is busy for a while after it starts -- Libero for longer than the
+        # 5 s idle default, which made inspect fail on it outright. Wait longer, and inspect a
+        # still-busy application anyway: its tree is worth seeing while it fills in.
+        try:
+            app.wait_for_idle(timeout=args.timeout)
+        except LiberaQtError as exc:
+            print(f"note: {args.exe} was still busy after {args.timeout:g}s "
+                  f"({str(exc).splitlines()[0]}); inspecting it anyway", file=sys.stderr)
 
         if args.validate:
             return _validate_object_map(app, args.validate)
 
-        for window in app.windows:
-            print(f"=== {window!r} ===")
-            tree = window.tree(depth=args.depth)
-            if args.json:
-                print(json.dumps(tree, indent=2)[:200000])
-                continue
-            suggestions = suggest_all(tree, resolver_for(app._session, window.resolve()),
-                                      include_internal=args.all)
-            print(format_table(suggestions))
-            print()
-            print(summarize(suggestions))
+        # A window can close between being listed and being read -- Libero's splash screen
+        # does, and was all there was to list, so inspect printed nothing and exited 0. Look
+        # again until something stays open long enough to show, and say so if nothing does.
+        shown = 0
+        deadline = time.monotonic() + args.timeout
+        while True:
+            for window in app.windows:
+                try:
+                    tree = window.tree(depth=args.depth)
+                except StaleObjectError:
+                    continue                # it closed since the list was read: nothing to show
+                shown += 1
+                print(f"=== {window!r} ===")
+                if args.json:
+                    print(json.dumps(tree, indent=2)[:200000])
+                    continue
+                try:
+                    suggestions = suggest_all(tree, resolver_for(app._session, window.resolve()),
+                                              include_internal=args.all)
+                except StaleObjectError:
+                    print("(closed while being read)")
+                    continue
+                print(format_table(suggestions))
+                print()
+                print(summarize(suggestions))
+            if shown or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        if not shown:
+            print(f"no window of {args.exe} stayed open long enough to inspect",
+                  file=sys.stderr)
+            return 1
 
         if args.interactive:
             import code
@@ -989,6 +1025,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="include Qt's internal objects (qt_scrollarea_viewport and friends)")
     p.add_argument("--validate", metavar="MAP",
                    help="check every entry in an object map still resolves uniquely")
+    p.add_argument("--timeout", type=float, default=60.0,
+                   help="seconds to wait for the application to start and settle (default 60)")
     p.add_argument("--trace", action="store_true")
     p.set_defaults(func=cmd_inspect)
 

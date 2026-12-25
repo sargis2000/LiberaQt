@@ -19,7 +19,7 @@ import io
 
 import pytest
 
-from liberaqt import UnsupportedOperationError, expect
+from liberaqt import LiberaQtError, UnsupportedOperationError, expect
 
 #: The Bookmarks dock's filter box: visible, enabled, empty, and wired to nothing destructive.
 #: The ideal scratchpad for text input -- once its dock is actually in front, see `bookmarks`.
@@ -90,6 +90,53 @@ def test_type_is_what_a_click_focused(win, bookmarks):
     bookmarks.click()
     win.keyboard.type("routed")
     expect(bookmarks).to_have_text("routed")
+
+
+@pytest.mark.parametrize("mode", ["native", "synthetic"])
+def test_a_held_modifier_applies_to_the_keys_that_follow(win, bookmarks, mode):
+    """keyboard.down("Shift") then arrows selects, as a held key does.
+
+    Two bugs, both measured: no event after the press said Shift was held, so the arrows moved
+    the caret; and on Qt 5.15 "Shift" alone parsed to Key_unknown, so nothing was pressed at
+    all. In synthetic mode the window's keys also stopped at the window, never reaching its
+    focused field.
+    """
+    bookmarks.fill("lqtmouse")
+    bookmarks.click()
+    bookmarks.press("End")
+    win.keyboard.down("Shift", mode=mode)
+    try:
+        win.keyboard.press("Left", count=3, mode=mode)
+    finally:
+        win.keyboard.up("Shift", mode=mode)
+    assert bookmarks["selectedText"] == "use"
+    win.keyboard.type("XYZ", mode=mode)
+    expect(bookmarks).to_have_text("lqtmoXYZ")
+
+
+def test_a_button_goes_down_where_the_pointer_is(win, bookmarks):
+    """move, down, move, up is a drag: it selects the text it crosses.
+
+    down() and up() carry no position, and used to press at the window's centre; the moves in
+    between reported no button held, so nothing was dragged.
+    """
+    bookmarks.fill("dragged across")
+    rect = bookmarks.accessible(depth=0)["root"]["rect"]
+    origin = win.accessible(depth=0)["root"]["rect"]
+    left = (rect[0] - origin[0] + 3, rect[1] - origin[1] + rect[3] // 2)
+    right = (rect[0] - origin[0] + rect[2] - 3, left[1])
+    win.mouse.move(*left)
+    win.mouse.down()
+    win.mouse.move(*right)
+    win.mouse.up()
+    assert bookmarks["selectedText"] == "dragged across"
+
+
+def test_an_unknown_key_name_is_refused(win, bookmarks):
+    """QKeySequence answers an unknown name with Key_unknown, which was "pressed" in silence."""
+    bookmarks.click()
+    with pytest.raises(LiberaQtError, match="names no key"):
+        win.keyboard.press("NoSuchKey")
 
 
 def test_type_understands_embedded_chords(bookmarks):

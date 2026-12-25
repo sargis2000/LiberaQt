@@ -177,6 +177,37 @@ def test_filter_has_and_has_not_go_through_the_same_path(win):
     assert docks.filter(has="NoSuchClassAtAll").count == 0
 
 
+def test_has_not_is_the_complement_of_has(win):
+    """`filter(has_not=...)` travelled as an attribute the agent skipped, and matched everything.
+
+    So this once said "every dock" for both lines below; the sum is what catches it.
+    """
+    docks = win.locator("QDockWidget")
+    with_buttons = docks.filter(has="QPushButton").count
+    without_buttons = docks.filter(has_not="QPushButton").count
+    assert 0 < without_buttons < docks.count
+    assert with_buttons + without_buttons == docks.count
+    assert docks.filter(has_not="NoSuchClassAtAll").count == docks.count
+
+
+def test_focused_finds_the_field_that_has_focus(win):
+    """`:focused` read a property named "focused" that no Qt class has, so it matched nothing."""
+    from test_actions_live import FILTER, show_dock
+
+    show_dock(win, "Bookmarks")
+    win.locator(FILTER).click()
+    focused = win.locator("QLineEdit:focused")
+    assert focused.count == 1
+    assert focused.first.resolve() == win.locator(FILTER).resolve()
+    assert win.locator(type="QLineEdit", focused=True).count == 1
+
+
+def test_a_regex_character_class_survives_the_lexer(win):
+    """A character class used to reach the agent without its backslash, matching nothing."""
+    assert win.locator(r"QPushButton[text~='^S\w+h$']").count >= 1
+    assert win.locator(r"QPushButton[text~='^\d']").count == 0
+
+
 def test_parent_filters_by_what_is_above(win):
     """`:parent(...)` is the mirror of `:has(...)`, looking up the tree instead of down.
 

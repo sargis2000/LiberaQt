@@ -43,15 +43,17 @@ error.
 
 ### Quoting, and backslashes in a regular expression
 
-A value may be quoted with `'` or `"`. Inside the quotes a backslash **escapes the next
-character and is removed**, so `[text='It\'s']` matches `It's`. The catch is regular
-expressions: `[text~='^\w+$']` reaches the agent as `^w+$` and silently matches nothing. Double
-every backslash that belongs to the expression, or write the class out:
+A value may be quoted with `'` or `"`. Inside the quotes, `\'`, `\"` and `\\` are escapes,
+so `[text='It\'s']` matches `It's`; every other backslash is kept as written, so a regular
+expression needs nothing special:
 
 ```python
-win.locator(r"QLabel[text~='^\\w+$']")           # the agent receives ^\w+$
-win.locator("QLabel[text~='^[A-Za-z0-9_]+$']")    # no backslash needed
+win.locator(r"QLabel[text~='^\w+$']")            # the agent receives ^\w+$
+win.locator(r"QLabel[text~='^\\w+$']")           # the same; this form also works on old builds
 ```
+
+Releases up to 0.1.0-dev.4 dropped every backslash, so `\w` arrived as `w` and silently matched
+nothing; the doubled form is the one that works on both.
 
 ### What `[key=...]` reads
 
@@ -173,14 +175,17 @@ win.locator("QWidget").filter(has="QPushButton[text='OK']")
 The conditions are folded into the selector and evaluated by the agent, so filtering costs nothing
 beyond the search that was already going to happen. `has_text` means *contains*.
 
-!!! failure "`filter(has_not=...)` does nothing in 0.1.x"
-    It is accepted and put on the wire, but the agent skips it, so the locator matches exactly
-    what it would without the condition. Filter in Python until it is implemented -- a locator
-    taken from `.all()` searches only inside its own object:
+`has_not` keeps only what contains *no* match:
 
-    ```python
-    panels = [p for p in win.locator("QFrame").all() if p.locator("QLabel").count == 0]
-    ```
+```python
+panels = win.locator("QFrame").filter(has_not="QLabel")
+```
+
+!!! note "Needs an agent newer than 0.1.0-dev.4"
+    Older agents skipped `has_not` and matched everything. The agent now says which selector
+    features it evaluates, and the client refuses `has_not` with `UnsupportedOperationError` on
+    one that does not list it, rather than return a wrong answer. Update the agent with
+    `liberaqt agents update`.
 
 ## Finding selectors for a real application
 
