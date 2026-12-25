@@ -147,18 +147,21 @@ liberaqt run tests/
 
 ## Using it with Claude Code
 
-This repository is also a Claude Code plugin marketplace. The plugin teaches Claude how to write,
-run and debug LiberaQT tests for your application:
+This repository is also a Claude Code plugin marketplace. The plugin teaches Claude to set up,
+write, review, fix and migrate LiberaQT tests for your application:
 
 ```text
 /plugin marketplace add sargis2000/LiberaQt
 /plugin install liberaqt@liberaqt
 ```
 
-It adds a `write-tests` skill and a `troubleshoot` skill, an `explorer` agent that returns
-verified selectors from your running application, and a `test-author` agent that turns a
-scenario into tests and proves each one can fail. See
-[`plugins/liberaqt/README.md`](plugins/liberaqt/README.md).
+It adds five skills: `setup`, `write-tests` (with measured recipes for common Qt widgets and
+dialogs), `review-tests` (with a static checker for tests that silently test nothing),
+`migrate-tests` (from Squish, pytest-qt or pywinauto) and `troubleshoot`. It also adds four
+agents: `explorer`, which returns verified selectors from your running application;
+`test-author`, which turns a scenario into tests and proves each one can fail; `test-fixer`,
+which diagnoses and repairs a failing or flaky test; and `test-reviewer`, which audits a suite
+without changing it. See [`plugins/liberaqt/README.md`](plugins/liberaqt/README.md).
 
 ## Security
 

@@ -495,10 +495,14 @@ Two sets of Claude material, for two readers, never to be confused:
 
 * **`plugins/liberaqt/`** ships to **LiberaQT users**, whose Claude writes tests for *their*
   application. It is a plugin listed by `.claude-plugin/marketplace.json` (`/plugin marketplace
-  add sargis2000/LiberaQt`, then `/plugin install liberaqt@liberaqt`): skills `write-tests` (with
-  `references/api.md` and `references/limitations.md`) and `troubleshoot`, and agents `explorer`
-  and `test-author`, which preload both skills by their scoped names (`liberaqt:write-tests`). It
-  must never mention this repository's internals.
+  add sargis2000/LiberaQt`, then `/plugin install liberaqt@liberaqt`). Five skills follow a user's
+  journey: `setup` (nothing to a first green test), `write-tests` (with `references/api.md`,
+  `limitations.md`, `recipes.md` for common widgets and dialogs, `suite-design.md`),
+  `review-tests` (with a stdlib-only static checker, `scripts/lint_liberaqt.py`),
+  `migrate-tests` (Squish, pytest-qt, pywinauto) and `troubleshoot`. Four agents preload them by
+  their scoped names (`liberaqt:write-tests`): `explorer` and `test-reviewer` change nothing in
+  the project, `test-author` and `test-fixer` do. It must never mention this repository's
+  internals, and every behaviour it states was measured: `recipes.md` says which ones were not.
 * **`.claude/`** is for **LiberaQT developers** in this checkout. It may assume the checkout, the
   Qt installations on this machine and the agent cache.
 
@@ -507,12 +511,15 @@ span in `plugins/` and `.claude/`, infers the receiver (`app.`, `win.`, `loc.`, 
 a variable assigned from one) and checks each attribute against the real class; it also resolves
 every import and checks manifests, frontmatter, relative links, and that what the material calls
 absent is still absent. `tests/unit/test_material_counts.py` checks the numbers this file and the
-material quote. Neither can tell whether *advice* is still right: when a fix changes behaviour,
+material quote. `tests/unit/test_plugin_lint.py` pins every checker rule both ways, keeps the
+false positives measured on `tests/e2e/` from coming back, and fails when a Python example in the
+plugin breaks a rule the plugin's own checker enforces. Neither can tell whether *advice* is still right: when a fix changes behaviour,
 delete the matching `limitations.md` entry yourself, then **bump `version` in
 `plugins/liberaqt/.claude-plugin/plugin.json`**, because an installed plugin is pinned to it.
-`plugins/liberaqt/evals/` measures whether the plugin helps at all: five cases, each a question
-whose right answer is in the plugin and easy to get wrong without it (a first test, QML input,
-an agent that never attaches, a timeout's real cause, `fill()` and `textEdited`). Run
+`plugins/liberaqt/evals/` measures whether the plugin helps at all: nine cases, each a question
+whose right answer is in the plugin and easy to get wrong without it (a first test, setting up a
+project, QML input, a native file dialog, an agent that never attaches, a timeout's real cause,
+`fill()` and `textEdited`, reviewing tests that silently do nothing, porting a Squish test). Run
 `claude plugin eval plugins/liberaqt --ablation with-without --no-publish`; a path target gets no
 baseline arm unless asked, and every case is real sessions that cost usage (`--case`, `--runs 1`
 and `--max-cost-usd` keep a check small). When a fix changes advice, change the grader too.

@@ -5,6 +5,9 @@ description: Diagnose why LiberaQT cannot drive a Qt application or why a Libera
 
 # Troubleshooting LiberaQT
 
+To have a failing or flaky test diagnosed and fixed in isolation, with the trace and the
+reruns kept out of the conversation, use the `test-fixer` agent; it follows this skill.
+
 Most LiberaQT failures are silent. The symptom rarely names the cause, so work through the
 checks in order and do not jump to a fix. First decide which kind of failure you have:
 

@@ -1,12 +1,19 @@
 {
   "name": "liberaqt",
   "version": "0.1.0-dev.4",
-  "description": "Write, run and debug LiberaQT UI tests for Qt Widgets and QML applications: a test-writing skill, a troubleshooting skill, an agent that explores a live application, and one that authors tests against it.",
+  "description": "Set up, write, review, fix and migrate LiberaQT UI tests for Qt Widgets and QML applications: skills for setup, test writing with measured recipes, review with a static checker, migration from Squish, pytest-qt and pywinauto, and troubleshooting; agents that explore a live application, author tests, fix failing ones and review suites.",
   "author": {
     "name": "Sargis Khachatryan"
   },
   "homepage": "https://github.com/sargis2000/LiberaQt",
   "repository": "https://github.com/sargis2000/LiberaQt",
   "license": "Apache-2.0",
-  "keywords": ["qt", "qml", "ui-testing", "pytest", "automation", "liberaqt"]
+  "keywords": [
+    "qt",
+    "qml",
+    "ui-testing",
+    "pytest",
+    "automation",
+    "liberaqt"
+  ]
 }

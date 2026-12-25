@@ -21,12 +21,23 @@ python -c "import liberaqt; help(liberaqt.Locator.click)"                     # 
 Every public call, verified against 0.1.x, is listed in [references/api.md](references/api.md).
 Behaviour that is broken or surprising in 0.1.x is in
 [references/limitations.md](references/limitations.md). Read that file before working with QML
-or the recorder.
+or the recorder. Two more references, read when the task needs them:
+
+- [references/recipes.md](references/recipes.md): measured ways to drive message boxes, file
+  dialogs, menus, combo boxes, tabs and docks, item views, wizards, tooltips, long operations,
+  child processes, help links and self-painted widgets.
+- [references/suite-design.md](references/suite-design.md): fixture scopes, page objects, object
+  maps, keeping a shared application clean between tests.
+
+The sister skills: `setup` takes a project with no LiberaQT tests to a first green one;
+`review-tests` reviews a suite and ships a checker for the mechanical mistakes; `migrate-tests`
+ports a Squish, pytest-qt or pywinauto suite; `troubleshoot` diagnoses failures.
 
 ## The loop: look, write, run, read the failure
 
 1. **Confirm the application can be driven.** Run `liberaqt doctor "<path to exe>"`. If it does
-   not report a matching agent, no test code will help; switch to the `troubleshoot` skill.
+   not report a matching agent, no test code will help; switch to the `troubleshoot` skill. If the
+   project has no LiberaQT tests yet, follow the `setup` skill first.
 2. **Look before you write.** Get every selector from the live application:
 
    ```bash
@@ -65,6 +76,9 @@ or the recorder.
 5. **Prove it can fail.** Once the test is green, change one expected value, confirm the test goes
    red with a readable message, then restore the value. It is easy to write a GUI assertion that
    passes whatever the application does.
+6. **Run the checker** from the `review-tests` skill over the files you changed. It finds an
+   assertion missing its parentheses, a menu path never triggered, a `sleep`, and the other
+   mistakes that pass silently.
 
 ## Project setup
 

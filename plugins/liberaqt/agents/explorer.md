@@ -73,6 +73,13 @@ with a second read or `expect`.
   works, on older library versions too.
 - `filter(has_not=...)` needs a current agent; with an old one the client raises
   `UnsupportedOperationError` rather than ignore it.
+- A window's raw title keeps Qt's `[*]` "modified" placeholder when the application uses one
+  (`Qt Linguist[*]`), and `title=` matches exactly. Report titles as `win.title` prints them.
+- A message box is often titled after the application, not its subject: find it by
+  `class_name == "QMessageBox"` among `app.windows`.
+- On Windows a `QFileDialog` with no visible children is the native dialog, which cannot be
+  driven. Relaunch with `env={"QT_QPA_PLATFORM": "windows:dialogs=none"}` to get Qt's own, and
+  say so in your report.
 
 ## What to return
 

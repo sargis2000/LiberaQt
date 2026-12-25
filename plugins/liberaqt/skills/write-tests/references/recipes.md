@@ -1,0 +1,289 @@
+# Recipes for common Qt widgets and dialogs
+
+How to drive the things most Qt applications have, in LiberaQT 0.1.x. Every recipe here was
+measured against a real application unless it says otherwise. Each one is a starting point:
+take the titles, captions and object names from your own application, from `liberaqt inspect`
+or the `explorer` agent, never from this page.
+
+The snippets assume `from liberaqt import expect` and `from liberaqt.waits import wait_until`.
+
+## Message boxes
+
+A `QMessageBox` is a window of its own. Its title is often the **application's name**, not what
+the box is about: Qt Linguist's "About Qt" box is titled "Qt Linguist". It can therefore share
+its title with the window behind it, so find it by class:
+
+```python
+win.menu("File > Close").trigger()
+wait_until(lambda: any(w.class_name == "QMessageBox" for w in app.windows), timeout=10,
+           description="the message box")
+box = next(w for w in app.windows if w.class_name == "QMessageBox")
+expect(box.locator("QLabel#qt_msgbox_label")).to_contain_text("unsaved changes")
+box.locator("QPushButton[text='Yes']").click()
+wait_until(lambda: not box.exists, timeout=10, description="the message box closed")
+```
+
+- The message is `QLabel#qt_msgbox_label`, the detail text is `QLabel#qt_msgbox_informativelabel`,
+  and the buttons sit in `QDialogButtonBox#qt_msgbox_buttonbox`. Those names are Qt's own, so
+  they are the same in every application.
+- A rich-text message's `text` is its HTML source (`<h3>About Qt</h3><p>...`), so match with
+  `to_contain_text` or `to_match_text`.
+- `[text='Yes']` matches a button captioned `&Yes`, because mnemonics are removed before
+  matching. Standard captions come from the platform, so list the real ones before you write a
+  selector: `[b.text for b in box.locator("QPushButton").all()]`.
+
+## File dialogs
+
+On Windows, `QFileDialog`'s convenience functions show **the Windows dialog**, which is not
+made of Qt widgets. `app.windows` lists a `QFileDialog` window, but it has no visible children
+and nothing in it can be driven. Measured on Qt 6.7: no visible line edit, no buttons.
+
+Start the application with Qt's own dialogs instead. This is an option of Qt's Windows
+platform plugin, so it changes nothing else about the application. Add it to the `launch()` call
+in your fixture:
+
+```python
+application = liberaqt.launch(exe, timeout=120.0,
+                              env={"QT_QPA_PLATFORM": "windows:dialogs=none"})
+```
+
+```python
+def test_opening_a_file_shows_its_name(app, win, tmp_path):
+    path = tmp_path / "sample.txt"
+    path.write_text("hello", encoding="utf-8")
+    win.menu("File > Open...").trigger()
+    dlg = app.wait_for_window(title="Open File", timeout=10)
+    dlg.locator("QLineEdit#fileNameEdit").fill(str(path))
+    dlg.locator("QPushButton[text='Open']").click()
+    wait_until(lambda: not dlg.exists, timeout=10, description="the file dialog closed")
+    expect(win).to_have_title("sample.txt[*] - My Editor")   # raw title, see setup
+```
+
+- **Fill the file name, then click Open.** Typing into `fileNameEdit` opens a completer popup,
+  which is a window of its own that holds the mouse grab, so a click on Open straight after
+  typing is swallowed. If you type, finish with `press("Return")` instead of a click.
+- To tell which dialog you got: Qt's own has a visible `QLineEdit`, and the Windows one has none
+  (`dlg.locator("QLineEdit:visible").count`).
+- Measured with an Open dialog on Windows. On Linux, Qt shows its own dialog unless a platform
+  theme replaces it, so check the same way.
+
+## Menus, context menus and shortcuts
+
+```python
+assert win.menu("File").entries() == ["New", "Open...", "Save", "Quit"]   # read once, on purpose
+win.menu("File > Export > PDF...").trigger()
+table.row(has_text="draft.txt").context_menu("Rename")
+win.keyboard.press("Ctrl+F")
+expect(win.locator("FindWidget")).to_be_visible()
+```
+
+- Paths match **exactly**, `...` and case included, and never retry. List a level before writing
+  a path. `entries()` and `context_menu_entries()` open the menu, read it and close it without
+  choosing anything. `win.menu("")` lists the menu bar.
+- Entries a menu builds as it opens (recent files) are reachable, because the native walk really
+  opens each level.
+- Keys go to the **window**, and Qt hands them to its focus widget. A window shortcut needs no
+  click first. A field shortcut needs the field clicked first, because nothing has focus while the
+  application is in the background.
+
+## Combo boxes, tabs and docks
+
+```python
+combo = dlg.locator("QComboBox#units")
+assert "Metric" in combo.options()        # read without opening the popup
+combo.select_option(text="Metric")        # opens it and clicks the entry, so `activated` fires
+expect(combo).to_have_text("Metric")
+
+dlg.locator("QTabWidget").select_tab(text="Advanced")
+```
+
+- `select_option` in native mode clicks, as a user does. `mode="synthetic"` writes the index:
+  `currentIndexChanged` fires but `activated` does not.
+- Tabified docks share a `QTabBar` that Qt creates, and a main window often has several such
+  bars. Pick the visible one, or the one whose `tabs()` contain the caption you want:
+
+```python
+bar = next(b for b in win.locator("QTabBar").all() if "Index" in b.tabs())
+bar.select_tab(text="Index")
+```
+
+## Check boxes, radio buttons, spin boxes and sliders
+
+```python
+dlg.locator("QCheckBox#autosave").check()           # clicks only if it is not checked yet
+expect(dlg.locator("QCheckBox#autosave")).to_be_checked()
+dlg.locator("QSpinBox#interval").spin(3)             # three clicks on the up arrow
+expect(dlg.locator("QSpinBox#interval")).to_have_value(8)
+```
+
+- `check()` aims at the style's indicator, not the widget's centre. A stretched check box's
+  centre is a dead zone a user's click would miss too.
+- A radio button cannot be *un*checked, in either mode, because a user cannot do that either. Check
+  another one in its group.
+- `to_have_value` is for sliders and spin boxes. A text field's content is `to_have_text`.
+- To put a slider somewhere as test *setup*, write the property: `loc["value"] = 30`. That is not
+  input, so do not use it for the behaviour under test.
+
+## Tables, trees and lists
+
+A cell has no object of its own, so these address one by position or text. They retry and scroll
+the view themselves:
+
+```python
+table = win.locator("QTableView#results")
+table.row(has_text="Widget A", timeout=30)         # waits for a model filled by a worker thread
+expect(table.cell(0, "Status")).to_have_text("Done")   # row 0, by index
+
+
+def status_of(name):
+    return next((r["Status"] for r in table.to_records() if r["Name"] == name), None)
+
+
+wait_until(lambda: status_of("Widget A") == "Done", timeout=30, description="Widget A done")
+table.row(has_text="Widget A").context_menu("Delete")
+
+tree = win.locator("QTreeView")
+tree.select_item(text="Settings")
+children = tree.item("Settings").to_records()      # that item's children, as dicts by header
+```
+
+- `row(has_text=...)` means *containing*. `item(text)` is exact. Use `item()` whenever one
+  label is a substring of another ("Synthesize" and "Verify Pre-Synthesized Design").
+- `cell(row, column)` takes a 0-based column number or a header text. `headers()` lists the
+  header texts, and `to_records(max_rows=...)` reads rows as dicts keyed by them.
+- Chained off a row, `row()`, `cell()`, `item()` and `to_records()` work on that row's
+  **children**, which is how to walk down a tree. So `table.row(has_text="Widget A").cell(0, 1)`
+  is not that row's second column. To read another column of a row you found by its text, read
+  `to_records()`, as `status_of` does above, or address the cell by index on the view.
+- Editing a cell in place (double-click, type, Return) is not covered by these measurements.
+  Check it against your application before you rely on it.
+
+## Wizards and stacked pages
+
+Every page of a `QWizard`, and every page of a `QStackedWidget`, exists from the start, hidden.
+A selector for "the combo box on this page" therefore matches the combo boxes on every page.
+Add `:visible`:
+
+```python
+wizard = app.wait_for_window(title="New Project", timeout=10)
+wizard.locator("QLineEdit:visible").fill("demo")     # the only visible field on page 1
+wizard.locator("QPushButton[text^='Next']").click()  # "Next" or "Next >", by wizard style
+expect(wizard.locator("QComboBox:visible")).to_have_count(2)
+```
+
+`:checked` counts the hidden pages' buttons too. Read the button captions from the live wizard,
+because they depend on the wizard style.
+
+## Text fields
+
+- `type()` sends key events: validators run and `textEdited` fires. Use it for the input the
+  test is about. `fill()` writes the property, for setup. `clear()` empties the field.
+- `type("abc<Ctrl+A>xyz")` embeds chords. Text that must stay literal, `<b>` included, belongs
+  in `fill()`.
+- A field with a completer opens a popup that grabs the mouse. Press Escape before clicking
+  anything else, or the click is swallowed.
+
+## Tooltips
+
+A tooltip is a top-level window of class `QTipLabel`. Hover, then wait for it:
+
+```python
+win.locator("QToolButton[toolTip='New Project']:visible").hover()
+wait_until(lambda: any(w.class_name == "QTipLabel" and w.text == "New Project"
+                       for w in app.windows), timeout=10, description="the tooltip")
+```
+
+The first window to appear on hover can be a `QRollEffect` (Qt's animation), not the tip, so
+match class *and* text. Toolbars are often duplicated, with one hidden, so add `:visible` to the
+button.
+
+## Long-running operations
+
+```python
+win.locator("QPushButton#build").click()
+expect(win.locator("QLabel#status"), timeout=300).to_have_text("Build finished")
+```
+
+- Give the slow step its own `timeout=`, not the whole suite.
+- If the click itself does not return because the application stays busy, the action **has
+  happened** and `IdleTimeoutError` is raised. Never retry it. When busy is expected, bound the
+  wait and catch it:
+
+```python
+from liberaqt.errors import IdleTimeoutError
+
+with liberaqt.timeout(3):          # `liberaqt` is the pytest fixture, a LiberaQt
+    try:
+        win.locator("QPushButton#build").click()
+    except IdleTimeoutError:
+        pass   # the build started; the assertion below waits for it to finish
+```
+
+## Files the application writes
+
+Point the application at pytest's `tmp_path`, and wait for the file rather than for a delay:
+
+```python
+out = tmp_path / "report.pdf"
+dlg.locator("QLineEdit#outputPath").fill(str(out))
+dlg.locator("QPushButton[text='Export']").click()
+wait_until(lambda: out.exists() and out.stat().st_size > 0, timeout=60,
+           description="the report written")
+```
+
+## Windows from another process
+
+A configurator, viewer or helper the application starts as a separate Qt program loads an agent
+of its own. `app.windows` never lists its windows:
+
+```python
+with app.expect_opened() as opened:
+    win.locator("QPushButton#configure").click()
+assert opened.value.kind == "process"
+child = app.attach_child(opened.value.child)
+dialog = child.wait_for_window(title="Configure", timeout=30)
+```
+
+A 64-bit child of a 32-bit application needs the 64-bit agent installed too. A child can outlive
+its parent, so close it in the fixture's teardown.
+
+## Help, documentation and links
+
+What a Help entry opens is usually outside the application. Capture it instead of letting a
+browser open:
+
+```python
+with app.expect_opened() as opened:
+    win.menu("Help > Online Documentation").trigger()
+page = opened.value.url.fetch()
+assert page.ok and "User Guide" in page.title
+```
+
+A link inside a `QTextBrowser` is followed with `view.click_link("its text")`. `links()` lists
+them. A fetch runs no JavaScript, so assert on the page's title, and treat a `403` from a CDN as
+unverifiable.
+
+## Widgets that paint themselves
+
+A chart, schematic or canvas draws its own contents, so no selector reaches inside it. Use its
+meta-object, then coordinates as a last resort:
+
+```python
+canvas = win.locator("SchematicView")
+print(canvas.methods())                       # the slots and Q_INVOKABLEs it exposes
+canvas.invoke("zoomToFit")
+canvas.context_menu("Properties", position=(120, 80))
+```
+
+## Drag and drop
+
+`loc.drag_to(target)` presses, moves in steps and releases, holding the press-to-release grab
+as a real drag does. `win.mouse.down()` / `move()` / `up()` compose one by hand. Measured here
+as a text selection. A drop onto another widget runs the application's own drag-and-drop code, so
+assert what the drop produced rather than that the drag "succeeded".
+
+## Closing the application
+
+`app.close()` asks the application to quit and returns its exit code. An application with unsaved
+changes asks first, with a message box. Answer it as above, or end with `app.kill()` in a
+fixture's teardown when quitting cleanly is not what the test is about.
