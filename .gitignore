@@ -26,3 +26,6 @@ site/
 
 # Claude Code per-developer overrides; .claude/settings.json is the shared one.
 .claude/settings.local.json
+
+# claude plugin eval output (written under the working directory)
+**/evals/results/

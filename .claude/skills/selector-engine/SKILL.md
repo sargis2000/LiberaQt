@@ -1,0 +1,90 @@
+---
+name: selector-engine
+description: How LiberaQT selectors are parsed and matched, and the bug behind each rule - the client lexer and parser in selectors.py (namespaced C++ type names, objectNames that are not identifiers, which backslashes are escapes), the agent's SelectorEngine (inheritance-chain type matching, a window excluded from its own subtree, visualChildren for Quick, deterministic ordering, near-miss ranking), pseudo-classes and :focused, :has / :parent / has_not as filters, the selectors capability in the hello banner and _require_features, parent() and ancestor() going upwards, chaining and scoping, and bound locators (.all() elements, rows, cells, windows) answering about themselves. Use before changing selectors.py, locator.py's resolution and chaining, suggest.py, selector_engine.cpp or object.find / object.ancestor, and whenever a selector matches too much, too little, the wrong object, or a different object on the next call.
+---
+
+# The selector engine
+
+Grammar in `docs/SELECTORS.md`. The client parses (`selectors.py`) and sends a JSON query; the
+agent's `SelectorEngine` walks the tree and matches. Anything the client parses and the agent does
+not read is silently dropped, which is how two of the worst bugs here happened, so **every
+feature the client emits must be one the agent says it evaluates**.
+
+## Matching
+
+* **Type matching walks the inheritance chain** (`matchesType` follows `superClass()`), so
+  `QWidget` matches every widget and `MyButton : QPushButton` is matched by `QPushButton`.
+  Uniqueness therefore cannot be computed from an `object.tree` dump -- always ask the engine via
+  `object.find`. `suggest.py` is built around this and takes a `resolve` callable for testability.
+* **A window is never inside its own subtree**: a search rooted at a window handle excludes the
+  window, so the tree root always reports zero matches for it. Reach windows via
+  `app.window(title=...)`.
+* **Every tree walk goes through `SelectorEngine::visualChildren`**, which is what makes Quick
+  items reachable at all (`qml-support`).
+* **A dead root must never become `nullptr`**, which means "the whole application": use
+  `resolveRoot()`, not `resolveOrNull`, for any optional root. A reused `Window` after its dialog
+  closed once searched the main window instead.
+* **Near misses are ranked closest first by the agent**, each naming the predicate that failed
+  (`:has` and `has_not` separately), and are empty only when nothing comes close.
+
+## Lexing
+
+* **A type name may be namespaced.** `QMetaObject::className()` reports the qualified name, so
+  real applications need `ns::Class` to lex. A single `:` still starts a pseudo-class; only `::`
+  followed by an identifier continues the type name (`_IDENT`).
+* **An objectName is not necessarily an identifier.** Applications ship names with spaces and
+  slashes, which cannot follow a `#`. `suggest.py` falls back to `[objectName='...']`, and so must
+  anything else that builds a selector from a live object.
+* **Inside a quoted value only `\'`, `\"` and `\\` are escapes.** Every other backslash reaches
+  `~=` intact. The lexer used to strip them all, so every regex character class (`\d`, `\w`)
+  silently broke.
+
+## Pseudo-classes and filters
+
+* **A pseudo-class reads the Qt property of its own name**, except `:focused`, which reads
+  `activeFocus`, then `focus`. No Qt class has a `focused` property, so it used to match nothing.
+* **`:has(X)` and `:parent(X)` are filters**: both return the object on the *left*.
+  `QPushButton:parent(QDockWidget)` is a button, not a dock.
+* **`filter(has_not=...)` is a field of the step (`Step.has_not`), mirroring `:has`.** It used to
+  travel as a `__has_not` attribute, which the agent skips (it skips every `__` attribute), so it
+  matched everything. A step fails when `has` finds nothing or `has_not` finds something.
+* **The hello banner's `capabilities["selectors"]` lists what the agent evaluates**
+  (`has`, `parent`, `has_not`, `focused`; `session.selector_features`). `Locator` calls
+  `_require_features` before `object.find` and `object.ancestor`, and refuses `has_not` with
+  `UnsupportedOperationError` to an agent that does not list it, because silence was the bug.
+  A new selector feature goes in that list and in `_require_features`.
+
+## Going upwards
+
+Every selector searches downwards; `Locator.parent()` and `Locator.ancestor(selector)` are the only
+way up, both backed by `object.ancestor`. `parent()` is one level -- usually a layout or viewport
+rather than anything you would point at -- and `ancestor("QDockWidget")` climbs until something
+matches. Both resolve immediately rather than lazily, since the answer is one specific object.
+
+**Ancestor matching walks the inheritance chain too**, so the result's `class_name` may be a
+subclass: `ancestor("QDockWidget")` returns a plain `QDockWidget` in Assistant and
+`Aqwidget::AQDockWidget` in Libero. Compare handles, not class names.
+
+## Chaining and bound locators
+
+* **Chaining off a narrowed locator scopes to it.** `win.locator("X").first.locator("Y")` means
+  "Y inside that one X", and `.all()` elements behave the same way. It once widened back out to
+  every match; `tests/unit/test_locator_scoping.py` pins it.
+* **A locator that is already one object answers about itself.** An `.all()` element, a row or
+  cell, a `parent()`/`ancestor()` result and a `Window` override `_bound`; their `first`, `nth`,
+  `all`, `count` and `exists` come from that handle, never from re-running the selector they came
+  from (which once made `buttons[2].first` a different button and `.count` 30). Chaining an
+  item-view call off a row works beneath that row. Pinned by `test_bound_locators.py` and
+  `test_chaining_off_a_row_reads_its_children`.
+* **`exists` is `False`, not an error, inside a closed window**: a `StaleObjectError` from the
+  root means the object is not there.
+* **Strictness**: an action needs exactly one match. `AmbiguousSelectorError` is retryable, so an
+  ambiguous locator surfaces as a timeout whose root cause names the candidates.
+
+## Where it is pinned
+
+`tests/unit/test_selectors.py`, `test_selector_fixes.py`, `test_locator_scoping.py` and
+`test_bound_locators.py` for the client; `tests/e2e/qt/test_selectors_live.py` for every rule
+against Assistant, and `tests/e2e/libero/test_libero_selectors.py` for the other ABI, each with a
+negative control -- counting real matches cannot catch a filter that is not filtering, because
+"all of them" is a plausible-looking answer.

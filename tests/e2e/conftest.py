@@ -23,9 +23,38 @@ from pathlib import Path
 
 import pytest
 
-from liberaqt import LiberaQt
+from liberaqt import LiberaQt, agent_build, agent_registry
 
 EXE = ".exe" if sys.platform == "win32" else ""
+AGENT_SOURCES = Path(__file__).resolve().parents[2] / "agent"
+
+
+def stale_agents(agent_dir: Path = AGENT_SOURCES) -> list[str]:
+    """Installed agents whose manifest names other ``agent/`` sources than this checkout's.
+
+    An installed agent is a binary in the cache, so a checkout never updates it, and its
+    ``git describe`` revision cannot tell two dirty builds apart: a run could test old agent code
+    while everyone believed it tested the new. Builds that predate the stamp say nothing.
+    """
+    try:
+        here = agent_build.source_hash(agent_dir)
+    except OSError:
+        return []
+    return [f"{build} ({build.revision})" for build in agent_registry.effective()
+            if build.manifest.get("source_hash") not in (None, "", here)]
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Say so, before anything runs, when live tests will drive agents built from other sources."""
+    if not any(item.get_closest_marker("live") for item in session.items):
+        return
+    stale = stale_agents()
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if stale and reporter is not None:
+        reporter.write_line(
+            "liberaqt: these installed agents were built from other agent/ sources than this "
+            f"checkout, so a result here says nothing about agent/: {', '.join(stale)}. "
+            "Rebuild each with `liberaqt agents build --tag <tag>`.", yellow=True, bold=True)
 
 
 def _candidates(configured: str | None) -> list[Path]:

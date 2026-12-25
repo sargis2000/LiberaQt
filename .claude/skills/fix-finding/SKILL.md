@@ -103,8 +103,9 @@ A fixed bug that is still documented as broken will be routed around for months.
   `agent-release`, `docs-site`), which holds the detail and history CLAUDE.md only summarises.
   Keep each fact in one place: if CLAUDE.md and a skill both said it, fix both.
 - **`docs/`**: the guide page, `troubleshooting.md`, `ACTIONS.md` or `SELECTORS.md`.
-- **`.claude/agents/qt-automation-tester.md`**: move the item from "Open defects" to "Fixed, so
-  treat a recurrence as a regression".
+- **`.claude/agents/qt-automation-tester.md`**: delete the item from "Open defects", and add a
+  bullet to [references/fixed-findings.md](references/fixed-findings.md), the list the QA agent
+  checks its findings against, saying what a user saw before the fix.
 - **`.claude/agents/live-probe.md`**: its "Things that will mislead you" list.
 - **`plugins/liberaqt/`**: delete the `references/limitations.md` entry (its "Fixed yet?" check
   now passes), fix any skill text that warned about it, and **bump `version` in

@@ -65,7 +65,14 @@ it. The module docstring explains the layout; these are its rules and the hole e
 - A Libero module needs the `_asked_for_by_path` fixture; copy it from an existing module.
 - Skip cleanly when the application is absent. A fixture *error* escapes an `xfail` marker, so a
   fixture for an optional or unbuilt artifact must call `pytest.skip`.
-- Then check the counts in CLAUDE.md's Commands section still hold, and update them.
+- Then check the counts in CLAUDE.md's Commands section still hold, and update them:
+  `tests/unit/test_material_counts.py` collects each command it quotes and fails on a stale one.
+
+**`tests/e2e/conftest.py` warns before a live run that will drive stale agents.** Its
+`pytest_collection_finish` compares every installed agent's `source_hash` with the checkout's
+(`agent_build.source_hash`) and writes one line naming the ones built from other sources, only
+when a `live` test is selected. It writes to the terminal reporter rather than `warnings`, so
+`-q` shows it too. `tests/unit/test_stale_agents.py` pins which builds it names.
 
 ## The pytest plugin (`src/liberaqt/pytest_plugin.py`)
 

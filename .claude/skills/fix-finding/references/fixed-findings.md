@@ -1,0 +1,48 @@
+# Findings that were fixed
+
+Every entry is a defect a `qt-automation-tester` run (or a live suite) found, that has since been
+fixed and pinned by a test. The QA agent reads this before it reports, and calls any recurrence a
+**regression** rather than a new finding. `fix-finding` adds to it as its last step: one bullet
+per fix, in the group of the run that found it, saying what the user saw (not how it was fixed).
+
+- A search rooted at a destroyed window widened to the whole application (`resolveRoot`).
+- A per-assertion `timeout=` was ignored when the locator did not resolve.
+- `expect()` reduced failures to `actual: '<TimeoutError>'`, discarding near misses.
+- `to_be_hidden()` and `not_.to_be_visible()` disagreed about a destroyed object.
+- `Locator.exists` lacked `@property`, so `if loc.exists:` was always true.
+- `fill()` refused a field on a tab page that was not shown (F6).
+- `to_records()` keys were 1-based while `cell()` is 0-based (F7).
+- `max_rows` and `headers` were unreachable from Python (F8).
+- `row()`, `item()` and `cell()` did not retry (F9).
+- `cell()` did not range-check an integer column (F10).
+- `type()` at a widget that cannot take focus typed into something else (F11), for widgets only;
+  see QML above.
+- Near misses were empty exactly when the class name was the typo (F12).
+- From the Libero all-cores run: `child_agents` kept listing a configurator that had closed, so
+  `wait_for_child_agent()` returned it again; `.first`, `.last`, `.nth`, `.all()`, `.count` and
+  `exists` on an `.all()` element, a row or a window re-ran the original selector
+  (`buttons[2].first` was another button, `.count` was 30); chaining `row()`/`to_records()` off a
+  tree row answered for the whole view; a dropped connection raised `ConnectionLostError` or
+  `[internal] WinError 10054` depending on a race; an idle wait that ran out after a delivered
+  click looked like a click that never happened (now `IdleTimeoutError`); near misses came in
+  tree order, `#name` reported no failed predicate, and an empty menu read "there is: ".
+- Earlier documentation defects: `strict=False` advertised, `fill()` described as typing, README
+  recommending `pytest_plugins`, and `app_session` failures saving no diagnostics. Then, in
+  `fa3552b`: `role`, `path` and `qmlId` listed as selector keys, the backslash rule documented
+  nowhere, the guide demonstrating `has_not`, and the `LaunchError` hint offering "LD_PRELOAD
+  mode" and "the in-app embed API". After `8ca8829`: "animations done" in the concepts and
+  waiting pages, `index.md` saying typing at a QML item raises, and the custom-fixture pattern
+  in `docs/guide/pytest.md` building a fresh `LiberaQt()` that loses diagnostics and options.
+- From the whole-library Libero pass (`test_libero_widgets.py`, `test_libero_app.py`,
+  `test_libero_tooling.py`): `filter(has_not=...)` matched everything (the agent skipped it; a
+  client now refuses it on an agent that does not list it); `:focused` matched nothing (it read a
+  property no Qt class has); a regex lost its backslashes in the lexer; `keyboard.down("Shift")`
+  was forgotten by the next key, and on Qt 5.15 posted `Key_unknown`; `mouse.down()`/`up()`
+  pressed at the window centre and moves reported no button, so nothing dragged; synthetic
+  window-level keys stopped at the window; an unknown key name was "pressed" silently;
+  `window.opened` fired on focus changes with a handle nothing else used, and `window.closed`
+  was never sent; `exists` inside a closed window raised `StaleObjectError`; `launch(env=...)`
+  replaced the environment, so the launch error's own advice broke the launch; `inspect` gave up
+  on a busy application and died on, or silently skipped, a window that closed; the plugin's
+  fixtures handed over an application still too busy to answer; long trace names lost the test
+  name; and `--liberaqt-exe PATH` (space) rooted the run in the application's folder, now warned.

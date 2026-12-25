@@ -110,6 +110,23 @@ def app(liberaqt):
 A fixture for something that may be missing (an application, a licence, a file) must call
 `pytest.skip`, never raise: a fixture error is not covered by `xfail`.
 
+### In CI
+
+A runner has no agent and often no display. The installed docs have a full page and a GitHub
+Actions job (`liberaqt docs`, "Running in CI"). These are the steps that catch people out:
+
+- **Install the agent from the application:** `liberaqt agents install "<exe>"` reads the ABI
+  from the binary. Pass `--base-url https://github.com/sargis2000/LiberaQt/releases/download/<release>`
+  to pin it to the release the package came from. Then run `liberaqt doctor "<exe>"` as a step
+  of its own: it exits non-zero when no agent matches.
+- **Linux:** `--liberaqt-headless` (Qt's offscreen platform) or `xvfb-run -a pytest ...`.
+  **Windows:** no headless mode; the runner needs a logged-in desktop session, which GitHub's
+  hosted Windows runners have and a runner installed as a service does not.
+- **A missing application skips, and skips pass.** Pass `--liberaqt-exe=<exe>` explicitly and
+  add `-rs` so the job log shows every skip and its reason.
+- **Upload `liberaqt-trace/` on failure.** The token is redacted from it. Raise the timeout on
+  slow runners with `--liberaqt-timeout 15`, which overrides `liberaqt.toml`.
+
 ## Choosing a selector
 
 Prefer the most stable handle the application gives you, in this order:

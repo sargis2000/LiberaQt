@@ -134,6 +134,15 @@ if(NOT LIBERAQT_REVISION)
   set(LIBERAQT_REVISION "unknown")
 endif()
 
+# What the binary was built from, independent of git: see cmake/source_hash.cmake. Every hashed
+# file is a configure dependency, so `cmake --build` after an edit re-runs this and the hash (and
+# the `-dirty` revision) follow the sources rather than the last configure.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/source_hash.cmake")
+liberaqt_source_hash("${CMAKE_CURRENT_SOURCE_DIR}" LIBERAQT_SOURCE_HASH)
+liberaqt_source_files("${CMAKE_CURRENT_SOURCE_DIR}" _liberaqt_hashed)
+list(TRANSFORM _liberaqt_hashed PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_liberaqt_hashed})
+
 set(LIBERAQT_PROTOCOL_VERSION 1)
 set(LIBERAQT_QT_VERSION "${QT_VERSION}")
 if(LIBERAQT_HAVE_QUICK)
@@ -144,7 +153,7 @@ endif()
 
 configure_file(src/liberaqt_agent.json.in
                "${CMAKE_CURRENT_BINARY_DIR}/liberaqt-agent.json" @ONLY)
-message(STATUS "liberaqt agent: revision ${LIBERAQT_REVISION}")
+message(STATUS "liberaqt agent: revision ${LIBERAQT_REVISION}, sources ${LIBERAQT_SOURCE_HASH}")
 # moc resolves Q_PLUGIN_METADATA's FILE against the target's include directories, so the
 # generated metadata has to be reachable through one of them.
 target_include_directories(liberaqt PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

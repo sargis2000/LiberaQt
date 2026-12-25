@@ -12,6 +12,8 @@
       "Bash(liberaqt doctor:*)",
       "Bash(liberaqt agents list:*)",
       "Bash(liberaqt agents kits:*)",
+      "Bash(liberaqt agents update --check:*)",
+      "Bash(python .claude/skills/verify-release/scripts/wait_ci.py:*)",
       "Bash(liberaqt inspect:*)",
       "Bash(liberaqt docs:*)",
       "Bash(claude plugin validate:*)",
@@ -28,6 +30,25 @@
     "ask": [
       "Bash(pytest tests/e2e/libero:*)",
       "Bash(python -m pytest tests/e2e/libero:*)"
+    ]
+  },
+  "attribution": {
+    "commit": ""
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "\"$(command -v python || command -v python3)\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/no_coauthor.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking the commit message for a Co-Authored-By trailer"
+          }
+        ]
+      }
     ]
   }
 }

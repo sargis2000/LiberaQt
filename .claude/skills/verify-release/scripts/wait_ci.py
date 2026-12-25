@@ -1,0 +1,123 @@
+"""Wait for every CI run of a release tag's commit, then check what the release published.
+
+Usage::
+
+    python .claude/skills/verify-release/scripts/wait_ci.py v0.1.0-dev.5
+
+Polls GitHub's API (unauthenticated unless GITHUB_TOKEN or GH_TOKEN is set; the token is only
+ever sent, never printed) until every workflow run for the tag's commit has finished -- the tag's
+own run and the branch run of the same commit -- then prints each job's conclusion and the steps
+that failed. Then it checks the release: that it exists, that it is the latest, and that it carries
+one zip per agent job of the tag run.
+
+Exit status 0 means all of that holds; 1 means something did not, and the output says what.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+API = "https://api.github.com"
+
+
+def get(path: str):
+    """GET an API path as JSON; None for a 404 or 422, waiting out a rate limit."""
+    request = urllib.request.Request(API + path, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "liberaqt-verify-release",
+    })
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 422):        # 422: a ref that names no commit
+                return None
+            if error.code == 403 and error.headers.get("X-RateLimit-Remaining") == "0":
+                reset = int(error.headers.get("X-RateLimit-Reset", time.time() + 60))
+                wait = max(5, reset - int(time.time()) + 5)
+                print(f"rate-limited by the GitHub API; waiting {wait}s", flush=True)
+                time.sleep(wait)
+                continue
+            raise
+
+
+def main() -> int:
+    """Wait, report, and return the exit status."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("tag", help="the release tag, e.g. v0.1.0-dev.5")
+    parser.add_argument("--repo", default="sargis2000/LiberaQt")
+    parser.add_argument("--interval", type=int, default=60, help="seconds between polls")
+    parser.add_argument("--timeout", type=int, default=5400, help="give up after this many s")
+    args = parser.parse_args()
+    repo, tag = args.repo, args.tag
+
+    commit = get(f"/repos/{repo}/commits/{tag}")
+    if commit is None:
+        print(f"{tag}: no such tag on {repo} -- has it been pushed?")
+        return 1
+    sha = commit["sha"]
+    print(f"{tag} is {sha[:7]}", flush=True)
+
+    deadline = time.time() + args.timeout
+    while True:
+        runs = get(f"/repos/{repo}/actions/runs?head_sha={sha}&per_page=30")["workflow_runs"]
+        tag_runs = [r for r in runs if r["head_branch"] == tag]
+        pending = [r for r in runs if r["status"] != "completed"]
+        if tag_runs and not pending:
+            break
+        if time.time() > deadline:
+            print(f"gave up after {args.timeout}s: {len(pending)} run(s) still going, "
+                  f"{len(tag_runs)} for the tag")
+            return 1
+        time.sleep(args.interval)
+
+    problems = []
+    agent_jobs = 0
+    for run in runs:
+        print(f"\nrun {run['id']} {run['head_branch']}: {run['conclusion']}")
+        jobs = get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=50")["jobs"]
+        for job in sorted(jobs, key=lambda j: j["name"]):
+            failed = [s["name"] for s in job.get("steps") or [] if s["conclusion"] == "failure"]
+            print(f"  {job['conclusion'] or job['status']:<10} {job['name']}"
+                  + (f"   failed: {failed}" if failed else ""))
+            if run["head_branch"] == tag and job["name"].startswith("Agent "):
+                agent_jobs += 1
+            if run["head_branch"] == tag and job["name"].startswith("Publish") \
+                    and job["conclusion"] != "success":
+                problems.append(f"the publish job ended {job['conclusion']}")
+        if run["conclusion"] != "success":
+            problems.append(f"run {run['id']} ({run['head_branch']}) ended {run['conclusion']}")
+
+    release = get(f"/repos/{repo}/releases/tags/{tag}")
+    if release is None:
+        problems.append(f"there is no release for {tag}")
+    else:
+        zips = sorted(a["name"] for a in release["assets"] if a["name"].endswith(".zip"))
+        print(f"\nrelease {tag}: {len(zips)} zips, published {release['published_at']}")
+        if len(zips) != agent_jobs:
+            problems.append(f"{len(zips)} zips for {agent_jobs} agent jobs")
+        latest = get(f"/repos/{repo}/releases/latest")
+        latest_tag = latest["tag_name"] if latest else None
+        print(f"latest release: {latest_tag}")
+        if latest_tag != tag:
+            problems.append(f"the latest release is {latest_tag}, not {tag}")
+
+    if problems:
+        print("\nNOT VERIFIED:\n  " + "\n  ".join(problems))
+        return 1
+    print(f"\nVERIFIED: every run green, {agent_jobs} agents published, {tag} is the latest")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

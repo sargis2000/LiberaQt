@@ -80,12 +80,20 @@ manifest an install is an anonymous `.dll`, and "is mine older than the fix I pu
 answer. That is why every agent built before stamping reports its revision as `unknown` rather
 than pretending.
 
-**The revision is resolved at configure time**, so a bare `cmake --build` after new commits keeps
-the old value. `liberaqt agents build` reconfigures every time, which is the path that matters.
+**The revision is resolved at configure time**, so a bare `cmake --build` after a new commit that
+touches nothing under `agent/` keeps the old value. Every hashed agent file is a configure
+dependency, though, so an *edit* re-runs configure on the next build, and the `-dirty` flag and
+the source hash follow it. `liberaqt agents build` reconfigures every time regardless.
 
-**Commit before building.** The revision comes from `git describe --dirty`, so a build from an
-uncommitted fix is stamped `<sha>-dirty`, exactly like a build without it, and nobody can later tell
-the two apart. The hello banner reports only the CMake version, which does not change.
+**`source_hash` says what code a build holds.** `git describe --dirty` stamps a build from an
+uncommitted fix `<sha>-dirty`, exactly like a build without it: this machine's agents read
+`v0.1.0-dev.4-dirty` while carrying dev.5 code. So CMake also stamps a digest of `CMakeLists.txt`,
+`cmake/*` and `src/*` (`agent/cmake/source_hash.cmake`, carriage returns removed, so Windows and
+Linux checkouts agree), `agent_build.source_hash()` computes the same digest from a checkout, and
+`tests/unit/test_agent_source_hash.py` runs the CMake script to hold the two together. Before a
+live run, `tests/e2e/conftest.py` names every installed agent stamped with other sources than the
+checkout. Builds from before the stamp have no `source_hash` and are not named. Commit before
+building anyway: the hello banner reports only the CMake version, which does not change.
 
 **Rebuild every installed tag, not just the one you test against**, and close every application
 that has an agent loaded first (Windows will not replace a loaded DLL). Two installed tags can share
@@ -172,12 +180,10 @@ agent built with another GCC links a different libstdc++ than the application lo
 64-bit": the 9 is mingw-w64's runtime version). That was once read as GCC 9, and those two
 agents were shipped from local builds; CI now builds them with the right compiler.
 
-The current release, `agents-77c72cc`, predates this: it was uploaded by hand from this
-machine's nine local builds, so it has no Linux agents and no Qt 6.5 MSVC one. Because
-`releases/latest` follows the newest release, the next `v*` release replaces it as what
-`agents install` downloads, so that release must carry every tag users rely on. The two local
-extras (`qt5.15-windows-x86_64-msvc2015`, `qt6.7-windows-x86_64-msvc2022`) are covered by the
-msvc2019 builds of the same Qt, since MSVC 2015-2022 are one family.
+Releases are CI's now: `v0.1.0-dev.4` and `dev.5` each carry all eleven tags. Two tags exist only
+as local builds here (`qt5.15-windows-x86_64-msvc2015`, `qt6.7-windows-x86_64-msvc2022`); the
+msvc2019 builds of the same Qt cover them, since MSVC 2015-2022 are one family. After a tag is
+pushed, `verify-release` checks the release and runs its agents from a clean cache.
 
 The matrix's `arch` and tool names are checked against `aqt list-qt` and `aqt list-tool`. The
 first version guessed them and failed every Qt 6 leg. Check the same way before adding a leg.

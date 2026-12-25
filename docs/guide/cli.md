@@ -110,6 +110,7 @@ What `list` and `update` read is `liberaqt-agent.json`, at the root of every ins
 | Field | Written by | Meaning |
 |-------|-----------|---------|
 | `revision` | the build | `git describe` of the source it was built from |
+| `source_hash` | the build | a digest of the agent's own sources, which tells two `-dirty` builds apart |
 | `qt`, `plugin_key`, `compiler`, `abi_bits`, `quick` | the build | what ABI the binary is |
 | `agent_version`, `protocol`, `schema` | the build | versions |
 | `source`, `archive_sha256` | `agents install` | where these bits came from |

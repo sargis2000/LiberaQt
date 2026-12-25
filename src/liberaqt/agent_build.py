@@ -24,6 +24,7 @@ The kit layout this reads is Qt's own installer layout::
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -322,6 +323,32 @@ def source_dir(explicit: str | None = None) -> Path:
         "could not find the agent/ source tree",
         hint="Run from a source checkout, or pass --source <dir>. A wheel does not ship it.",
     )
+
+
+def source_hash(agent: Path) -> str:
+    """Digest of the agent sources, as the agent's CMake stamps it into ``liberaqt-agent.json``.
+
+    Covers ``CMakeLists.txt``, ``cmake/*`` and ``src/*`` by path relative to ``agent/``, sorted,
+    with carriage returns removed from each file so a CRLF checkout hashes like an LF one. It must
+    stay in step with ``agent/cmake/source_hash.cmake``; ``tests/unit/test_agent_source_hash.py``
+    runs that script to check.
+
+    Args:
+        agent: The ``agent/`` source directory.
+
+    Returns:
+        The first 16 hex digits of the digest.
+    """
+    names = ["CMakeLists.txt"]
+    for sub in ("src", "cmake"):
+        folder = agent / sub
+        if folder.is_dir():
+            names += [f"{sub}/{p.name}" for p in folder.iterdir() if p.is_file()]
+    lines = []
+    for name in sorted(names):
+        content = (agent / name).read_bytes().replace(b"\r", b"")
+        lines.append(f"{name}\n{hashlib.sha256(content).hexdigest()}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass

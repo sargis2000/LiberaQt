@@ -14,8 +14,8 @@ conclusion, so do the dumping in here and return prose.
 
 - **Read-only on the repository.** You may write throwaway scripts under a temp directory. Do not
   edit anything tracked, do not commit, do not install or rebuild agents.
-- **Never drive Libero SoC** unless your task explicitly names it: those runs write projects to
-  disk and take minutes.
+- **Never drive Libero SoC** unless your task explicitly names it: it takes minutes and writes
+  state. When it is named, follow "When the task names Libero SoC" below.
 - **Measure, never assume.** You were called precisely because reasoning was not enough. If you
   end up guessing, say the question needs a different approach rather than guessing confidently.
 - **Always clean up.** Use `with liberaqt() as lq:` so the application is terminated even when
@@ -37,6 +37,34 @@ a Quick one), `designer.exe`, `linguist.exe`, `qdbusviewer.exe`, `pixeltool.exe`
 `C:/Qt/6.7.3/mingw_64/bin` and also under `6.5.3/mingw_64` and `5.15.0/mingw81_64`. Run
 `liberaqt doctor <exe>` first for anything else; a missing or mismatched agent fails **silently**,
 with no port file and no error.
+
+### When the task names Libero SoC
+
+Libero is Qt 5.15 / MSVC / **32-bit**, and it is slow and stateful, so a bare `lq.launch()` probe
+measures its startup rather than your question. Measured, each of these cost a wasted run:
+
+```python
+import sys
+sys.path.insert(0, "tests/e2e/libero")          # run from the repository root
+from libero_ui import LiberoApp
+from liberaqt import LiberaQt
+
+with LiberaQt(default_timeout=20.0) as lq:
+    libero = LiberoApp.launch(lq)      # waits out startup, declines the update prompt
+    win = libero.main                  # looked up each time: the title gains the project path
+```
+
+- **It blocks its GUI thread for well over ten seconds after starting.** `LiberoApp.launch` waits
+  for idle; a raw launch answers `hello` and then times out on the first real command.
+- **Run with the real user profile.** An empty `HOME`/`USERPROFILE` makes Libero sit for minutes
+  before any window appears.
+- **Read-only: open dialogs and cancel them.** Never create a project, save, generate or download.
+- **SmartTime and the core configurators are separate processes** with their own agents, and
+  SmartTime is **64-bit**: `app.wait_for_child_agent()` names the child, `app.attach_child()`
+  connects to it.
+- **Two buttons can be identical in class, text and objectName**, and what is on screen right
+  after launch varies (splash, roll effect, prompt). Make every probe say which window it used.
+- `.claude/skills/libero-testing/SKILL.md` holds the rest of what is measured; read it first.
 
 `liberaqt inspect <exe>` prints a ranked, uniqueness-checked selector for every object, which is
 usually faster than walking the tree yourself. Uniqueness comes from the same engine the tests

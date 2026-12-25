@@ -96,6 +96,7 @@ nav:
       - Child processes and ABIs: guide/child-processes.md
       - Documentation and links: guide/documentation.md
       - Running under pytest: guide/pytest.md
+      - Running in CI: guide/ci.md
       - Command line: guide/cli.md
   - Troubleshooting: troubleshooting.md
   - Reference:
