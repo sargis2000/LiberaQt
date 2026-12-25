@@ -100,9 +100,10 @@ print(format_table(suggest_all(dlg.tree(depth=4), resolver_for(app._session, dlg
   `hover` and `highlight` at a Quick item raise `UnsupportedOperationError`; `type`, `press` and
   `Window.keyboard.type` at a Quick item or window return normally **and type into the widget
   window's focused field** (a qmleasing spin box went from 500 to 9500). A screenshot of a Quick
-  item returns the active window's image. `geometry` is `()`.
+  item or window raises `UnsupportedOperationError`. `geometry` is `()`.
 - **`app.screenshot()` raises `nothing to grab` when the application is not the active one.**
-  Use `win.screenshot()`.
+  Use `win.screenshot()`, which raises `StaleObjectError` once its window has closed (older
+  agents returned the active window's picture instead).
 - **A closed `Window` raises on every read except `exists`**, which turns `False`. `expect(win)`
   has no `not_`; poll `win.exists` instead.
 - **Waiting for idle does not wait for animations** (`hasRunningAnimations()` is a stub), so a

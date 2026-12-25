@@ -45,10 +45,11 @@ QObject *ObjectRegistry::resolveOrNull(const QString &handle) const
 
 QObject *ObjectRegistry::resolveRoot(const QString &handle) const
 {
-    // A search root is the one place where "no handle" and "a handle that died" must not be
-    // conflated. Both come back as nullptr from resolveOrNull, and nullptr means "search the
-    // whole application" -- so a stale root silently widened the search to every window instead
-    // of failing, and could resolve, and very nearly act on, an object in a different window.
+    // Wherever a handle is optional, "no handle" and "a handle that died" must not be conflated.
+    // Both come back as nullptr from resolveOrNull, and nullptr means "the whole application" --
+    // so a stale search root silently widened the search to every window instead of failing,
+    // and could resolve, and very nearly act on, an object in a different window. A screenshot
+    // and a key target had the same fallback: the active window's picture, and its focus.
     if (handle.isEmpty())
         return nullptr;
     return resolve(handle);

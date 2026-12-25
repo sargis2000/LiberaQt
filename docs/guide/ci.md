@@ -93,8 +93,9 @@ summary of a run that skipped more than you expected.
 When a test fails, the plugin writes a screenshot and the last protocol messages to
 `liberaqt-trace/` under the pytest rootdir ([Failure diagnostics](pytest.md#failure-diagnostics)).
 Upload that folder as an artifact. The authentication token is redacted from it, so it is safe
-to keep. The screenshot can be missing when the application was not the foreground window; the
-run then warns `liberaqt: no screenshot for ...`, and the protocol log is still there.
+to keep. Every window is grabbed by itself, so an application that is not in the foreground still
+gets its pictures; a window that cannot be grabbed (a Qt Quick window, for one) is named in a
+`liberaqt: no screenshot of window N ...` warning, and the protocol log is still there.
 
 CI machines are slower than desks. Raise the action timeout from the command line, which wins
 over a checked-in `liberaqt.toml`: `--liberaqt-timeout 15`.

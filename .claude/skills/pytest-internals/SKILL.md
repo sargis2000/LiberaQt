@@ -76,7 +76,7 @@ when a `live` test is selected. It writes to the terminal reporter rather than `
 
 ## The pytest plugin (`src/liberaqt/pytest_plugin.py`)
 
-Four things about it each cost a real bug. All are pinned by `tests/unit/test_pytest_plugin.py`.
+Each of these cost a real bug, and the plugin's own are pinned by `tests/unit/test_pytest_plugin.py`.
 
 - **An option that has a default cannot beat the config file.** `--liberaqt-timeout` had
   `default=5.0`, so `setdefault` could not tell "passed" from "not passed" and `liberaqt.toml`
@@ -87,6 +87,12 @@ Four things about it each cost a real bug. All are pinned by `tests/unit/test_py
   Teardown is too late for `app`, which closes its application there, and never ran for
   `app_session` at all. The hook fires after the test body and before any teardown, finds the
   driver through `config.stash`, and captures every application still running.
+- **Every window is grabbed by its own handle** (`_save_screenshots`), never through
+  `app.screenshot()`, which grabs the active window and raises `nothing to grab` without one. An
+  application in the background has none: measured with Qt Assistant behind Qt Linguist, a
+  failure saved no picture of Assistant, and with a dialog open only the dialog was saved. A lone
+  window is `<name>.png`, several are `<name>.window1.png`, ...; a window the agent refuses (a Qt
+  Quick one) gets a warning naming it, and the others are still saved.
 - **Trace file names come from the scrubbed node id**, capped at 150 characters by keeping its
   *end* behind a hash of the whole id (keeping the start once cut the test name itself off). The bare test name
   collided across files. On Windows a `:` in a parametrize id wrote both files into NTFS alternate

@@ -19,7 +19,8 @@ import io
 
 import pytest
 
-from liberaqt import LiberaQtError, UnsupportedOperationError, expect
+from liberaqt import LiberaQtError, StaleObjectError, UnsupportedOperationError, expect
+from liberaqt.waits import wait_until
 
 #: The Bookmarks dock's filter box: visible, enabled, empty, and wired to nothing destructive.
 #: The ideal scratchpad for text input -- once its dock is actually in front, see `bookmarks`.
@@ -489,3 +490,48 @@ def test_the_marker_is_actually_drawn(win):
         f"highlight() drew nothing detectable: {before} red pixels before, {after} after. "
         f"A stylesheet border needs WA_StyledBackground to paint."
     )
+
+
+# ------------------------------------------------------------------ a window that has closed
+
+
+@pytest.fixture
+def closed_about(assistant, win):
+    """Assistant's About box, opened and closed again: a ``Window`` whose window is gone.
+
+    Closing destroys it (measured), so its handle is dead rather than hidden -- the case the
+    agent used to treat exactly like "no handle given".
+    """
+    entry = next(e for e in win.menu("Help").entries() if e.lower().startswith("about"))
+    before = {w._handle for w in assistant.windows}
+    win.menu(f"Help > {entry}").trigger()
+    wait_until(lambda: any(w._handle not in before for w in assistant.windows), timeout=10.0,
+               description="the About box to open")
+    about = next(w for w in assistant.windows if w._handle not in before)
+    about.close()
+    wait_until(lambda: not about.exists, timeout=10.0, description="the About box to go away")
+    return about
+
+
+def test_a_screenshot_of_a_closed_window_raises(closed_about):
+    """It returned another window's picture instead, with no error.
+
+    The agent resolved the dead handle as if none had been given, and grabbed the active window.
+    Measured on Qt Linguist: a closed About box's screenshot was 26933 bytes at 1000x800, byte
+    for byte the main window's.
+    """
+    with pytest.raises(StaleObjectError):
+        closed_about.screenshot()
+
+
+def test_typing_at_a_closed_window_raises_and_types_nowhere(closed_about, bookmarks):
+    """It typed into whatever had focus instead, and reported success.
+
+    The same fallback, in the keyboard's target: ``keyboard.type("zz")`` through the closed
+    About box left the Bookmarks filter reading ``'zz'``.
+    """
+    bookmarks.fill("")
+    bookmarks.click()
+    with pytest.raises(StaleObjectError):
+        closed_about.keyboard.type("zz")
+    expect(bookmarks).to_have_text("")

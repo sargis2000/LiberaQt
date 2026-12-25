@@ -31,7 +31,7 @@ import sys
 
 import pytest
 
-from liberaqt import LiberaQt
+from liberaqt import LiberaQt, UnsupportedOperationError
 from liberaqt import selectors as sel
 from liberaqt.locator import Locator
 
@@ -151,3 +151,18 @@ def test_a_rootless_search_does_not_report_anything_twice(easing):
     assert len(handles) == len(set(handles)), (
         f"{len(handles) - len(set(handles))} widgets were reported more than once"
     )
+
+
+# ------------------------------------------------------------------ screenshots
+
+
+def test_a_screenshot_of_a_quick_item_is_refused_not_another_windows(quick_window):
+    """It returned the widget shell's picture, byte for byte, with no error.
+
+    Grabbing a Quick item is not implemented, and a handle that was neither a widget nor a window
+    fell through to the active window. A picture of something else is a false answer a test would
+    compare against; a refusal says what is missing.
+    """
+    item = quick_window.locator("QQuickText").first
+    with pytest.raises(UnsupportedOperationError, match="is neither a widget nor a window"):
+        item.screenshot()

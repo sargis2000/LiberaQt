@@ -59,8 +59,7 @@ it fails silently:
 | `click`, `hover`, `wheel`, `drag_to`, also with `mode="synthetic"` | raise `unsupported` at once (not retried, so no timeout wrapper) |
 | `highlight()` | raises `unsupported` |
 | `type()`, `press()`, and `Window.keyboard.type()` at a Quick window | **return normally and type into a different window** (below) |
-| screenshot of a Quick item | **returns the active window's image**, no error |
-| screenshot of a Quick window, no handle | raises `unsupported` ("nothing to grab") |
+| screenshot of a Quick item or a Quick window | raises `unsupported`, saying Quick grabbing is not supported yet |
 | `geometry` | `()` |
 
 **Typing at a Quick item edits the widget window.** `keyTarget()` (`agent/src/input_synth.cpp`)
@@ -71,9 +70,13 @@ MinGW and 5.15.0 MSVC x86): `type("9")` aimed at a `QQuickText` changed the widg
 target is widget-only, so it never sees this. Treat any passing keyboard call at a Quick item as
 silent corruption of another window, never as evidence that keyboard input works.
 
-**A screenshot of a Quick item** goes through `Screenshot::grab`, which resolves with
-`resolveOrNull` and, finding no widget, falls back to `QApplication::activeWindow()`: you get the
-shell's image. This is the `resolveRoot` bug class.
+**A screenshot of a Quick item used to return the shell's image**, byte for byte: anything given
+to `Screenshot::grab` that was neither a widget nor a window fell through to
+`QApplication::activeWindow()`. It is refused now, with the class named. Grabbing is the missing
+part: `QQuickWindow::grabWindow()` (the `TODO(m2)` in `agent/src/screenshot.cpp`) for a window,
+cropped to `mapRectToScene(boundingRect())` times the device pixel ratio for an item. Since the
+pytest plugin grabs every window by its handle, a Quick window shows up there as a named
+`liberaqt: no screenshot of window N` warning.
 
 ### Where to start on Quick input
 

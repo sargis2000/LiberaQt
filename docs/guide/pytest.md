@@ -109,7 +109,7 @@ every command enough to watch.
 
 When a test fails, the plugin writes to `liberaqt-trace/` under the rootdir:
 
-- a **screenshot** of the application at the moment of failure;
+- a **screenshot** of each of the application's windows at the moment of failure;
 - the **last protocol messages** exchanged.
 
 That is usually enough to tell "the selector matched nothing" from "the click landed on the wrong
@@ -119,6 +119,12 @@ It captures **every application still running** when the test body fails -- the 
 launched, the one `app_session` shares, and any other process the test started -- and it does so
 before any fixture tears down, so the screenshot shows the state that failed. With more than one
 application running, each file name carries the process id.
+
+Each window is grabbed by itself, so an application in the background still gets its pictures,
+and a dialog that was open is saved beside the window behind it. One window is saved as
+`<test>.png`, several as `<test>.window1.png`, `<test>.window2.png`, and so on. A window the agent
+cannot grab, such as a Qt Quick window, is named in a `liberaqt: no screenshot of window N ...`
+warning with the reason, and the rest are still saved.
 
 Files are named from the full test id, made safe for every filesystem, so two tests with the same
 name in different files cannot overwrite each other, and a parametrize id containing a Windows

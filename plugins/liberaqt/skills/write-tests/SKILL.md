@@ -269,7 +269,8 @@ assert isinstance(root_cause(excinfo.value), ObjectNotFoundError)
 ```
 
 The root cause names the problem and usually lists near misses. Next, look at
-`liberaqt-trace/` (a screenshot of every running application, plus the last protocol messages).
+`liberaqt-trace/` (a screenshot of every window of every running application, plus the last
+protocol messages).
 Then rerun with `--liberaqt-slowmo 0.5` to watch the test. The `troubleshoot` skill has a
 checklist for each error type.
 

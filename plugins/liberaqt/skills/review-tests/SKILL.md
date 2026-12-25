@@ -89,10 +89,10 @@ application, licence or file is an error, and `xfail` does not cover it. It must
 `pytest.skip(reason)`. The opposite matters in CI: a whole suite of skips exits 0. Check that CI
 passes `--liberaqt-exe=...` explicitly and prints skips with `-rs`.
 
-**Is a known limitation encoded as a pass?** Input at a QML item, `evaluate()`, screenshots of a
-window in the background: in 0.1.x these raise or do the wrong thing (see the `write-tests`
-skill's `references/limitations.md`). A test that asserts the broken behaviour as expected should
-say so in its name or a comment.
+**Is a known limitation encoded as a pass?** Input at a QML item, `evaluate()`,
+`app.screenshot()` of an application in the background: in 0.1.x these raise or do the wrong
+thing (see the `write-tests` skill's `references/limitations.md`). A test that asserts the
+broken behaviour as expected should say so in its name or a comment.
 
 **Is the test readable as a scenario?** The name says what the user sees. Repeated selectors
 belong in an object map or a page object (`write-tests` → `references/suite-design.md`).

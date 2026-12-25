@@ -266,7 +266,8 @@ class Session:
         """Capture a PNG screenshot.
 
         Args:
-            handle: Object or window to capture. ``None`` captures the whole application.
+            handle: Object or window to capture. ``None`` captures the active window, and the
+                agent refuses when no window of the application is active.
             path: Where to write the image. When omitted, the bytes are only returned.
 
         Returns:

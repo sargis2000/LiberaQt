@@ -355,10 +355,7 @@ def _write_diagnostics(item: Any, driver: LiberaQt) -> None:
     stem = _stem(item.nodeid)
     for index, application in enumerate(running):
         name = stem if len(running) == 1 else f"{stem}.pid{application.pid or index}"
-        try:
-            application.screenshot(str(outdir / f"{name}.png"))
-        except Exception as exc:  # noqa: BLE001 - a diagnostic must never mask the real failure
-            warnings.warn(f"liberaqt: no screenshot for {item.nodeid}: {exc}", stacklevel=1)
+        _save_screenshots(item, application, outdir / name)
         try:
             (outdir / f"{name}.jsonl").write_text(
                 "\n".join(json.dumps(e) for e in application._session.transport.history),
@@ -366,3 +363,38 @@ def _write_diagnostics(item: Any, driver: LiberaQt) -> None:
             )
         except Exception as exc:  # noqa: BLE001
             warnings.warn(f"liberaqt: no protocol log for {item.nodeid}: {exc}", stacklevel=1)
+
+
+def _save_screenshots(item: Any, application: Any, base: Path) -> None:
+    """Save one PNG per visible window, each grabbed by its own handle.
+
+    ``app.screenshot()`` grabs the active window, and an application in the background has none:
+    measured with Qt Assistant behind Qt Linguist, a failure saved no picture of Assistant at all,
+    only a ``nothing to grab`` warning. And with a dialog open, the dialog was all that was saved,
+    never the window behind it. A lone window is ``<name>.png``; several are
+    ``<name>.window1.png``, ``<name>.window2.png``, in the order ``app.windows`` lists them.
+
+    Args:
+        item: The failed test item, named in any warning.
+        application: The application to capture.
+        base: The trace path without its suffix.
+    """
+    try:
+        windows = application.windows
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must never mask the real failure
+        warnings.warn(f"liberaqt: no screenshot for {item.nodeid}: {exc}", stacklevel=1)
+        return
+    if not windows:
+        warnings.warn(f"liberaqt: no screenshot for {item.nodeid}: the application has no visible "
+                      f"window", stacklevel=1)
+        return
+    for number, window in enumerate(windows, start=1):
+        suffix = "" if len(windows) == 1 else f".window{number}"
+        try:
+            window.screenshot(f"{base}{suffix}.png")
+        except Exception as exc:  # noqa: BLE001
+            # The title window.list reported: asking the window again could fail the same way.
+            title = getattr(window, "_cached", {}).get("title")
+            label = f"window {number} ({title!r})" if title else f"window {number}"
+            warnings.warn(f"liberaqt: no screenshot of {label} for {item.nodeid}: {exc}",
+                          stacklevel=1)

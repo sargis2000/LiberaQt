@@ -42,7 +42,7 @@ versions side by side).
 | `.windows` | list of `Window`, live |
 | `.window(title=None, index=0, timeout=...)` | waits for a matching window |
 | `.wait_for_window(title=..., timeout=...)` | explicit wait |
-| `.screenshot(path=None) -> bytes` | full app, all windows |
+| `.screenshot(path=None) -> bytes` | the active window; raises without one. All windows in one image: NOT IMPLEMENTED |
 | `.logs` | captured qDebug/qWarning stream |
 | `.info` | qt version, pid, platform |
 | `.close(timeout=5)` / `.kill()` | graceful then forceful |
@@ -57,7 +57,7 @@ versions side by side).
 | `.title`, `.geometry`, `.is_active` | properties |
 | `.activate()`, `.close()`, `.resize(w, h)`, `.move(x, y)` | |
 | `.locator(...)`, `.obj("name.from.map")` | element lookup |
-| `.screenshot(path=None)` | |
+| `.screenshot(path=None)` | this window, whatever is in front; `StaleObjectError` once closed |
 | `.keyboard`, `.mouse` | window-scoped low-level input |
 
 ## 5. `Locator` — lazy, chainable, auto-waiting

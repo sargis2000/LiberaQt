@@ -29,8 +29,8 @@ is not the test.
 - Walk the exception to the end of its `__cause__` chain. A `LiberaQtTimeoutError` is a wrapper,
   and the real error (`ObjectNotFoundError` with near misses, `AmbiguousSelectorError`,
   `NotActionableError` with its reason) is beneath it.
-- Read `liberaqt-trace/` for that test: the screenshot shows what was on screen when it failed,
-  and the protocol log shows the last commands. A screenshot with an unexpected dialog in front
+- Read `liberaqt-trace/` for that test: the screenshots, one per window, show what was on screen
+  when it failed, and the protocol log shows the last commands. An unexpected dialog among them
   explains most `NotActionableError`s.
 - Rerun with `--liberaqt-slowmo 0.5` to watch it, when the trace does not settle it.
 - For a selector problem, check against the live application with a scratch script in the

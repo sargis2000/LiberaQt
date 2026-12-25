@@ -87,11 +87,12 @@ def root_cause(exc):
 
 Then gather the evidence before changing anything:
 
-- **`liberaqt-trace/`** under the pytest rootdir: a screenshot of every running application at
-  the moment of failure, and the last protocol messages. It is only written for applications
-  launched through the plugin's `liberaqt` / `app` / `app_session` fixtures. The screenshot can be
-  missing if the application was not the foreground window; look for a
-  `liberaqt: no screenshot` warning.
+- **`liberaqt-trace/`** under the pytest rootdir: a screenshot of each window of every running
+  application at the moment of failure (`<test>.png` for one window, `<test>.window1.png`, ...
+  for several), and the last protocol messages. It is only written for applications launched
+  through the plugin's `liberaqt` / `app` / `app_session` fixtures. A window that cannot be
+  grabbed, such as a Qt Quick window, is named in a `liberaqt: no screenshot of window N`
+  warning with the reason.
 - **`--liberaqt-slowmo 0.5`** pauses before every command, so you can watch the test.
 - **`--liberaqt-trace`** logs every protocol message.
 
@@ -134,11 +135,16 @@ acceptable to test, and say why in a comment.
 
 **`StaleObjectError`**: the object was destroyed. This is usually a dialog that closed, or a
 view that rebuilt its rows. Fetch the `Window` or locator again rather than reusing the old one.
+A screenshot or `keyboard.type()` through a closed dialog's `Window` raises it too. An older
+agent answered those with the *active* window instead, its picture or its focused field, so if
+a screenshot shows the wrong window or keys land in the wrong field after a dialog closed, run
+`liberaqt agents update`.
 
 **`UnsupportedOperationError`**: the loaded agent does not implement the command. This error is
 not retried, so it arrives within milliseconds. Check `app.capabilities["commands"]` and
-`app.supports("...")`. In 0.1.x that means input at QML items, `evaluate()`, the recorder, and
-screenshots of a Quick or background window.
+`app.supports("...")`. In 0.1.x that means input at QML items, `evaluate()`, the recorder,
+screenshots of a Quick window or item, and `app.screenshot()` while the application is in the
+background.
 
 **`IdleTimeoutError`**: the action happened; the application was still busy when the wait for
 idle afterwards ran out. Do not retry the action, which would perform it twice. If the

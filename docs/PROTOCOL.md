@@ -519,8 +519,17 @@ at a `QQuickItem` — and `object.highlight` on one — raises `unsupported`.
 
 | Command | Params | Result |
 | --- | --- | --- |
-| `screen.grab` | `{"handle"?, "window"?}` | `{"png": "<base64>", "size": [w,h]}` |
+| `screen.grab` | `{"handle"?}` | `{"png": "<base64>", "size": [w,h]}` |
 | `object.highlight` | `{"handle", "duration_ms": int, "color": str, "width": int}` | `{"rect": [x,y,w,h]}` |
+
+#### Screenshots
+
+`screen.grab` with no handle grabs the active window, and answers `unsupported` when none of
+the application's windows is active -- the normal state of one in the background, which is why
+a client wanting a picture of every window asks for each by its handle. A handle that has died
+is `stale`, never "no handle": that fallback once answered a screenshot of a closed dialog
+with the main window's picture. A widget or a widget's window is grabbed with `QWidget::grab`; anything else
+given, a Qt Quick window or item included, is `unsupported`, with its class in the message.
 
 #### Highlighting
 

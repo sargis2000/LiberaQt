@@ -136,24 +136,15 @@ Aim at what a real suite has to do, not at what is easy to assert:
 
 ## Known rough ground, already measured
 
-First measured at `5b60df0` (2026-10-04) against Assistant and qmleasing 6.7.3; the two
-screenshot entries and the command count re-measured at `46119ea` (2026-12-25) against
-Assistant 6.7.3 with agents built from that commit. Do not re-derive these; do confirm them if your
+First measured at `5b60df0` (2026-10-04) against Assistant and qmleasing 6.7.3; the command
+count re-measured at `46119ea` (2026-12-25) against Assistant 6.7.3 with agents built from
+that commit, and the QML screenshot behaviour after the screenshot fix that followed
+`0c869ca` (same day, qmleasing 6.7.3). Do not re-derive these; do confirm them if your
 scenario touches one, and go deeper than the one-liner. When something here has been fixed, say so
 in your report: this list is only useful while it is true.
 
 **Open defects:**
 
-- **`app.screenshot()` raises `[unsupported] nothing to grab` whenever the application is not the
-  active one**, because `screen.grab` with no handle grabs `QApplication::activeWindow()`.
-  `win.screenshot()` works. The pytest plugin's failure screenshot uses the former, so with
-  several applications running, or after a click elsewhere, `liberaqt-trace/` gets no PNG, only a
-  warning, although `docs/guide/pytest.md` promises one for every running application.
-- **A screenshot through a closed dialog's `Window` silently grabs a different window.**
-  `Screenshot::grab` resolves with `resolveOrNull`, so a dead handle becomes "no handle" and falls
-  through to `activeWindow()`. This is the `resolveRoot` bug class, missed in this one place.
-  Measured: `dlg.screenshot()` after `dlg.close()` returned the main window's 1536x864 image,
-  and again at `46119ea`: 83 KB, the main window's, where the open dialog's was 12 KB.
 - **Waiting for idle never waits for animations.** `IdleTracker::hasRunningAnimations()` is a
   `TODO(m2)` that returns `false`. The docs now say so; what remains is the code.
 - **QML input is partly supported, and fails unevenly** (`docs/troubleshooting.md` has the table).
@@ -163,8 +154,8 @@ in your report: this list is only useful while it is true.
   only knows widget windows. Measured on qmleasing 6.7.3 and 5.15.0 MSVC x86, typing `9` at a
   `QQuickText` turned the shell's spin box from 500 into 9500. F11's "refuse to type at a
   non-focusable target" check is widget-only, so it never sees this. `Locator.geometry` is `()`
-  for a Quick item, `Window.screenshot()` on a Quick window raises `nothing to grab`, and a
-  screenshot of a Quick *item* returns the active window's image.
+  for a Quick item, and a screenshot of a Quick window or item raises
+  `UnsupportedOperationError`: grabbing Qt Quick is not implemented.
 - **`expect(win)` has a different, much smaller set of assertions.** `WindowAssertions` has only
   `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).not_.to_be_visible()` is an
   `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read
@@ -178,6 +169,10 @@ in your report: this list is only useful while it is true.
 
 - `app.windows` is a **property**: `app.windows()` raises `TypeError: 'list' object is not
   callable`.
+- `app.screenshot()` grabs the **active window only**, and raises `nothing to grab: no window of
+  the application is active` for an application in the background; `win.screenshot()` grabs one
+  window whatever is in front. The pytest plugin grabs every window by its handle for that reason.
+  Judge whether "the application's screenshot" should mean the active window at all.
 - Menus take no `timeout=` and do not retry (`docs/guide/waiting.md` explains why). Listing what
   is on offer is newer: `win.menu(path).entries()`, `loc.context_menu_entries()`, `loc.tabs()`
   and `loc.options()`. Judge whether a user finds them before parsing an error message.

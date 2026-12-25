@@ -47,7 +47,8 @@ class Keyboard:
 
     Reach it through :attr:`Window.keyboard`. Input goes to whatever currently has focus, so
     prefer a locator's own :meth:`~liberaqt.locator.Locator.press` when there is an object to
-    target: it waits for that object to be ready first.
+    target: it waits for that object to be ready first. Once the window has closed, input
+    through it raises :class:`~liberaqt.errors.StaleObjectError` rather than going elsewhere.
 
     Args:
         session: The wire session used for every command.

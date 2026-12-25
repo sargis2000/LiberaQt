@@ -9,12 +9,14 @@ The configuration tests run real inner pytest sessions through ``pytester``, sin
 a property of how pytest, the plugin and the file interact, not of any one function.
 """
 
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from liberaqt import pytest_plugin
+from liberaqt.errors import ConnectionLostError, UnsupportedOperationError
 from liberaqt.pytest_plugin import TRACE_DIR, _stem, _write_diagnostics
 from liberaqt.transport import Transport
 
@@ -150,21 +152,50 @@ def test_a_short_id_keeps_its_readable_stem():
 # ------------------------------------------------------------------ what gets captured
 
 
-class FakeApp:
-    def __init__(self, pid, closed=False, fail_screenshot=False):
-        self.pid = pid
-        self._closed = closed
-        self._fail = fail_screenshot
-        self._session = SimpleNamespace(transport=SimpleNamespace(history=[{"pid": pid}]))
+class FakeWindow:
+    def __init__(self, title="Main", active=False, refuse=None):
+        self._cached = {"title": title, "active": active}
+        self._refuse = refuse
 
     def screenshot(self, path):
-        if self._fail:
-            raise RuntimeError("nothing to grab")
-        Path(path).write_bytes(b"png")
+        if self._refuse:
+            raise UnsupportedOperationError(f"[unsupported] {self._refuse}")
+        Path(path).write_bytes(b"png of " + self._cached["title"].encode())
+
+
+class FakeApp:
+    """What the agent does: ``screenshot()`` grabs the active window, and raises without one."""
+
+    def __init__(self, pid, closed=False, windows=None, lost=False):
+        self.pid = pid
+        self._closed = closed
+        self._windows = [FakeWindow(active=True)] if windows is None else windows
+        self._lost = lost
+        self._session = SimpleNamespace(transport=SimpleNamespace(history=[{"pid": pid}]))
+
+    def _check(self):
+        if self._lost:
+            raise ConnectionLostError("the agent closed the connection")
+
+    @property
+    def windows(self):
+        self._check()
+        return list(self._windows)
+
+    def screenshot(self, path):
+        self._check()
+        active = [w for w in self._windows if w._cached["active"]]
+        if not active:
+            raise UnsupportedOperationError("[unsupported] nothing to grab")
+        active[0].screenshot(path)
 
 
 def _item(tmp_path, nodeid="tests/test_a.py::test_x"):
     return SimpleNamespace(config=SimpleNamespace(rootdir=tmp_path), nodeid=nodeid)
+
+
+def _pictures(tmp_path):
+    return {p.name: p.read_bytes() for p in sorted((tmp_path / TRACE_DIR).glob("*.png"))}
 
 
 def test_every_running_application_is_captured(tmp_path):
@@ -186,10 +217,59 @@ def test_a_closed_application_is_skipped(tmp_path):
 
 def test_a_failed_capture_is_reported_not_swallowed(tmp_path):
     """A silent `except: pass` made a missing screenshot indistinguishable from a passing test."""
-    driver = SimpleNamespace(_apps=[FakeApp(101, fail_screenshot=True)])
+    driver = SimpleNamespace(_apps=[FakeApp(101, lost=True)])
     with pytest.warns(UserWarning, match="no screenshot"):
         _write_diagnostics(_item(tmp_path), driver)
     # The protocol log is still worth having when the screenshot is not.
+    assert list((tmp_path / TRACE_DIR).glob("*.jsonl"))
+
+
+def test_an_application_in_the_background_still_gets_its_picture(tmp_path):
+    """No window active is the normal state of an application behind another one.
+
+    The plugin asked for the active window, and the agent has none to give. Measured with Qt
+    Assistant behind Qt Linguist: ``nothing to grab``, a warning, and no PNG for Assistant at
+    all, while ``win.screenshot()`` of the same window returned 1536x864.
+    """
+    driver = SimpleNamespace(_apps=[FakeApp(101, windows=[FakeWindow("Main")])])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _write_diagnostics(_item(tmp_path), driver)
+    assert _pictures(tmp_path) == {"tests_test_a.py_test_x.png": b"png of Main"}
+
+
+def test_every_window_is_captured_not_only_the_active_one(tmp_path):
+    """With a dialog open, only the dialog was saved: the window behind it is evidence too."""
+    windows = [FakeWindow("Main"), FakeWindow("Save As", active=True)]
+    driver = SimpleNamespace(_apps=[FakeApp(101, windows=windows)])
+    _write_diagnostics(_item(tmp_path), driver)
+    assert _pictures(tmp_path) == {
+        "tests_test_a.py_test_x.window1.png": b"png of Main",
+        "tests_test_a.py_test_x.window2.png": b"png of Save As",
+    }
+
+
+def test_a_window_that_cannot_be_grabbed_is_named_and_the_rest_are_kept(tmp_path):
+    windows = [FakeWindow("Main"),
+               FakeWindow("", refuse="nothing to grab: a Qt Quick window cannot be grabbed yet")]
+    driver = SimpleNamespace(_apps=[FakeApp(101, windows=windows)])
+    with pytest.warns(UserWarning, match=r"no screenshot of window 2 for .*Qt Quick window"):
+        _write_diagnostics(_item(tmp_path), driver)
+    assert list(_pictures(tmp_path)) == ["tests_test_a.py_test_x.window1.png"]
+
+
+def test_a_refused_window_is_named_by_its_title(tmp_path):
+    windows = [FakeWindow("Main"), FakeWindow("Save As", refuse="nothing to grab")]
+    driver = SimpleNamespace(_apps=[FakeApp(101, windows=windows)])
+    with pytest.warns(UserWarning, match=r"no screenshot of window 2 \('Save As'\) for "):
+        _write_diagnostics(_item(tmp_path), driver)
+
+
+def test_an_application_with_no_window_says_so(tmp_path):
+    driver = SimpleNamespace(_apps=[FakeApp(101, windows=[])])
+    with pytest.warns(UserWarning, match="no screenshot for .*: the application has no visible"):
+        _write_diagnostics(_item(tmp_path), driver)
+    assert not _pictures(tmp_path)
     assert list((tmp_path / TRACE_DIR).glob("*.jsonl"))
 
 

@@ -97,7 +97,7 @@ must attach under the right plugin key and resolve selectors), and checks the wh
 docs. That proves an agent *loads*; only `tests/e2e/` proves input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 214, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 217, and says which command asks
 for each part. A marker is never consent, and neither is an option's value (`--ignore
 tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this and
 `tests/unit/test_live_gate.py` pins it; load `pytest-internals` before touching either.
@@ -175,11 +175,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 214   everything live
-pytest tests/e2e/qt          #  89   Qt's own tools
+pytest tests/e2e             # 217   everything live
+pytest tests/e2e/qt          #  92   Qt's own tools
 pytest tests/e2e/libero      # 125   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 212, all but the synthesis and cores runs
+pytest tests/e2e -m "live and not slow"            # 215, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -264,7 +264,7 @@ the client** (that is what keeps `pytest tests/unit` runnable with no Qt at all)
 | `menu_walker` | Staged, async walk of a menu path — one click per level |
 | `signal_waiter` | One-shot runtime-named signal connection behind `sync.wait_signal` |
 | `url_capture` | Records URLs the application opens: `QDesktopServices` everywhere, the Windows shell's `ShellExecute*` by patching import tables |
-| `screenshot` | `QWidget::grab`, `QQuickWindow::grabWindow`, PNG encode |
+| `screenshot` | `QWidget::grab` of a widget or widget window, PNG encode; Quick windows and items are refused (`QQuickWindow::grabWindow` is the TODO) |
 | `recorder` | Global event filter feeding codegen |
 | `idle_tracker` | "UI settled" heuristic: queue drained, no animations/timers |
 | `compat.h` | **Every** `#if QT_VERSION` in the agent. Header only, no `.cpp` |
@@ -291,11 +291,13 @@ error:
 
 Four rules for agent C++, each of which closed a bug that produced a wrong answer, not an error:
 
-* **A dead root must never become `nullptr`**, because `nullptr` as a search root means "the whole
-  application". `ObjectRegistry::resolveOrNull` answers `nullptr` both for "no handle given" and
-  "object gone", so use `resolveRoot()` for anything that takes an optional root: empty stays
-  `nullptr`, dead throws `Stale`. Reusing a `Window` after its dialog closed used to search the
-  main window instead, resolving real foreign objects and offering their near misses.
+* **A dead handle must never become `nullptr`**, because `nullptr` where a handle is optional
+  means "the whole application" or "whatever is active". `ObjectRegistry::resolveOrNull` answers
+  `nullptr` both for "no handle given" and "object gone", so use `resolveRoot()` for any optional
+  handle: empty stays `nullptr`, dead throws `Stale`. Reusing a `Window` after its dialog closed
+  used to search the main window instead, resolving real foreign objects and offering their near
+  misses; its screenshot returned the main window's picture, and typing through it typed into the
+  main window's focused field. `exists` is the one caller where `resolveOrNull` is right.
 * **Two commands own preconditions the generic actionability probe gets wrong.** `fill()` skips
   the visibility probe (a field on a page not shown can be filled) and `InputSynth::setText`
   enforces only not-read-only and not-disabled; `keyTarget` refuses a non-window widget that
@@ -433,8 +435,8 @@ builds its own on the `liberaqt` fixture. A fresh `LiberaQt()` works too, but is
 `--liberaqt-slowmo` and `--liberaqt-input-mode`; `tests/e2e/` has exactly that gap. Options:
 `--liberaqt-exe`, `--liberaqt-qt`, `--liberaqt-headless`, `--liberaqt-slowmo`,
 `--liberaqt-timeout`, `--liberaqt-trace`, `--liberaqt-input-mode`. Config comes from
-`<rootdir>/liberaqt.toml` under `[liberaqt]`; a failure writes a screenshot and the last protocol
-messages to `liberaqt-trace/`.
+`<rootdir>/liberaqt.toml` under `[liberaqt]`; a failure writes a screenshot of every window, each
+grabbed by its handle, and the last protocol messages to `liberaqt-trace/`.
 
 The fixtures let a launched application settle (`STARTUP_SETTLE`, 60 s) before handing it over.
 `--liberaqt-exe` must be written `--liberaqt-exe=PATH`: pytest picks its rootdir before

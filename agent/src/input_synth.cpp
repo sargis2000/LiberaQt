@@ -345,7 +345,11 @@ QWidget *implicitKeyWindow()
 KeyTarget keyTarget(ObjectRegistry &registry, const QVariantMap &params)
 {
     KeyTarget target;
-    QObject *object = registry.resolveOrNull(params.value(QStringLiteral("handle")).toString());
+    // Only "no handle" means "wherever the keys would go". resolveOrNull answered nullptr for a
+    // handle that had died as well, so typing through a Window whose dialog had closed went to
+    // the main window's focused field and reported success (measured: Assistant's Bookmarks
+    // filter read "zz" after keyboard.type("zz") through its closed About box).
+    QObject *object = registry.resolveRoot(params.value(QStringLiteral("handle")).toString());
     if (auto *named = qobject_cast<QWidget *>(object)) {
         if (!named->hasFocus() && named->focusPolicy() != Qt::NoFocus)
             named->setFocus(Qt::MouseFocusReason);

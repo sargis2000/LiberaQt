@@ -338,13 +338,21 @@ class Application:
 
     # ------------------------------------------------------------------ misc
     def screenshot(self, path: str | None = None) -> bytes:
-        """Grab the whole application as a PNG.
+        """Grab the application's active window as a PNG.
+
+        An application in the background has no active window, which is common with several
+        applications running. :meth:`~liberaqt.window.Window.screenshot` grabs one window
+        whatever is in front, so prefer it, once per window in :attr:`windows` for all of them.
 
         Args:
             path: Where to write the image. When omitted, the bytes are only returned.
 
         Returns:
             The PNG image bytes.
+
+        Raises:
+            UnsupportedOperationError: None of the application's windows is active, or the active
+                one cannot be grabbed.
         """
         return self._session.grab(path=path)
 

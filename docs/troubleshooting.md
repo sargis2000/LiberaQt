@@ -148,23 +148,27 @@ app.supports("quick.evaluate")
 Currently unimplemented, and expected to raise: all `quick.*` commands (so `evaluate()` on a
 locator or an application), and `record.start` / `record.stop` (so `liberaqt record`).
 
-The same error also means "not for this kind of object": mouse input and `highlight()` at Qt
-Quick items, a screenshot of a Qt Quick window, and `app.screenshot()` while the application is
-in the background (next section).
+The same error also means "not for this kind of object": mouse input, `highlight()` and
+screenshots at Qt Quick items and windows, and `app.screenshot()` while the application is in
+the background (next section).
 
 Note this error is **not retryable**, so it fails in milliseconds rather than burning the timeout.
 
-## A screenshot is missing, or shows the wrong window
+## A screenshot is missing, or raises
 
 - **`app.screenshot()` raises `nothing to grab`** whenever the application is not the active one
   -- common with several applications running, or after a click in another. It grabs the active
   window only. `win.screenshot()` grabs that window whatever is in front, so use it.
-- **The failure screenshot in `liberaqt-trace/` is missing**, with a
-  `liberaqt: no screenshot for ...` warning: the same cause, since the plugin uses
-  `app.screenshot()`. The protocol log beside it is still written.
-- **`win.screenshot()` returned the main window, not the dialog.** The dialog had already closed:
-  a screenshot through a `Window` whose window is gone falls back to whatever is active instead of
-  raising. Take it while the dialog is open.
+- **A failure screenshot in `liberaqt-trace/` is missing**, with a
+  `liberaqt: no screenshot of window N ...` warning. The plugin grabs every window by itself, so
+  an application in the background still gets its pictures; the warning says why the window it
+  names could not be grabbed, most often because it is a Qt Quick window, which the agent cannot
+  grab yet. The other windows' pictures and the protocol log are still written. With no window
+  named, `liberaqt: no screenshot for ...` means the application had no visible window, or could
+  not even list its windows, usually because it had exited.
+- **`win.screenshot()` raises `StaleObjectError`.** The window has closed: take the screenshot
+  while it is open. An agent from before this was fixed returns a picture of whichever window is
+  active instead, with no error; `liberaqt agents update` replaces it.
 
 ## Checking that a window closed
 
@@ -188,8 +192,7 @@ Locators reach `QQuickItem`s and read their properties, and `object.tree` walks 
 | `click`, `double_click`, `hover`, `wheel`, `drag_to` | `UnsupportedOperationError`: the mouse path is QWidget-only |
 | `type`, `press`, `win.keyboard.type` at a Quick window | **return normally and type into a different window**: the keys go to the application's *widget* window and land in whatever field has focus there. Measured: typing `9` at a `QQuickText` turned qmleasing's spin box from 500 into 9500. Do not type at a Quick item or window at all |
 | `geometry` | `()` rather than `(x, y, w, h)` |
-| `highlight()`, `win.screenshot()` of a Quick window | `UnsupportedOperationError` |
-| `screenshot()` of a Quick item | **returns the active window's image**, with no error |
+| `highlight()`, `screenshot()` of a Quick window or item | `UnsupportedOperationError` |
 | reading properties, `expect(...).to_have_property(...)` | works |
 
 !!! note "Quick support is optional at build time"

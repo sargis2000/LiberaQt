@@ -46,3 +46,9 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
   on a busy application and died on, or silently skipped, a window that closed; the plugin's
   fixtures handed over an application still too busy to answer; long trace names lost the test
   name; and `--liberaqt-exe PATH` (space) rooted the run in the application's folder, now warned.
+- From the QA list's open screenshot defects, and the sweep after them: a failure under pytest
+  saved no picture of an application in the background (`nothing to grab`, only a warning), and
+  with a dialog open saved only the dialog; a screenshot through a closed dialog's `Window`
+  returned the main window's picture, and typing through it typed into the main window's
+  focused field, both reporting success; a screenshot of a Quick item returned the widget
+  shell's picture.

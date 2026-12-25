@@ -63,9 +63,10 @@ This repository's bugs recur in pairs, because the same pattern was copied. A fi
 instance and leaves its sibling is half a fix. Examples:
 
 - `resolveOrNull` turning a dead handle into "search everything" was fixed for `object.find` and
-  `object.tree` with `resolveRoot()`. `Screenshot::grab` still uses `resolveOrNull` and falls back
-  to `activeWindow()`: measured, `dlg.screenshot()` after the dialog closed returns the main
-  window's 1536x864 image, with no error.
+  `object.tree` with `resolveRoot()`. `Screenshot::grab` and the keyboard's `keyTarget` kept the
+  same fallback to the active window: `dlg.screenshot()` after the dialog closed
+  returned the main window's image, and `dlg.keyboard.type()` typed into the main window's
+  focused field, both reporting success. The sweep that fixed the first found the second.
 - F11 made `type()` refuse a non-focusable *widget*; a `QQuickItem` target still reports success.
 - `dumpTree` had its own child walk that skipped the Quick splice `visualChildren` does.
 

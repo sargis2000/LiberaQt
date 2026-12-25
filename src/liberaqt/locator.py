@@ -871,6 +871,10 @@ class Locator:
 
         Returns:
             The PNG image bytes.
+
+        Raises:
+            UnsupportedOperationError: The object is neither a widget nor a window -- a Qt Quick
+                item, for one, which cannot be grabbed yet.
         """
         return self._session.grab(handle=self.resolve(), path=path)
 

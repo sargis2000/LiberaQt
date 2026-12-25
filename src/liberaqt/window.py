@@ -124,13 +124,17 @@ class Window(Locator):
                            {"handle": self._handle, "name": "pos", "value": [x, y]})
 
     def screenshot(self, path: str | None = None) -> bytes:
-        """Grab this window as a PNG.
+        """Grab this window as a PNG, whether or not it is in front.
 
         Args:
             path: Where to write the image. When omitted, the bytes are only returned.
 
         Returns:
             The PNG image bytes.
+
+        Raises:
+            StaleObjectError: The window has closed.
+            UnsupportedOperationError: It is a Qt Quick window, which cannot be grabbed yet.
         """
         return self._session.grab(handle=self._handle, path=path)
 

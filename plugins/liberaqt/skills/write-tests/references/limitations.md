@@ -16,8 +16,7 @@ Locators reach `QQuickItem`s, QML-defined types (`Button_QMLTYPE_0`) and their p
 | `type`, `press`, `win.keyboard.type` | **report success and type into a different window**: the keys reach the focused field of the application's *widget* window, not the Quick item. Measured: typing `9` at a `QQuickText` turned qmleasing's spin box from 500 into 9500. Do not type at a Quick item or a Quick window at all |
 | `geometry` | `()`, an empty tuple, not `(x, y, w, h)` |
 | `highlight()` | `UnsupportedOperationError` |
-| `win.screenshot()` on a Quick window | `UnsupportedOperationError: nothing to grab` |
-| `loc.screenshot()` of a Quick item | returns the *active window's* image, with no error |
+| `win.screenshot()` on a Quick window, `loc.screenshot()` of a Quick item | `UnsupportedOperationError: nothing to grab`. An older agent returns the *active window's* image for an item instead, with no error |
 | `loc.evaluate(...)`, `app.evaluate(...)` | `UnsupportedOperationError` (`quick.evaluate` is not registered) |
 | selector attribute `[qmlId='...']` | matches nothing |
 | reading properties: `loc.text`, `to_have_property(...)`, `loc.properties()` | works |
@@ -55,14 +54,10 @@ moving.
 `app.screenshot()` grabs only the *active* window, and raises
 `UnsupportedOperationError: nothing to grab` when the application is not the foreground one. That
 is common when several applications are running, or after a click in another one.
-`win.screenshot()` works regardless, so use it.
+`win.screenshot()` works regardless, so use it. The automatic failure screenshots in
+`liberaqt-trace/` grab each window that way, so they are not affected.
 
-The automatic failure screenshot in `liberaqt-trace/` uses the same call, so it can be missing
-for the same reason. pytest then shows a `liberaqt: no screenshot for ...` warning. The protocol
-log is still written.
-
-`win.screenshot()` on a window that has since closed does **not** raise. It returns an image of
-whichever window is active instead. Take screenshots while the window is open.
+**Fixed yet?** `app.screenshot()` returns an image while another application is in front.
 
 ## Windows have their own, smaller set of assertions
 

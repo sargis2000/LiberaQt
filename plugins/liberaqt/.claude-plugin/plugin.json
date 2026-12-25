@@ -1,6 +1,6 @@
 {
   "name": "liberaqt",
-  "version": "0.1.0-dev.4",
+  "version": "0.1.0-dev.5",
   "description": "Set up, write, review, fix and migrate LiberaQT UI tests for Qt Widgets and QML applications: skills for setup, test writing with measured recipes, review with a static checker, migration from Squish, pytest-qt and pywinauto, and troubleshooting; agents that explore a live application, author tests, fix failing ones and review suites.",
   "author": {
     "name": "Sargis Khachatryan"
