@@ -123,8 +123,9 @@ application running, each file name carries the process id.
 Each window is grabbed by itself, so an application in the background still gets its pictures,
 and a dialog that was open is saved beside the window behind it. One window is saved as
 `<test>.png`, several as `<test>.window1.png`, `<test>.window2.png`, and so on. A window the agent
-cannot grab, such as a Qt Quick window, is named in a `liberaqt: no screenshot of window N ...`
-warning with the reason, and the rest are still saved.
+cannot grab, such as a Qt Quick window when the agent was built without Qt Quick or is
+0.1.0-dev.6 or older, is named in a `liberaqt: no screenshot of window N ...` warning with the
+reason, and the rest are still saved.
 
 Files are named from the full test id, made safe for every filesystem, so two tests with the same
 name in different files cannot overwrite each other, and a parametrize id containing a Windows

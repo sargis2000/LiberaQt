@@ -6,7 +6,10 @@
 #include <QString>
 #include <QVariantMap>
 
+class QImage;
+class QKeyEvent;
 class QObject;
+class QWindow;
 
 namespace liberaqt {
 
@@ -31,6 +34,20 @@ public:
     // Whether the object is a QQuickItem, asked from code that cannot include Quick
     // headers itself because it also has to compile without them.
     static bool isItem(const QObject *object);
+
+    // Where keys aimed at a Qt Quick item or window go, with focus arranged as a user's click
+    // would leave it. `window` is where native keys are posted; it hands them to its active
+    // focus item. `item` is what a synthetic key is delivered to (see sendKey). False for
+    // anything that is neither; throws for a Quick target that cannot take keys.
+    static bool prepareKeys(QObject *object, QWindow **window, QObject **item);
+
+    // Delivers a key to an item from prepareKeys, then to each of its parents until one accepts
+    // it: the route a QQuickWindow gives a key, without the activation it needs first.
+    static void sendKey(QObject *item, QKeyEvent *event);
+
+    // A Qt Quick window's picture, or the part of its window an item covers, at the device pixel
+    // ratio. A null image for anything that is neither; throws for one that cannot be grabbed.
+    static QImage grab(QObject *object);
 
     static QVariantMap describe(QObject *object, ObjectRegistry &registry);
     static QVariantMap evaluate(ObjectRegistry &registry, const QVariantMap &params);

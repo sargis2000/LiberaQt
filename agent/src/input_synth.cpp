@@ -7,10 +7,15 @@
 #include "object_registry.h"
 #include "widget_backend.h"
 
+#ifdef LIBERAQT_HAVE_QUICK
+#  include "quick_backend.h"
+#endif
+
 #include <QAbstractScrollArea>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMouseEvent>
@@ -121,9 +126,15 @@ QWidget *targetWidget(ObjectRegistry &registry, const QVariantMap &params, QPoin
     QObject *object = registry.resolve(params.value(QStringLiteral("handle")).toString());
     auto *widget = qobject_cast<QWidget *>(object);
     if (!widget) {
+        const QString cls = QString::fromUtf8(object->metaObject()->className());
         throw CommandError(ErrorCode::Unsupported,
-                           QStringLiteral("input on non-widget objects lands in milestone 2 "
-                                          "(Qt Quick backend)"));
+                           object->inherits("QQuickItem") || object->inherits("QQuickWindow")
+                               ? QStringLiteral("%1 is Qt Quick, and mouse input at Qt Quick is "
+                                                "not supported yet")
+                                     .arg(cls)
+                               : QStringLiteral("%1 is not a widget, so it cannot take mouse "
+                                                "input")
+                                     .arg(cls));
     }
     const QVariant pos = params.value(QStringLiteral("pos"));
     const QString part = params.value(QStringLiteral("part")).toString();
@@ -166,12 +177,23 @@ const Target &requireWindow(const Target &target)
 //
 // Not past a modal dialog, though. A user cannot bring the window behind one to the front either;
 // left inactive, the event is dropped by Qt's own modal check, which is the right answer.
+//
+// `widget` is null for a target that has none -- a Qt Quick item or window -- and the modal
+// check is then made between windows: a window opened from the modal one is not behind it.
 void ensureActive(QWidget *widget, QWindow *window)
 {
     if (window->isActive() || window->type() == Qt::Popup || window->type() == Qt::ToolTip)
         return;
-    if (QWidget *modal = QApplication::activeModalWidget()) {
-        if (modal != widget->window() && !modal->isAncestorOf(widget))
+    if (widget) {
+        if (QWidget *modal = QApplication::activeModalWidget()) {
+            if (modal != widget->window() && !modal->isAncestorOf(widget))
+                return;
+        }
+    } else if (QWindow *modal = QGuiApplication::modalWindow()) {
+        bool insideModal = false;
+        for (const QWindow *w = window; w && !insideModal; w = w->transientParent())
+            insideModal = (w == modal);
+        if (!insideModal)
             return;
     }
     compat::postWindowActivated(window);
@@ -294,42 +316,125 @@ void parseChord(const QString &spec, int *keyCode, Qt::KeyboardModifiers *mods)
     }
 }
 
-// Where a keystroke goes: the window it enters through, and the widget inside it that will
-// receive it. Both, because the two delivery paths need different halves.
+// Where a keystroke goes: the window native keys are posted to, and what inside it receives a
+// synthetic one -- a widget, or for a Qt Quick target, an item.
 struct KeyTarget
 {
+    // The widget that receives synthetic keys, and through whose window native ones arrive.
     QWidget *widget = nullptr;
+    // For a Qt Quick target, the item synthetic keys are delivered to, and on up its parents
+    // (QuickBackend::sendKey). Native keys go to the window, which hands them to its active focus
+    // item -- the same one, once the window is active.
+    QObject *item = nullptr;
+    // Where native keys are posted. With neither a widget nor an item -- a bare QWindow -- it
+    // takes synthetic keys too.
     QWindow *window = nullptr;
 };
 
-// The top-level a keystroke belongs to when the caller named no widget, in the order Qt itself
+// Delivers a synthetic key event to the target.
+void sendKey(const KeyTarget &target, QKeyEvent *event)
+{
+#ifdef LIBERAQT_HAVE_QUICK
+    if (target.item) {
+        QuickBackend::sendKey(target.item, event);
+        return;
+    }
+#endif
+    QApplication::sendEvent(target.widget ? static_cast<QObject *>(target.widget) : target.window,
+                            event);
+}
+
+QString windowLabel(const QString &title, const QObject *window)
+{
+    return title.isEmpty() ? QString::fromUtf8(window->metaObject()->className()) : title;
+}
+
+// A top-level window no widget stands behind -- a Qt Quick window, say -- and that is on screen.
+bool isBareWindow(QWindow *window)
+{
+    return window->isVisible() && window->handle() && !QWidget::find(window->winId());
+}
+
+KeyTarget widgetKeyTarget(QWidget *top)
+{
+    KeyTarget target;
+    // focusWidget() is the window's own focus, tracked whether or not the window is active.
+    target.widget = top->focusWidget() ? top->focusWidget() : top;
+    return target;
+}
+
+// A target that is not a widget: a Qt Quick item or window, or another kind of QWindow.
+KeyTarget bareKeyTarget(QObject *object)
+{
+    KeyTarget target;
+#ifdef LIBERAQT_HAVE_QUICK
+    if (QuickBackend::prepareKeys(object, &target.window, &target.item))
+        return target;
+#else
+    if (object->inherits("QQuickItem")) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("%1 is a Qt Quick item, and this agent was built "
+                                          "without Qt Quick support")
+                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    }
+#endif
+    auto *window = qobject_cast<QWindow *>(object);
+    if (!window) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("%1 is neither a widget, a Qt Quick item nor a window, "
+                                          "so it cannot receive keys")
+                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    }
+    if (!window->isVisible() || !window->handle()) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("%1 is not on screen, so it cannot receive keys")
+                               .arg(QString::fromUtf8(window->metaObject()->className())));
+    }
+    target.window = window;
+    return target;
+}
+
+// The top-level a keystroke belongs to when the caller named nothing, in the order Qt itself
 // consults: an open popup grabs the keyboard, then a modal dialog, then the active window.
 //
 // Deliberately not QApplication::focusWidget(). That is null whenever the application is not the
 // foreground one -- which is the normal state of an application being driven by a test, and
 // especially of one of several -- so keying off it makes every keystroke fail with "nothing is
 // focused" for a reason that has nothing to do with the application.
-QWidget *implicitKeyWindow()
+//
+// QApplication knows only widget windows, so with a Qt Quick window in front activeWindow() is
+// null: the keys went to the one widget window instead (measured on qmleasing: the shell's spin
+// box read "9" after keys meant for its Quick window).
+KeyTarget implicitKeyTarget()
 {
     if (QWidget *popup = QApplication::activePopupWidget())
-        return popup;
+        return widgetKeyTarget(popup);
     if (QWidget *modal = QApplication::activeModalWidget())
-        return modal;
+        return widgetKeyTarget(modal);
     if (QWidget *active = QApplication::activeWindow())
-        return active;
+        return widgetKeyTarget(active);
+    if (QWindow *focus = QGuiApplication::focusWindow()) {
+        if (isBareWindow(focus))
+            return bareKeyTarget(focus);
+    }
 
-    QWidget *only = nullptr;
+    QWidget *onlyWidget = nullptr;
+    QWindow *onlyWindow = nullptr;
     QStringList candidates;
     for (QWidget *top : QApplication::topLevelWidgets()) {
         if (!top->isVisible() || !top->windowHandle())
             continue;
-        only = top;
-        candidates << (top->windowTitle().isEmpty()
-                           ? QString::fromUtf8(top->metaObject()->className())
-                           : top->windowTitle());
+        onlyWidget = top;
+        candidates << windowLabel(top->windowTitle(), top);
+    }
+    for (QWindow *window : QGuiApplication::topLevelWindows()) {
+        if (!isBareWindow(window))
+            continue;
+        onlyWindow = window;
+        candidates << windowLabel(window->title(), window);
     }
     if (candidates.size() == 1)
-        return only;
+        return onlyWidget ? widgetKeyTarget(onlyWidget) : bareKeyTarget(onlyWindow);
     throw CommandError(ErrorCode::NotActionable,
                        candidates.isEmpty()
                            ? QStringLiteral("the application has no window to type into")
@@ -342,39 +447,52 @@ QWidget *implicitKeyWindow()
 // A named target that does not already hold focus is focused first, or the text lands wherever
 // the user last clicked. A widget that declines focus is left alone -- a user could not type into
 // it either, and the keys go to whatever the window really has focused.
+KeyTarget namedWidgetKeyTarget(QWidget *named)
+{
+    if (!named->hasFocus() && named->focusPolicy() != Qt::NoFocus)
+        named->setFocus(Qt::MouseFocusReason);
+    // A widget that cannot take focus will not receive what follows: native keys go to the
+    // window and Qt routes them to whatever does have focus. Typing at a QStatusBar therefore
+    // edited an unrelated field and reported success. Refuse instead of succeeding somewhere
+    // else. A window is exempt -- aiming at one is precisely how Window.keyboard.* is meant to
+    // work.
+    if (!named->isWindow() && !named->hasFocus() && !named->focusProxy()
+        && named->focusPolicy() == Qt::NoFocus) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("%1 cannot take keyboard focus, so it would not "
+                                          "receive this input; aim at the editable widget "
+                                          "itself, or at the window")
+                               .arg(QString::fromUtf8(named->metaObject()->className())));
+    }
+    KeyTarget target;
+    // A window passes its keys to its focus widget. Native delivery gets that from Qt, which
+    // routes a key arriving at the platform window; a synthetic event sent to the window stops
+    // there, so Window.keyboard in synthetic mode typed into nothing at all.
+    target.widget = named->isWindow() && named->focusWidget() ? named->focusWidget() : named;
+    return target;
+}
+
 KeyTarget keyTarget(ObjectRegistry &registry, const QVariantMap &params)
 {
-    KeyTarget target;
     // Only "no handle" means "wherever the keys would go". resolveOrNull answered nullptr for a
     // handle that had died as well, so typing through a Window whose dialog had closed went to
     // the main window's focused field and reported success (measured: Assistant's Bookmarks
     // filter read "zz" after keyboard.type("zz") through its closed About box).
     QObject *object = registry.resolveRoot(params.value(QStringLiteral("handle")).toString());
-    if (auto *named = qobject_cast<QWidget *>(object)) {
-        if (!named->hasFocus() && named->focusPolicy() != Qt::NoFocus)
-            named->setFocus(Qt::MouseFocusReason);
-        // A widget that cannot take focus will not receive what follows: native keys go to the
-        // window and Qt routes them to whatever does have focus. Typing at a QStatusBar
-        // therefore edited an unrelated field and reported success. Refuse instead of
-        // succeeding somewhere else. A window is exempt -- aiming at one is precisely how
-        // Window.keyboard.* is meant to work.
-        if (!named->isWindow() && !named->hasFocus() && !named->focusProxy()
-            && named->focusPolicy() == Qt::NoFocus) {
-            throw CommandError(ErrorCode::NotActionable,
-                               QStringLiteral("%1 cannot take keyboard focus, so it would not "
-                                              "receive this input; aim at the editable widget "
-                                              "itself, or at the window")
-                                   .arg(QString::fromUtf8(named->metaObject()->className())));
-        }
-        // A window passes its keys to its focus widget. Native delivery gets that from Qt, which
-        // routes a key arriving at the platform window; a synthetic event sent to the window
-        // stops there, so Window.keyboard in synthetic mode typed into nothing at all.
-        target.widget = named->isWindow() && named->focusWidget() ? named->focusWidget() : named;
+    KeyTarget target;
+    if (!object) {
+        target = implicitKeyTarget();
+    } else if (auto *named = qobject_cast<QWidget *>(object)) {
+        target = namedWidgetKeyTarget(named);
     } else {
-        QWidget *top = implicitKeyWindow();
-        // focusWidget() is the window's own focus, tracked whether or not the window is active.
-        target.widget = top->focusWidget() ? top->focusWidget() : top;
+        // Anything else named keeps the keys too. Falling back to the active window, as this
+        // once did, typed what was aimed at a Qt Quick item into the widget shell beside it and
+        // reported success (measured on qmleasing: type("9") at its QQuickText turned the
+        // shell's spin box from 500 into 9500).
+        target = bareKeyTarget(object);
     }
+    if (!target.widget)
+        return target;   // not a widget target, so it already has its window
 
     target.window = target.widget->window()->windowHandle();
     if (!target.window) {
@@ -586,9 +704,9 @@ QVariantMap InputSynth::key(ObjectRegistry &registry, const QVariantMap &params)
     } else {
         for (int i = 0; i < count; ++i) {
             QKeyEvent press(QEvent::KeyPress, keyCode, mods | held().modifiers);
-            QApplication::sendEvent(target.widget, &press);
+            sendKey(target, &press);
             QKeyEvent release(QEvent::KeyRelease, keyCode, mods | held().modifiers);
-            QApplication::sendEvent(target.widget, &release);
+            sendKey(target, &release);
         }
     }
     return {};
@@ -612,9 +730,9 @@ QVariantMap InputSynth::typeText(ObjectRegistry &registry, const QVariantMap &pa
     } else {
         for (const QChar &ch : text) {
             QKeyEvent press(QEvent::KeyPress, 0, held().modifiers, QString(ch));
-            QApplication::sendEvent(target.widget, &press);
+            sendKey(target, &press);
             QKeyEvent release(QEvent::KeyRelease, 0, held().modifiers, QString(ch));
-            QApplication::sendEvent(target.widget, &release);
+            sendKey(target, &release);
         }
     }
     return {};
@@ -693,7 +811,7 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
             compat::postKey(target.window, type, keyCode, effective, QString());
         } else {
             QKeyEvent event(type, keyCode, effective);
-            QApplication::sendEvent(target.widget, &event);
+            sendKey(target, &event);
         }
         return {};
     }

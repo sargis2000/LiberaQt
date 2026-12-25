@@ -67,7 +67,10 @@ instance and leaves its sibling is half a fix. Examples:
   same fallback to the active window: `dlg.screenshot()` after the dialog closed
   returned the main window's image, and `dlg.keyboard.type()` typed into the main window's
   focused field, both reporting success. The sweep that fixed the first found the second.
-- F11 made `type()` refuse a non-focusable *widget*; a `QQuickItem` target still reports success.
+- F11 made `type()` refuse a non-focusable *widget*, while a `QQuickItem` target went on typing
+  into the widget shell beside it and reporting success. Fixing that found two more of the same
+  kind: `Window.keyboard` on a Quick window, and an unnamed keyboard with the Quick window in
+  front, because `QApplication` knows only widget windows.
 - `dumpTree` had its own child walk that skipped the Quick splice `visualChildren` does.
 
 Grep for the pattern you just fixed, and either fix each sibling or list it in your report.

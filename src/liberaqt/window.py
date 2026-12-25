@@ -134,7 +134,8 @@ class Window(Locator):
 
         Raises:
             StaleObjectError: The window has closed.
-            UnsupportedOperationError: It is a Qt Quick window, which cannot be grabbed yet.
+            UnsupportedOperationError: It is neither a widget's window nor a Qt Quick one, or it
+                is a Qt Quick window and the agent was built without Qt Quick.
         """
         return self._session.grab(handle=self._handle, path=path)
 

@@ -5,13 +5,58 @@
 #include "dispatcher.h"
 #include "object_registry.h"
 
+#include <QCoreApplication>
+#include <QImage>
+#include <QKeyEvent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlExpression>
 #include <QQuickItem>
+#include <QQuickRenderControl>
 #include <QQuickWindow>
+#include <QRectF>
 
 namespace liberaqt {
+
+namespace {
+
+QString className(const QObject *object)
+{
+    return QString::fromUtf8(object->metaObject()->className());
+}
+
+// Keys enter through a window on screen. A QQuickWidget renders its scene into a QQuickWindow
+// that never is: its input arrives through the widget, so posting keys to that window -- or
+// activating it, which takes focus from the real one -- is not what a user's typing does.
+void requireShown(QQuickWindow *window, const QObject *target)
+{
+    if (QQuickRenderControl::renderWindowFor(window)) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("%1 is in a Qt Quick scene drawn inside a widget (a "
+                                          "QQuickWidget), and keyboard input does not reach "
+                                          "those yet")
+                               .arg(className(target)));
+    }
+    if (!window->isVisible() || !window->handle()) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("%1 is not on screen, so it cannot receive keys")
+                               .arg(className(target)));
+    }
+}
+
+// The item a window's active focus goes to once the window has focus: Qt starts at the root and
+// follows each focus scope's focus item down, which is the chain this walks. The root itself
+// when nothing in the window has focus.
+QQuickItem *focusChainEnd(QQuickWindow *window)
+{
+    QQuickItem *item = window->contentItem();
+    while (item && item->isFocusScope() && item->scopedFocusItem()
+           && item->scopedFocusItem()->isEnabled())
+        item = item->scopedFocusItem();
+    return item;
+}
+
+} // namespace
 
 QString QuickBackend::qmlTypeName(const QObject *object)
 {
@@ -34,6 +79,109 @@ QString QuickBackend::qmlId(const QObject *object)
 bool QuickBackend::isItem(const QObject *object)
 {
     return qobject_cast<const QQuickItem *>(object) != nullptr;
+}
+
+bool QuickBackend::prepareKeys(QObject *object, QWindow **window, QObject **item)
+{
+    if (auto *target = qobject_cast<QQuickItem *>(object)) {
+        QQuickWindow *quick = target->window();
+        if (!quick) {
+            throw CommandError(ErrorCode::NotActionable,
+                               QStringLiteral("%1 is not in a window, so it cannot receive keys")
+                                   .arg(className(target)));
+        }
+        requireShown(quick, target);
+        // A click gives the item focus before a user types; without it the keys go to whatever
+        // the window last focused. Qt grants *active* focus only while the item's window has
+        // focus, so in a window behind another one this sets the focus chain and no more --
+        // and native input then activates the window, which follows that chain to the item.
+        if (!target->hasActiveFocus())
+            target->forceActiveFocus(Qt::MouseFocusReason);
+        // Qt hands focus to the enclosing scope instead when an item will not take it. Keys sent
+        // on would then land on another item and report success.
+        if (!target->hasActiveFocus() && focusChainEnd(quick) != target) {
+            throw CommandError(ErrorCode::NotActionable,
+                               QStringLiteral("%1 did not take keyboard focus, so it would not "
+                                              "receive this input")
+                                   .arg(className(target)));
+        }
+        *window = quick;
+        *item = target;
+        return true;
+    }
+
+    auto *quick = qobject_cast<QQuickWindow *>(object);
+    if (!quick)
+        return false;
+    requireShown(quick, quick);
+    *window = quick;
+    // Synthetic keys bring no activation with them, and a window that does not have focus has
+    // no active focus item to hand them to, so they go where activation would send them.
+    *item = quick->activeFocusItem() ? quick->activeFocusItem() : focusChainEnd(quick);
+    return true;
+}
+
+void QuickBackend::sendKey(QObject *object, QKeyEvent *event)
+{
+    auto *item = qobject_cast<QQuickItem *>(object);
+    if (!item) {
+        QCoreApplication::sendEvent(object, event);
+        return;
+    }
+    // What QQuickWindow does with a key: offer it to the focus item, then to each parent in turn
+    // until one accepts it. A Keys handler or keyPressEvent override on an ancestor sees it that
+    // way, as it would a user's.
+    do {
+        event->accept();
+        QCoreApplication::sendEvent(item, event);
+    } while (!event->isAccepted() && (item = item->parentItem()));
+}
+
+QImage QuickBackend::grab(QObject *object)
+{
+    auto *item = qobject_cast<QQuickItem *>(object);
+    QQuickWindow *window = item ? item->window() : qobject_cast<QQuickWindow *>(object);
+    if (!item && !window)
+        return {};
+    if (!window) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("nothing to grab: %1 is not in a window")
+                               .arg(className(object)));
+    }
+    if (item && !item->isVisible()) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("nothing to grab: %1 is not visible")
+                               .arg(className(object)));
+    }
+
+    // Renders the scene and reads it back; it blocks until the render loop has done so, without
+    // turning the event loop. QWindow itself has nothing to grab a scene graph with, and a
+    // QQuickWindow is not a widget, so QWidget::grab() never applied.
+    const QImage image = window->grabWindow();
+    if (image.isNull()) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("nothing to grab: %1 rendered no image; is it shown?")
+                               .arg(className(window)));
+    }
+    if (!item)
+        return image;
+
+    // The part of the window the item covers. Scene coordinates are logical pixels and the
+    // image is in device pixels, so scale by the ratio between the two, which is measured from
+    // the image itself rather than assumed. Anything drawn over the item is in the picture too,
+    // as it is on the screen.
+    const qreal ratio = window->width() > 0 ? qreal(image.width()) / window->width() : 1.0;
+    const QRectF scene = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+    const QRect pixels = QRectF(scene.x() * ratio, scene.y() * ratio, scene.width() * ratio,
+                                scene.height() * ratio)
+                             .toAlignedRect()
+                         & image.rect();
+    if (pixels.isEmpty()) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("nothing to grab: %1 covers no part of its window")
+                               .arg(className(object)));
+    }
+    return image.copy(pixels);
 }
 
 void QuickBackend::appendVisualChildren(QObject *parent, QList<QObject *> &out)

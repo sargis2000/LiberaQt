@@ -4,7 +4,7 @@
 Quick window in one process. An application that is only one or the other cannot show that the
 two trees are reported consistently, which is exactly where this used to go wrong.
 
-Three bugs are pinned here, all of which reported something plausible rather than failing:
+The bugs pinned here all reported something plausible rather than failing:
 
 * `object.tree` returned the Quick window and zero children, while `object.find` saw forty
   objects inside it. The walk was fine -- `find` goes through `visualChildren`, which steps from
@@ -20,6 +20,18 @@ Three bugs are pinned here, all of which reported something plausible rather tha
   `QGuiApplication::topLevelWindows()` and a `QWidget` is not a `QObject` child of its backing
   window.
 
+* Keys aimed at a Quick item, typed through the Quick window's keyboard, or typed with that
+  window in front all landed in the widget shell's focused spin box, and every call reported
+  success. Anything that was not a widget fell back to `QApplication`'s idea of the active
+  window, and `QApplication` knows only widget windows.
+
+* A screenshot of a Quick item returned the shell's picture, byte for byte; once that was
+  refused, nothing of the Quick side could be grabbed at all, and with the Quick window in front
+  `app.screenshot()` said no window was active.
+
+Mouse input at Qt Quick is not delivered yet; what is pinned for it is that it is refused rather
+than sent somewhere else.
+
 Counts are asserted as relationships. qmleasing renders a grid of curve previews, so its object
 count tracks the window height -- measured at 155 objects in a 669px-tall window and 355 in a
 720px one. Anything hardcoded here would be measuring the screen, not the driver.
@@ -27,13 +39,16 @@ count tracks the window height -- measured at 155 objects in a 669px-tall window
 
 from __future__ import annotations
 
+import struct
 import sys
 
 import pytest
 
 from liberaqt import LiberaQt, UnsupportedOperationError
 from liberaqt import selectors as sel
+from liberaqt.keyboard import Keyboard
 from liberaqt.locator import Locator
+from liberaqt.waits import wait_until
 
 EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -153,16 +168,163 @@ def test_a_rootless_search_does_not_report_anything_twice(easing):
     )
 
 
+# ------------------------------------------------------------------ keyboard input
+
+
+@pytest.fixture
+def duration(widget_window):
+    """The text of the shell's duration spin box, which has the widget window's keyboard focus.
+
+    That made it where every key aimed at the Quick side landed while they leaked, so it is the
+    thing to watch. Its text, not its value: a "9" typed over the selected "500" is below the
+    box's minimum, so the value stayed 500 while the box read "9". The value is put back after.
+    """
+    spin = widget_window.locator("QSpinBox#spinBox")
+    before = spin["value"]
+    yield lambda: spin["text"]
+    spin["value"] = before
+
+
+def _bring_to_front(window) -> None:
+    """Make `window` the active one, the way a user's typing into it would.
+
+    `Window.activate()` asks the window manager, which may refuse an application that is not in
+    front, and it has left both of qmleasing's windows reporting active at once. A native
+    keystroke is activated inside Qt itself, and Shift on its own types nothing.
+    """
+    window.keyboard.press("Shift", mode="native")
+    wait_until(lambda: window.is_active, timeout=5.0, description=f"{window!r} to be active")
+
+
+MODES = ["native", "synthetic"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_typing_at_a_quick_item_reaches_the_item_not_the_widget_shell(
+    widget_window, quick_window, duration, mode
+):
+    """`type("9")` at the QQuickText turned the shell's spin box from 500 into 9500.
+
+    Keys aimed at anything that was not a widget went to the active window's focus widget, and
+    the call reported success. The item takes focus now, as a click would give it. Native keys
+    activate its window, which hands them to it; synthetic ones go to the item itself and leave
+    the shell in front.
+    """
+    _bring_to_front(widget_window)
+    before = duration()
+    text = quick_window.locator("QQuickText").first
+    # Checked after each action: on the old code a synthetic "9" replaced the selected "500" and
+    # the Up that followed put it back, so a single check at the end saw nothing.
+    text.type("9", mode=mode)
+    assert duration() == before, "typing at a Quick item edited the widget shell"
+    text.press("Up", mode=mode)
+    assert duration() == before, "a key pressed at a Quick item edited the widget shell"
+    if mode == "native":
+        assert quick_window.is_active, "typing at the item did not bring its window to the front"
+        assert text["activeFocus"] is True, "the item never took keyboard focus"
+    else:
+        # Qt grants active focus only inside the window that has focus, and synthetic input
+        # activates nothing. The item holds focus within its window: what activation follows.
+        assert widget_window.is_active
+        assert text["focus"] is True, "the item never took keyboard focus"
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_keys_through_a_quick_windows_keyboard_stay_in_that_window(
+    widget_window, quick_window, duration, mode
+):
+    """`Window.keyboard` on the Quick window typed into the shell's spin box too: 500 became 9.
+
+    A QQuickWindow is not a widget either, so it fell back the same way. The keys are delivered
+    to the Quick window now, which hands them to its active focus item.
+    """
+    _bring_to_front(widget_window)
+    before = duration()
+    keyboard = quick_window.keyboard
+    keyboard.type("9", mode=mode)
+    assert duration() == before, "typing through the Quick window's keyboard edited the shell"
+    keyboard.press("Up", mode=mode)
+    assert duration() == before, "a key pressed through the Quick window edited the shell"
+    keyboard.down("Up", mode=mode)
+    keyboard.up("Up", mode=mode)
+    assert duration() == before, "a key held through the Quick window edited the shell"
+    if mode == "native":
+        assert quick_window.is_active, "typing into a window did not bring it to the front"
+
+
+def test_a_keyboard_with_no_window_types_into_the_quick_window_in_front(
+    easing, quick_window, duration
+):
+    """With no window named, keys go where a user's would: to the window in front.
+
+    `QApplication::activeWindow()` knows only widget windows, so with the Quick window in front
+    it answered nothing, and the keys went to the one widget window instead.
+    """
+    _bring_to_front(quick_window)
+    before = duration()
+    Keyboard(easing._session).type("9")
+    assert duration() == before, "keys meant for the Quick window in front edited the shell"
+
+
+# ------------------------------------------------------------------ the mouse
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_mouse_input_at_qt_quick_is_refused_rather_than_sent_elsewhere(quick_window, mode):
+    """The mouse is not delivered to Qt Quick yet, so it must say so, not click something else.
+
+    The keyboard's fallback typed into another window and reported success; a click falling
+    back the same way would be worse. Refused at once, before the input mode is read, both at an
+    item and through the Quick window's own mouse.
+    """
+    text = quick_window.locator("QQuickText").first
+    with pytest.raises(UnsupportedOperationError, match="mouse input at Qt Quick is not supported"):
+        text.click(mode=mode, timeout=0)
+    with pytest.raises(UnsupportedOperationError, match="mouse input at Qt Quick is not supported"):
+        quick_window.mouse.click(10, 10, mode=mode)
+
+
 # ------------------------------------------------------------------ screenshots
 
 
-def test_a_screenshot_of_a_quick_item_is_refused_not_another_windows(quick_window):
-    """It returned the widget shell's picture, byte for byte, with no error.
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
 
-    Grabbing a Quick item is not implemented, and a handle that was neither a widget nor a window
-    fell through to the active window. A picture of something else is a false answer a test would
-    compare against; a refusal says what is missing.
+
+def test_a_quick_window_is_grabbed_from_its_own_scene(quick_window, widget_window):
+    """Grabbing a Quick window was refused: its scene graph is not a widget to grab.
+
+    It is rendered and read back through `QQuickWindow::grabWindow()` now. The picture has the
+    window's proportions, whatever the device pixel ratio, and is not the shell's.
     """
-    item = quick_window.locator("QQuickText").first
-    with pytest.raises(UnsupportedOperationError, match="is neither a widget nor a window"):
-        item.screenshot()
+    width, height = _png_size(quick_window.screenshot())
+    _, _, logical_width, logical_height = quick_window.geometry
+    ratio = width / logical_width
+    assert ratio >= 1
+    assert abs(height - logical_height * ratio) <= 2
+    assert (width, height) != _png_size(widget_window.screenshot())
+
+
+def test_a_quick_item_is_cut_from_its_windows_picture(quick_window):
+    """It came back as the widget shell's picture, byte for byte; then it was refused.
+
+    An item is now the part of its window's picture that it covers, so the image has the item's
+    size in device pixels.
+    """
+    window_width, _ = _png_size(quick_window.screenshot())
+    ratio = window_width / quick_window.geometry[2]
+    text = quick_window.locator("QQuickText").first
+    width, height = _png_size(text.screenshot())
+    assert abs(width - text["width"] * ratio) <= 2
+    assert abs(height - text["height"] * ratio) <= 2
+
+
+def test_with_the_quick_window_in_front_the_active_window_is_grabbed(easing, quick_window):
+    """`app.screenshot()` said no window was active while the Quick window was in front.
+
+    The active window was looked up through `QApplication`, which knows only widget windows.
+    """
+    _bring_to_front(quick_window)
+    assert _png_size(easing.screenshot()) == _png_size(quick_window.screenshot())

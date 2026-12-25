@@ -20,7 +20,11 @@ feature the client emits must be one the agent says it evaluates**.
   window, so the tree root always reports zero matches for it. Reach windows via
   `app.window(title=...)`.
 * **Every tree walk goes through `SelectorEngine::visualChildren`**, which is what makes Quick
-  items reachable at all (`qml-support`).
+  items reachable at all (`qml-support`). It is also an open bug: it returns QObject children and
+  visual children, de-duplicated per parent only, so a Qt Quick Controls item whose visual parent
+  is not its QObject parent is reached once along each path. Measured on Qt's `quick/layouts`
+  example: 4 `TextField`s matched 16 times with the same handles, and a strict selector for one
+  raised `AmbiguousSelectorError` listing four identical matches.
 * **A dead root must never become `nullptr`**, which means "the whole application": use
   `resolveRoot()`, not `resolveOrNull`, for any optional root. A reused `Window` after its dialog
   closed once searched the main window instead.

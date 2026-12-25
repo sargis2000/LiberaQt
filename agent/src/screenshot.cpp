@@ -5,8 +5,14 @@
 #include "dispatcher.h"
 #include "object_registry.h"
 
+#ifdef LIBERAQT_HAVE_QUICK
+#  include "quick_backend.h"
+#endif
+
 #include <QApplication>
 #include <QBuffer>
+#include <QGuiApplication>
+#include <QImage>
 #include <QPixmap>
 #include <QWidget>
 #include <QWindow>
@@ -21,13 +27,43 @@ QString className(const QObject *object)
 }
 
 // What is missing when Qt Quick is the reason, so a refusal is not read as the caller's mistake.
+// An agent built with Qt Quick grabs Quick windows and items before it gets this far.
 QString quickNote(const QObject *object)
 {
-    if (object->inherits("QQuickWindow"))
-        return QStringLiteral(", and grabbing a Qt Quick window is not supported yet");
-    if (object->inherits("QQuickItem"))
-        return QStringLiteral(", and grabbing a Qt Quick item is not supported yet");
+#ifndef LIBERAQT_HAVE_QUICK
+    if (object->inherits("QQuickWindow") || object->inherits("QQuickItem"))
+        return QStringLiteral(", and this agent was built without Qt Quick support");
+#else
+    Q_UNUSED(object);
+#endif
     return QString();
+}
+
+QImage grabImage(QObject *object)
+{
+    if (auto *widget = qobject_cast<QWidget *>(object))
+        return widget->grab().toImage();
+#ifdef LIBERAQT_HAVE_QUICK
+    // A scene graph is not a widget: its window renders it and reads it back, and an item is cut
+    // out of that picture.
+    const QImage quick = QuickBackend::grab(object);
+    if (!quick.isNull())
+        return quick;
+#endif
+    if (auto *window = qobject_cast<QWindow *>(object)) {
+        QWidget *backing = window->handle() ? QWidget::find(window->winId()) : nullptr;
+        if (!backing) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("nothing to grab: %1 is not a widget's window%2")
+                                   .arg(className(object), quickNote(object)));
+        }
+        return backing->grab().toImage();
+    }
+    // Never another window's picture in its place: falling through to the active window
+    // returned the widget shell's image for a QQuickText, byte for byte.
+    throw CommandError(ErrorCode::Unsupported,
+                       QStringLiteral("nothing to grab: %1 is neither a widget nor a window%2")
+                           .arg(className(object), quickNote(object)));
 }
 
 } // namespace
@@ -38,37 +74,21 @@ QVariantMap Screenshot::grab(ObjectRegistry &registry, const QVariantMap &params
     // had died as well, so a Window reused after its dialog closed came back with the main
     // window's picture -- measured on Qt Linguist, byte for byte -- and no error.
     QObject *object = registry.resolveRoot(params.value(QStringLiteral("handle")).toString());
-
-    QPixmap pixmap;
     if (!object) {
-        QWidget *active = QApplication::activeWindow();
-        if (!active) {
+        // QApplication knows only widget windows, so a Qt Quick window in front is the focus
+        // window instead: with qmleasing's Quick window active, this said no window was.
+        object = QApplication::activeWindow();
+        if (!object)
+            object = QGuiApplication::focusWindow();
+        if (!object) {
             throw CommandError(ErrorCode::Unsupported,
                                QStringLiteral("nothing to grab: no window of the application is "
                                               "active; grab a particular window instead"));
         }
-        pixmap = active->grab();
-    } else if (auto *widget = qobject_cast<QWidget *>(object)) {
-        pixmap = widget->grab();
-    } else if (auto *window = qobject_cast<QWindow *>(object)) {
-        // TODO(m2): QQuickWindow::grabWindow() for Quick scenes -- grab() on the QWindow base
-        // class does not capture the scene graph.
-        QWidget *backing = QWidget::find(window->winId());
-        if (!backing) {
-            throw CommandError(ErrorCode::Unsupported,
-                               QStringLiteral("nothing to grab: %1 is not a widget's window%2")
-                                   .arg(className(object), quickNote(object)));
-        }
-        pixmap = backing->grab();
-    } else {
-        // Never another window's picture in its place: falling through to the active window
-        // returned the widget shell's image for a QQuickText, byte for byte.
-        throw CommandError(ErrorCode::Unsupported,
-                           QStringLiteral("nothing to grab: %1 is neither a widget nor a window%2")
-                               .arg(className(object), quickNote(object)));
     }
 
-    if (pixmap.isNull()) {
+    const QImage image = grabImage(object);
+    if (image.isNull()) {
         throw CommandError(ErrorCode::Unsupported,
                            QStringLiteral("nothing to grab: the image came back empty"));
     }
@@ -76,11 +96,11 @@ QVariantMap Screenshot::grab(ObjectRegistry &registry, const QVariantMap &params
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
-    pixmap.save(&buffer, "PNG");
+    image.save(&buffer, "PNG");
 
     QVariantMap out;
     out.insert(QStringLiteral("png"), QString::fromLatin1(bytes.toBase64()));
-    out.insert(QStringLiteral("size"), QVariantList{pixmap.width(), pixmap.height()});
+    out.insert(QStringLiteral("size"), QVariantList{image.width(), image.height()});
     return out;
 }
 

@@ -400,6 +400,10 @@ class Locator:
             timeout: Seconds to wait for the object to become clickable.
             mode: ``"native"`` or ``"synthetic"``, overriding the session's input mode for this
                 one click; see :meth:`~liberaqt.application.Application.set_input_mode`.
+
+        Raises:
+            UnsupportedOperationError: The object is a Qt Quick item, and mouse input at Qt Quick
+                is not supported yet.
         """
         params: dict[str, Any] = {"button": button, "modifiers": modifiers or [],
                                   "pos": list(position) if position else None, "count": count}
@@ -464,7 +468,8 @@ class Locator:
 
         Each character is a real press and release carrying both a key code and its text, so
         shortcuts, type-ahead and key handlers all see it. Unlike :meth:`fill` this cannot write
-        into a field the user could not type into.
+        into a field the user could not type into. The object is given keyboard focus first, as
+        a click would give it, a Qt Quick item included.
 
         Key chords may be embedded in the text, wrapped in angle brackets:
         ``type("hello<Ctrl+A>replaced<Return>")`` types, selects all, types over the selection
@@ -866,6 +871,9 @@ class Locator:
     def screenshot(self, path: str | None = None) -> bytes:
         """Grab just this object as a PNG.
 
+        A Qt Quick item is cut from its window's picture, so whatever is drawn over it is in the
+        image too, as it is on the screen.
+
         Args:
             path: Where to write the image. When omitted, the bytes are only returned.
 
@@ -873,8 +881,8 @@ class Locator:
             The PNG image bytes.
 
         Raises:
-            UnsupportedOperationError: The object is neither a widget nor a window -- a Qt Quick
-                item, for one, which cannot be grabbed yet.
+            UnsupportedOperationError: The object is neither a widget, a window nor a Qt Quick
+                item, or it is a Qt Quick item that is not visible or not in a window.
         """
         return self._session.grab(handle=self.resolve(), path=path)
 

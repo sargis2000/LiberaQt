@@ -34,7 +34,9 @@ with liberaqt() as lq:
 
 Targets with a matching agent installed: `assistant.exe`, `qmleasing.exe` (a widget window *and*
 a Quick one), `designer.exe`, `linguist.exe`, `qdbusviewer.exe`, `pixeltool.exe`, under
-`C:/Qt/6.7.3/mingw_64/bin` and also under `6.5.3/mingw_64` and `5.15.0/mingw81_64`. Run
+`C:/Qt/6.7.3/mingw_64/bin` and also under `6.5.3/mingw_64` and `5.15.0/mingw81_64`. For Qt Quick
+Controls (text fields, layouts), run Qt's own example in its `qml` tool:
+`lq.launch(".../bin/qml.exe", args=["C:/Qt/Examples/Qt-6.7.3/quick/layouts/layouts.qml"])`. Run
 `liberaqt doctor <exe>` first for anything else; a missing or mismatched agent fails **silently**,
 with no port file and no error.
 
@@ -96,11 +98,16 @@ print(format_table(suggest_all(dlg.tree(depth=4), resolver_for(app._session, dlg
 - **`app.windows` is a property**, not a method.
 - **Object counts in a Quick scene track the window size** -- qmleasing renders 155 objects at
   669px and 355 at 720px. Never report an exact count as a stable fact.
-- **QML input is uneven, and the docs get it wrong.** Measured on qmleasing 6.7.3: `click`,
-  `hover` and `highlight` at a Quick item raise `UnsupportedOperationError`; `type`, `press` and
-  `Window.keyboard.type` at a Quick item or window return normally **and type into the widget
-  window's focused field** (a qmleasing spin box went from 500 to 9500). A screenshot of a Quick
-  item or window raises `UnsupportedOperationError`. `geometry` is `()`.
+- **QML keys and screenshots work; the mouse does not.** `click`, `hover`, `wheel`, `drag_to`,
+  `highlight` and `Window.mouse` at Qt Quick raise `UnsupportedOperationError`, and `geometry` is
+  `()`. An agent built before keys were fixed (check `liberaqt agents list`) returns normally from
+  `type`/`press` at a Quick item **and types into the widget window's focused field** (a
+  qmleasing spin box went from 500 to 9500), so watch the field that should *not* change. After
+  synthetic keys read the item's `focus`, not `activeFocus`: Qt grants active focus only inside
+  the focused window, and synthetic input activates nothing.
+- **In a Qt Quick Controls scene most items are matched several times**, with the same handle each
+  time: a strict selector raises `AmbiguousSelectorError` listing identical matches, and `.count`
+  overcounts. Use `.first`, and report distinct handles rather than a count.
 - **`app.screenshot()` raises `nothing to grab` when the application is not the active one.**
   Use `win.screenshot()`, which raises `StaleObjectError` once its window has closed (older
   agents returned the active window's picture instead).

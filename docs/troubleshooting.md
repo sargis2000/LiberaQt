@@ -148,9 +148,9 @@ app.supports("quick.evaluate")
 Currently unimplemented, and expected to raise: all `quick.*` commands (so `evaluate()` on a
 locator or an application), and `record.start` / `record.stop` (so `liberaqt record`).
 
-The same error also means "not for this kind of object": mouse input, `highlight()` and
-screenshots at Qt Quick items and windows, and `app.screenshot()` while the application is in
-the background (next section).
+The same error also means "not for this kind of object": mouse input and `highlight()` at Qt
+Quick items and windows, and `app.screenshot()` while the application is in the background (next
+section).
 
 Note this error is **not retryable**, so it fails in milliseconds rather than burning the timeout.
 
@@ -162,8 +162,9 @@ Note this error is **not retryable**, so it fails in milliseconds rather than bu
 - **A failure screenshot in `liberaqt-trace/` is missing**, with a
   `liberaqt: no screenshot of window N ...` warning. The plugin grabs every window by itself, so
   an application in the background still gets its pictures; the warning says why the window it
-  names could not be grabbed, most often because it is a Qt Quick window, which the agent cannot
-  grab yet. The other windows' pictures and the protocol log are still written. With no window
+  names could not be grabbed. For a Qt Quick window that means an agent built without Qt Quick,
+  or one from 0.1.0-dev.6 or older, which could not grab Qt Quick at all; `liberaqt agents update`
+  replaces the second. The other windows' pictures and the protocol log are still written. With no window
   named, `liberaqt: no screenshot for ...` means the application had no visible window, or could
   not even list its windows, usually because it had exited.
 - **`win.screenshot()` raises `StaleObjectError`.** The window has closed: take the screenshot
@@ -182,18 +183,45 @@ from liberaqt.waits import wait_until
 wait_until(lambda: not dlg.exists, timeout=10, description="Preferences closed")
 ```
 
-## QML: discovery works, input mostly does not
+## QML: discovery, keys and screenshots work; the mouse does not
 
 Locators reach `QQuickItem`s and read their properties, and `object.tree` walks into a
-`QQuickWindow`'s `contentItem`. Input is uneven, measured against qmleasing on Qt 6.7.3:
+`QQuickWindow`'s `contentItem`. Measured against qmleasing on Qt 6.7.3, 6.5.3 and 5.15, and
+against Qt's own Qt Quick Controls example `quick/layouts` on Qt 6.7.3:
 
-| At a Quick item | Result |
+| At a Quick item or window | Result |
 |-----------------|--------|
-| `click`, `double_click`, `hover`, `wheel`, `drag_to` | `UnsupportedOperationError`: the mouse path is QWidget-only |
-| `type`, `press`, `win.keyboard.type` at a Quick window | **return normally and type into a different window**: the keys go to the application's *widget* window and land in whatever field has focus there. Measured: typing `9` at a `QQuickText` turned qmleasing's spin box from 500 into 9500. Do not type at a Quick item or window at all |
+| `type`, `press`, `win.keyboard.*` | works, natively and synthetically. The item is given focus first, as a click would give it; keys aimed at a Quick window go to the item focused in it |
+| `screenshot()` of a Quick window or item | works. An item is the part of its window's picture that it covers |
+| `click`, `double_click`, `hover`, `wheel`, `drag_to`, `win.mouse.*` | `UnsupportedOperationError`: mouse input at Qt Quick is not supported yet |
+| `highlight()` | `UnsupportedOperationError` |
 | `geometry` | `()` rather than `(x, y, w, h)` |
-| `highlight()`, `screenshot()` of a Quick window or item | `UnsupportedOperationError` |
 | reading properties, `expect(...).to_have_property(...)` | works |
+
+After synthetic keys, read an item's `focus` rather than `activeFocus`: Qt gives active focus only
+inside the window that has focus, and synthetic input activates nothing. Native keys first bring
+the item's window to the front, as the click before a user's typing would.
+
+!!! warning "An older agent types into another window"
+    An agent from 0.1.0-dev.6 or older returns normally from `type()` and `press()` at a Quick
+    item or window **and types into the application's widget window** instead, into whatever has
+    focus there: typing `9` at a `QQuickText` turned qmleasing's spin box from 500 into 9500.
+    `liberaqt agents list` shows each agent's revision, and `liberaqt agents update` replaces one
+    that is behind.
+
+### One Qt Quick Controls item, several matches
+
+In a Qt Quick Controls scene most items are matched several times over, each time as the same
+object: on Qt's own `quick/layouts` example, 4 `TextField`s matched 16 times. A strict selector for
+one of them raises `AmbiguousSelectorError`, listing matches that are all the same object, and
+`.count` and `.all()` count the repeats (the first two elements of `.all()` were the same field).
+`.first` gives the right object, so tell items apart by a property, not by position, and take
+`.first`:
+
+```python
+name = win.locator("TextField[placeholderText='Name']").first
+name.type("Ada")
+```
 
 !!! note "Quick support is optional at build time"
     `agent/CMakeLists.txt` compiles the Quick backend only when `find_package(Qt Quick Qml)`

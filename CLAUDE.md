@@ -73,14 +73,20 @@ Known gaps, in the order they unblock the most client surface:
 Item views, menus, tabs, the remaining input events, property enumeration and `sync.wait_signal`
 are all implemented; a cell is addressed by the composite handle described in `docs/PROTOCOL.md`.
 
-**QML discovery works; QML *input* does not.** Measured on qmleasing 6.7.3 and pinned by
-`tests/e2e/qt/test_qml_live.py`; `qml-support` has the detail and where to start on input.
+**QML discovery, keys and screenshots work; QML *mouse* input does not.** Measured on qmleasing
+(Qt 6.7.3, 6.5.3 and 5.15.0 MSVC x86) and pinned by `tests/e2e/qt/test_qml_live.py`;
+`qml-support` has the detail and where to start on the mouse.
 
 Locators and tree walks reach Quick objects through `SelectorEngine::visualChildren`, which any
-new walk must use. Mouse input at a Quick item raises `unsupported`, but **`type()`/`press()` at
-one report success and type into the widget window's focused field instead**. Quick support is
-optional at build time (`LIBERAQT_HAVE_QUICK`; CI's Qt 5.15 agents have none), and object counts
-in a Quick scene track the window size, so never assert an exact one.
+new walk must use. A key aimed at a Quick item gives it focus as a click would and goes through
+its window, or straight to the item in synthetic mode; a Quick window is grabbed with
+`QQuickWindow::grabWindow()`, and an item is the part of that picture it covers. Mouse input at
+Qt Quick raises `unsupported`. **In a Qt Quick Controls scene most items are matched several
+times over** (measured on Qt's own `quick/layouts` example: 4 TextFields found 16 times, the same
+handle each time), so a selector for one of them raises `AmbiguousSelectorError`; `.first` still
+works, while `.count` and `.all()` count each item more than once. Quick support is optional at
+build time (`LIBERAQT_HAVE_QUICK`; CI's Qt 5.15 agents have none), and object counts in a Quick
+scene track the window size, so never assert an exact one.
 
 ## Two suites: `tests/unit` proves the client, `tests/e2e` proves the agent
 
@@ -97,7 +103,7 @@ must attach under the right plugin key and resolve selectors), and checks the wh
 docs. That proves an agent *loads*; only `tests/e2e/` proves input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 217, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 226, and says which command asks
 for each part. A marker is never consent, and neither is an option's value (`--ignore
 tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this and
 `tests/unit/test_live_gate.py` pins it; load `pytest-internals` before touching either.
@@ -109,7 +115,7 @@ is absent, and is where every agent bug this project has had was found.
 |------|--------|----------------|
 | `tests/e2e/qt/test_actions_live.py` | Qt Assistant | Text input, chords, held keys, drags, checkboxes, item views, wheel |
 | `tests/e2e/qt/test_selectors_live.py` | Qt Assistant | Every selector rule, operator, pseudo-class, strictness, scoped chaining |
-| `tests/e2e/qt/test_qml_live.py` | qmleasing | The Quick tree, `Window.kind`, rootless searches across both trees |
+| `tests/e2e/qt/test_qml_live.py` | qmleasing | The Quick tree, `Window.kind`, rootless searches across both trees, keys and screenshots at Quick items, the mouse refused there |
 | `tests/e2e/qt/test_docs_examples.py` | Qt Assistant | The getting-started page's code, run so the tutorial cannot rot |
 | `tests/e2e/qt/test_help_live.py` | Qt Linguist | Help that starts Assistant as a child, window events, a URL capture released on disconnect |
 | `tests/e2e/libero/test_libero_widgets.py` | Libero SoC | The widget-level library through three dialogs, each cancelled. Read-only |
@@ -175,11 +181,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 217   everything live
-pytest tests/e2e/qt          #  92   Qt's own tools
+pytest tests/e2e             # 226   everything live
+pytest tests/e2e/qt          # 101   Qt's own tools
 pytest tests/e2e/libero      # 125   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 215, all but the synthesis and cores runs
+pytest tests/e2e -m "live and not slow"            # 224, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -259,12 +265,12 @@ the client** (that is what keeps `pytest tests/unit` runnable with no Qt at all)
 | `meta_invoke` | Calls slots / `Q_INVOKABLE` by name; diagnoses methods moc cannot reach |
 | `selector_engine` | Tree walk, predicate evaluation, deterministic ordering |
 | `widget_backend` | QWidget geometry, actionability, item views, menus, model data |
-| `quick_backend` | QML item tree, attached properties, JS eval |
+| `quick_backend` | QML item tree, keyboard focus and delivery, grabbing, attached properties, JS eval |
 | `input_synth` | Mouse/key/touch/wheel, drag-drop, IME text |
 | `menu_walker` | Staged, async walk of a menu path — one click per level |
 | `signal_waiter` | One-shot runtime-named signal connection behind `sync.wait_signal` |
 | `url_capture` | Records URLs the application opens: `QDesktopServices` everywhere, the Windows shell's `ShellExecute*` by patching import tables |
-| `screenshot` | `QWidget::grab` of a widget or widget window, PNG encode; Quick windows and items are refused (`QQuickWindow::grabWindow` is the TODO) |
+| `screenshot` | `QWidget::grab` of a widget or widget window, `QQuickWindow::grabWindow` of a Quick window (an item is cut from it), PNG encode |
 | `recorder` | Global event filter feeding codegen |
 | `idle_tracker` | "UI settled" heuristic: queue drained, no animations/timers |
 | `compat.h` | **Every** `#if QT_VERSION` in the agent. Header only, no `.cpp` |

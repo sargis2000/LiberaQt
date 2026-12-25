@@ -91,8 +91,9 @@ Then gather the evidence before changing anything:
   application at the moment of failure (`<test>.png` for one window, `<test>.window1.png`, ...
   for several), and the last protocol messages. It is only written for applications launched
   through the plugin's `liberaqt` / `app` / `app_session` fixtures. A window that cannot be
-  grabbed, such as a Qt Quick window, is named in a `liberaqt: no screenshot of window N`
-  warning with the reason.
+  grabbed is named in a `liberaqt: no screenshot of window N` warning with the reason; for a Qt
+  Quick window that means an agent from 0.1.0-dev.6 or older, which `liberaqt agents update`
+  replaces, or one built without Qt Quick.
 - **`--liberaqt-slowmo 0.5`** pauses before every command, so you can watch the test.
 - **`--liberaqt-trace`** logs every protocol message.
 
@@ -116,7 +117,9 @@ Then gather the evidence before changing anything:
 **`AmbiguousSelectorError`**: several objects matched a strict locator. Type matching includes
 subclasses, so `QPushButton` also matches `MyButton`. Narrow the selector: add an `objectName`,
 use `Type!` for the exact class, scope it under a parent, or use `:has(...)`. Use `.nth()` only
-when the order really means something.
+when the order really means something. In a Qt Quick Controls scene the matches listed may all be
+the same object: most Controls items are matched several times over in 0.1.x, so narrow by a
+property and take `.first`.
 
 **`NotActionableError`**: found, but a user could not act on it. The message gives the reason:
 
@@ -142,9 +145,9 @@ a screenshot shows the wrong window or keys land in the wrong field after a dial
 
 **`UnsupportedOperationError`**: the loaded agent does not implement the command. This error is
 not retried, so it arrives within milliseconds. Check `app.capabilities["commands"]` and
-`app.supports("...")`. In 0.1.x that means input at QML items, `evaluate()`, the recorder,
-screenshots of a Quick window or item, and `app.screenshot()` while the application is in the
-background.
+`app.supports("...")`. In 0.1.x that means mouse input and `highlight()` at QML items,
+`evaluate()`, the recorder, and `app.screenshot()` while the application is in the background.
+An agent from 0.1.0-dev.6 or older also refuses screenshots of a Quick window or item.
 
 **`IdleTimeoutError`**: the action happened; the application was still busy when the wait for
 idle afterwards ran out. Do not retry the action, which would perform it twice. If the
@@ -161,6 +164,9 @@ puts a `^` under the problem.
   Waiting for idle does not cover animations in 0.1.x, so assert the end state with `expect`.
 - **Typing goes nowhere.** Nothing has focus while the application is in the background. Click
   the field first, then assert on the field's text rather than on focus.
+- **Typing at a QML item changes a field in another window.** An agent from 0.1.0-dev.6 or older
+  sends keys aimed at Qt Quick to the widget window's focused field and reports success. Run
+  `liberaqt agents update`, and assert on the field that should *not* change as well.
 - **The test is flaky.** Look for a plain `assert` reading state once (use `expect`), a model
   filled by a worker thread (`row(..., timeout=)`), a missing `wait_for_window` for a dialog, or
   `.first` picking a different object depending on timing. A `sleep` is never the fix.

@@ -43,6 +43,19 @@ Two traps found doing this:
 * **A synthetic key sent to a *window* stops there**, so `keyTarget` sends it to the window's
   `focusWidget()`.
 
+## Keys aimed at Qt Quick stay in Qt Quick
+
+`keyTarget` sorts its target three ways: a widget (`namedWidgetKeyTarget`), anything else named,
+which is a Quick item or window (`bareKeyTarget`, through `QuickBackend::prepareKeys`), and nothing
+named (`implicitKeyTarget`). Anything that was not a widget used to fall back to the active
+window's focus widget, and `QApplication` knows only widget windows. So keys aimed at qmleasing's
+Quick text typed into its widget shell's spin box and reported success, and with the Quick window
+in front an unnamed keyboard did the same. The implicit target now asks
+`QGuiApplication::focusWindow()` after `QApplication`'s windows. Quick focus follows other rules
+than widget focus (active focus exists only in the focused window), so a native key activates the
+Quick window and a synthetic one goes to the item and up its parents: `qml-support` has both. The
+mouse at Qt Quick is refused, never redirected.
+
 ## Selecting is clicking
 
 `select_tab` clicks the tab rect; `select_item` clicks the row; `select_option` clicks a combo
@@ -131,5 +144,6 @@ which only that view's text can tell.
 
 `tests/e2e/qt/test_actions_live.py` (text, chords, held keys native and synthetic, pointer drags,
 unknown keys, item views, wheel), `test_help_live.py` (window events, URL capture released on
-disconnect), and on the other ABI `tests/e2e/libero/test_libero_widgets.py` and
+disconnect), `test_qml_live.py` (keys at Qt Quick, and the mouse refused there), and on the other
+ABI `tests/e2e/libero/test_libero_widgets.py` and
 `test_libero_app.py`. A change here is only proven by passing on both ABIs (`libero-testing`).

@@ -67,8 +67,10 @@ with a second read or `expect`.
 
 - `app.windows` is a property, not a method. A `Window` has no `.app`.
 - A search inside a window never matches the window itself.
-- In a QML scene, input other than keys raises `UnsupportedOperationError`, `geometry` is `()`,
-  and the object count depends on the window size. Never report a QML object count as stable.
+- In a QML scene, mouse input and `highlight()` raise `UnsupportedOperationError`, `geometry` is
+  `()`, and the object count depends on the window size. Never report a QML object count as
+  stable. A Qt Quick Controls item is matched several times over, as the same object each time,
+  so a selector that reads as ambiguous there may name one item: check it with `.first`.
 - A regex in a selector is written as is, `[text~='^\w+$']`; the doubled form `^\\w+$` also
   works, on older library versions too.
 - `filter(has_not=...)` needs a current agent; with an old one the client raises

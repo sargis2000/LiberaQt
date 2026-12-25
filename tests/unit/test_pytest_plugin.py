@@ -250,10 +250,12 @@ def test_every_window_is_captured_not_only_the_active_one(tmp_path):
 
 
 def test_a_window_that_cannot_be_grabbed_is_named_and_the_rest_are_kept(tmp_path):
-    windows = [FakeWindow("Main"),
-               FakeWindow("", refuse="nothing to grab: a Qt Quick window cannot be grabbed yet")]
+    # What an agent built without Qt Quick answers for a Quick window.
+    refusal = ("nothing to grab: QQuickWindow is not a widget's window, and this agent was built "
+               "without Qt Quick support")
+    windows = [FakeWindow("Main"), FakeWindow("", refuse=refusal)]
     driver = SimpleNamespace(_apps=[FakeApp(101, windows=windows)])
-    with pytest.warns(UserWarning, match=r"no screenshot of window 2 for .*Qt Quick window"):
+    with pytest.warns(UserWarning, match=r"no screenshot of window 2 for .*without Qt Quick"):
         _write_diagnostics(_item(tmp_path), driver)
     assert list(_pictures(tmp_path)) == ["tests_test_a.py_test_x.window1.png"]
 

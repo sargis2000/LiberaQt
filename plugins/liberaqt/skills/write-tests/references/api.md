@@ -58,10 +58,10 @@ does not know which `Application` it belongs to: there is no `win.app`, so keep 
 | `win.title`, `win.kind` | `kind` is `"widget"` or `"quick"` |
 | `win.is_active`, `win.activate()`, `win.close()`, `win.move(x, y)`, `win.resize(w, h)` | |
 | `win.tree(depth=-1, visual_only=True)` | the raw object tree as a dict. Large |
-| `win.screenshot(path=None)` | PNG of this window, whatever is in front. Raises `StaleObjectError` once the window has closed (an older agent returns the active window's image instead) and `UnsupportedOperationError` for a Quick window |
+| `win.screenshot(path=None)` | PNG of this window, whatever is in front, a Qt Quick window included. Raises `StaleObjectError` once the window has closed (an older agent returns the active window's image instead). An agent from 0.1.0-dev.6 or older raises `UnsupportedOperationError` for a Quick window |
 | `win.mouse.click(x, y, button="left", modifiers=None, count=1, mode=None)` | window coordinates. Last resort |
 | `win.mouse.move / down / up / drag(from_xy, to_xy) / wheel(x, y, dx, dy)` | `down()` and `up()` act where the pointer last moved, and the button stays down in between, so move-down-move-up drags. `wheel` counts notches; positive `dy` scrolls down |
-| `win.keyboard.type(text) / press(key, count=1) / down(key) / up(key)` | keys go to whatever has focus. `down("Shift")` holds it for every key and click until `up("Shift")`. An unknown key name raises, and so does typing once the window has closed: `StaleObjectError` (an older agent types into the active window instead) |
+| `win.keyboard.type(text) / press(key, count=1) / down(key) / up(key)` | keys go to whatever has focus in this window, a Qt Quick window's focused item included. `down("Shift")` holds it for every key and click until `up("Shift")`. An unknown key name raises, and so does typing once the window has closed: `StaleObjectError` (an older agent types into the active window instead) |
 
 ## Locator
 
@@ -84,7 +84,7 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 
 | Call | Notes |
 |---|---|
-| `loc.click(button="left", modifiers=None, position=None, count=1, timeout=None, mode=None)` | `modifiers=["ctrl", "shift"]` |
+| `loc.click(button="left", modifiers=None, position=None, count=1, timeout=None, mode=None)` | `modifiers=["ctrl", "shift"]`. Raises `UnsupportedOperationError` at a Qt Quick item |
 | `loc.double_click()`, `loc.right_click()`, `loc.hover()` | |
 | `loc.type(text, delay=0.0)` | key events, and accepts chords inline: `"abc<Ctrl+A>xyz"` |
 | `loc.press(key, count=1)` | `"Return"`, `"Ctrl+A"`, `"Escape"` |

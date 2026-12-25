@@ -5,7 +5,8 @@ A driver process in Python talks to an agent loaded inside the application under
 thing it addresses is the application's live `QObject` tree.
 
 Target Qt versions for v0: **Qt 6.7** and **Qt 5.15**. Target platforms: **Windows** and **Linux**.
-Both **QWidget** and **QML / Qt Quick** are supported from day one.
+Both **QWidget** and **QML / Qt Quick** are in scope from day one; Qt Quick discovery, keys and
+screenshots work, and mouse input at Qt Quick does not yet.
 
 ---
 
@@ -91,7 +92,7 @@ Design rules for the client:
 | `meta_invoke` | Calls a slot or `Q_INVOKABLE` method by name, converting arguments and the return value. Plain public functions are invisible to moc, so it reports what *is* invokable instead of failing blankly. |
 | `selector_engine` | Walks the object tree, evaluates predicates, orders matches deterministically. |
 | `widget_backend` | QWidget specifics: geometry mapping, item views (index -> rect), menus, model data. |
-| `quick_backend` | Qt Quick specifics: `QQuickItem` tree, `mapToScene`, attached properties, QML ids, JS evaluation. |
+| `quick_backend` | Qt Quick specifics: `QQuickItem` tree, keyboard focus and key delivery, grabbing a window and cropping an item from it, attached properties, QML ids, JS evaluation. Mouse input at Qt Quick is not delivered yet. |
 | `input_synth` | Mouse/key/touch/wheel synthesis, drag and drop, IME text input. |
 | `screenshot` | `QWidget::grab`, `QQuickWindow::grabWindow`, item-level crops, PNG encode. |
 | `recorder` | Global event filter that streams semantic user actions to the client for codegen. |

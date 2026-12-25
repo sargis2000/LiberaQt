@@ -333,9 +333,10 @@ sends `key`, `Mouse.down/up` sends `button`, and to the caller they are one idea
 down. The agent picks by which parameter is present. `input.drag` likewise accepts a target object
 (`Locator.drag_to`) or raw coordinates (`Mouse.drag`).
 
-Default click position is the object's visual centre, mapped to window coordinates via
-`QWidget::mapTo` / `QQuickItem::mapToScene`. When the handle names a cell (see below), the centre
-is the cell's, and the view is scrolled to bring it on screen first. `part` aims at a named
+Default click position is the widget's visual centre, mapped to window coordinates via
+`QWidget::mapTo` (a Qt Quick item takes no mouse input yet; see Quick below). When the handle
+names a cell (see below), the centre is the cell's, and the view is scrolled to bring it on
+screen first. `part` aims at a named
 sub-part instead — `"spin_up"` / `"spin_down"` for a spin box's arrows — located through the
 widget's `QStyle`, so the point is right for whatever style the application uses. An explicit
 `pos` wins over both.
@@ -505,8 +506,16 @@ and `object.tree` descends into a `QQuickWindow`'s `contentItem` as well, both b
 other. (`object.tree` used to have its own walk that stopped at the window and discarded
 `QQuickItem`s besides, which is where the impression that QML was unsupported came from.)
 
-What is genuinely missing is **input**: the input backend is QWidget-only, so clicking or typing
-at a `QQuickItem` — and `object.highlight` on one — raises `unsupported`.
+Keys reach Qt Quick: `input.key`, `input.type_text`, and `input.press` and `input.release` of a
+key, aimed at a `QQuickItem`, give it focus first and are delivered to it, natively through its
+`QQuickWindow` or synthetically to the item and on up its parents; aimed at a `QQuickWindow`,
+they go to its focused item. An item that does not take focus is `not_actionable`, and a scene
+drawn inside a `QQuickWidget` is `unsupported`. `screen.grab` grabs Quick windows and items
+(below).
+
+What is genuinely missing is the **mouse**: every mouse command aimed at a `QQuickItem` or a
+`QQuickWindow` — and `object.highlight` on an item — raises `unsupported`, before the input mode is
+read.
 
 | Command | Purpose |
 | --- | --- |
@@ -524,12 +533,15 @@ at a `QQuickItem` — and `object.highlight` on one — raises `unsupported`.
 
 #### Screenshots
 
-`screen.grab` with no handle grabs the active window, and answers `unsupported` when none of
-the application's windows is active -- the normal state of one in the background, which is why
-a client wanting a picture of every window asks for each by its handle. A handle that has died
-is `stale`, never "no handle": that fallback once answered a screenshot of a closed dialog
-with the main window's picture. A widget or a widget's window is grabbed with `QWidget::grab`; anything else
-given, a Qt Quick window or item included, is `unsupported`, with its class in the message.
+`screen.grab` with no handle grabs the active window, a Qt Quick one included, and answers
+`unsupported` when none of the application's windows is active -- the normal state of one in the
+background, which is why a client wanting a picture of every window asks for each by its handle.
+A handle that has died is `stale`, never "no handle": that fallback once answered a screenshot of
+a closed dialog with the main window's picture. A widget or a widget's window is grabbed with
+`QWidget::grab`, and a Qt Quick window with `QQuickWindow::grabWindow()`. A Qt Quick item is the
+part of its window's picture it covers, so whatever is drawn over it is in the picture, as on the
+screen. The picture is in device pixels, and `size` is its size. Anything else given is
+`unsupported`, with its class in the message.
 
 #### Highlighting
 

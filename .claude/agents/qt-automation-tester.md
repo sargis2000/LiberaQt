@@ -64,6 +64,8 @@ C:/Qt/6.7.3/mingw_64/bin/designer.exe     a modal dialog owns the screen at star
 C:/Qt/6.7.3/mingw_64/bin/linguist.exe     many checkboxes and docks
 C:/Qt/6.7.3/mingw_64/bin/qdbusviewer.exe  main window with an EMPTY title
 C:/Qt/6.7.3/mingw_64/bin/pixeltool.exe    title changes on every mouse move
+C:/Qt/6.7.3/mingw_64/bin/qml.exe C:/Qt/Examples/Qt-6.7.3/quick/layouts/layouts.qml
+                                          Qt Quick Controls: text fields, text areas, layouts
 ```
 
 Qt 6.5.3 and 5.15.0 are also installed with matching agents, reachable by swapping the path --
@@ -138,8 +140,9 @@ Aim at what a real suite has to do, not at what is easy to assert:
 
 First measured at `5b60df0` (2026-10-04) against Assistant and qmleasing 6.7.3; the command
 count re-measured at `46119ea` (2026-12-25) against Assistant 6.7.3 with agents built from
-that commit, and the QML screenshot behaviour after the screenshot fix that followed
-`0c869ca` (same day, qmleasing 6.7.3). Do not re-derive these; do confirm them if your
+that commit, and the QML behaviour after keys and screenshots at Qt Quick were fixed on top of
+`64e2045` (same day: qmleasing on 6.7.3, 6.5.3 and 5.15.0 MSVC x86, and Qt's `quick/layouts`
+example under `qml` on 6.7.3). Do not re-derive these; do confirm them if your
 scenario touches one, and go deeper than the one-liner. When something here has been fixed, say so
 in your report: this list is only useful while it is true.
 
@@ -147,15 +150,15 @@ in your report: this list is only useful while it is true.
 
 - **Waiting for idle never waits for animations.** `IdleTracker::hasRunningAnimations()` is a
   `TODO(m2)` that returns `false`. The docs now say so; what remains is the code.
-- **QML input is partly supported, and fails unevenly** (`docs/troubleshooting.md` has the table).
-  `click`/`hover`/`highlight` raise `UnsupportedOperationError`, but `type()`, `press()` and
-  `Window.keyboard.type()` at a Quick item or window return normally and **type into the
-  application's widget window instead**: `keyTarget()` falls back to `implicitKeyWindow()`, which
-  only knows widget windows. Measured on qmleasing 6.7.3 and 5.15.0 MSVC x86, typing `9` at a
-  `QQuickText` turned the shell's spin box from 500 into 9500. F11's "refuse to type at a
-  non-focusable target" check is widget-only, so it never sees this. `Locator.geometry` is `()`
-  for a Quick item, and a screenshot of a Quick window or item raises
-  `UnsupportedOperationError`: grabbing Qt Quick is not implemented.
+- **QML mouse input is not supported** (`docs/troubleshooting.md` has the table). `click`,
+  `hover`, `wheel`, `drag_to`, `highlight` and `Window.mouse` raise `UnsupportedOperationError`
+  at a Quick item or window, and `Locator.geometry` is `()` for a Quick item. Keys and
+  screenshots at Qt Quick work; their old failures are in the fixed list.
+- **In a Qt Quick Controls scene most items are matched several times over.** On Qt's
+  `quick/layouts` example, 4 `TextField`s matched 16 times, each repeat with the same handle, so
+  a strict selector for one raises `AmbiguousSelectorError` listing four identical matches, and
+  `.count` and `.all()` count each field four times; `.first` works. qmleasing's plain items are
+  each found once. Judge how a user would ever work out what is wrong from that error.
 - **`expect(win)` has a different, much smaller set of assertions.** `WindowAssertions` has only
   `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).not_.to_be_visible()` is an
   `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read

@@ -15,8 +15,7 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
 - `max_rows` and `headers` were unreachable from Python (F8).
 - `row()`, `item()` and `cell()` did not retry (F9).
 - `cell()` did not range-check an integer column (F10).
-- `type()` at a widget that cannot take focus typed into something else (F11), for widgets only;
-  see QML above.
+- `type()` at a widget that cannot take focus typed into something else (F11).
 - Near misses were empty exactly when the class name was the typo (F12).
 - From the Libero all-cores run: `child_agents` kept listing a configurator that had closed, so
   `wait_for_child_agent()` returned it again; `.first`, `.last`, `.nth`, `.all()`, `.count` and
@@ -52,3 +51,9 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
   returned the main window's picture, and typing through it typed into the main window's
   focused field, both reporting success; a screenshot of a Quick item returned the widget
   shell's picture.
+- From the QA list's open Qt Quick defects, measured on qmleasing: `type()` and `press()` at a
+  Quick item, and `Window.keyboard` on a Quick window, typed into the widget shell's focused spin
+  box and reported success (500 became 9500), and so did a keyboard with no window named while
+  the Quick window was in front. Nothing of the Quick side could be grabbed: a Quick window or
+  item was refused, `app.screenshot()` said no window was active with the Quick window in front,
+  and failure diagnostics warned `no screenshot of window N` instead of saving it.

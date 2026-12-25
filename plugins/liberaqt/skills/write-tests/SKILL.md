@@ -295,5 +295,7 @@ checklist for each error type.
   reads the page so you can assert its `title`; a `"process"` is a Qt program you can
   `app.attach_child()`; a `"window"` is a dialog in the application. A link inside a
   `QTextBrowser` is followed with `view.click_link("its text")`.
-- **QML.** Locators find Quick items and can read their properties. Input is only partly
-  supported: see [references/limitations.md](references/limitations.md) before writing a QML test.
+- **QML.** Locators find Quick items and read their properties; typing at them and screenshots of
+  them work, clicking does not, and a Qt Quick Controls item is matched several times over (take
+  `.first`). An older agent types into another window: see
+  [references/limitations.md](references/limitations.md) before writing a QML test.

@@ -89,10 +89,12 @@ the declared QML type name (`Button`, `TextField`, `MyDelegate`) -- what the tes
 the .qml file. The C++ class, and every class it inherits (`QQuickItem`), still matches too.
 This needs an agent built with Qt Quick: check `app.capabilities["quick"]`.
 
-!!! warning "Finding a Quick item is not the same as driving it"
-    Discovery and property reads work. Mouse input, `highlight()` and screenshots at a Quick item
-    raise `UnsupportedOperationError` in 0.1.x, keys return without checking where they went,
-    and `geometry` is `()`. See [Troubleshooting](troubleshooting.md#qml-discovery-works-input-mostly-does-not).
+!!! warning "Finding a Quick item is not the same as clicking it"
+    Discovery, property reads, keys and screenshots work. Mouse input and `highlight()` at Qt
+    Quick raise `UnsupportedOperationError` in 0.1.x, and `geometry` is `()`. In a Qt Quick
+    Controls scene most items are matched several times over, each time as the same object, so a
+    strict selector for one raises `AmbiguousSelectorError`: use `.first`, and do not trust
+    `.count`. See [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not).
 
 ## 5. Deterministic ordering and strictness
 

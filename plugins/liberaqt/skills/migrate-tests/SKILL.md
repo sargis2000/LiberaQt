@@ -121,8 +121,9 @@ Say so in the migration table rather than forcing a port:
 - **A native file dialog** on Windows. Start the application with
   `env={"QT_QPA_PLATFORM": "windows:dialogs=none"}` so it shows Qt's own dialog, which can be
   driven (`write-tests` → `references/recipes.md`).
-- **QML input**: in 0.1.x, mouse input at a Quick item raises, and typing at one lands somewhere
-  else (`write-tests` → `references/limitations.md`). Port the discovery and property checks,
-  and mark the input steps as not portable yet.
+- **QML clicks**: in 0.1.x, mouse input at a Quick item raises. Port the discovery, the property
+  checks, the typing and the screenshots, and mark the click steps as not portable yet. An agent
+  from 0.1.0-dev.6 or older types somewhere else instead, and a Qt Quick Controls item is
+  matched several times over, so take `.first` (`write-tests` → `references/limitations.md`).
 - **Screenshot comparison.** `win.screenshot()` returns PNG bytes. Comparing images is up to
   you, and comparisons of a GUI's pixels are brittle anyway.
