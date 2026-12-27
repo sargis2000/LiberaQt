@@ -34,7 +34,7 @@ changed tests and whatever they depend on.
 The `review-tests` skill's checker is `scripts/lint_liberaqt.py` in that skill's base directory,
 shown when the skill loads. If you cannot see that path, find it with Glob for
 `**/review-tests/scripts/lint_liberaqt.py` under the `.claude/plugins` folder of the home
-directory. Run it over the scope with any Python 3.9 or newer:
+directory. Run it over the scope with any Python 3.11 or newer:
 
 ```bash
 python "<path>/lint_liberaqt.py" <scope>

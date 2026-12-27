@@ -42,7 +42,7 @@ Things to ask for:
 - "Port our Squish suite in `squish/suite_main` to LiberaQT."
 - "`launch()` says the agent did not report a port."
 
-The checker runs with any Python 3.9 or newer, in a terminal or in CI:
+The checker runs with any Python 3.11 or newer, in a terminal or in CI:
 
 ```bash
 python <plugin>/skills/review-tests/scripts/lint_liberaqt.py tests/ --github

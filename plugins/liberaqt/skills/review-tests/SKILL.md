@@ -11,7 +11,7 @@ this review is about that. Work in two passes, mechanical first.
 ## 1. Run the checker
 
 The checker is `scripts/lint_liberaqt.py` in this skill's base directory. It needs only Python
-3.9 or newer, not the project's environment:
+3.11 or newer, not the project's environment:
 
 ```bash
 python "<this skill's base directory>/scripts/lint_liberaqt.py" tests/

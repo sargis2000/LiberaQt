@@ -14,7 +14,7 @@ Each finding is printed as ``path:line: CODE severity: message``. Severities:
 * ``note``: a choice that needs a comment saying why (positional selectors, synthetic input).
 
 Exits 1 when there is an error (with ``--strict``, also a warning), else 0. Only the standard
-library is used, so any Python 3.9+ can run it, whatever the project's environment holds.
+library is used, so any Python 3.11+ can run it, whatever the project's environment holds.
 """
 
 from __future__ import annotations

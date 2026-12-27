@@ -7,7 +7,7 @@ name = "liberaqt"
 version = "0.1.0.dev0"
 description = "Modern UI automation for Qt desktop applications (Qt 5.15 / 6.7), Python-only."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Sargis Khachatryan", email = "khachatryansargis2000@gmail.com" }]
@@ -20,12 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Software Development :: Testing",
 ]
-dependencies = [
-  "typing-extensions>=4.0; python_version<'3.11'",
-  # liberaqt.toml is read with tomllib, which only joined the standard library in 3.11. Without
-  # this, every 3.9 and 3.10 user -- and the 3.9 CI leg -- had their liberaqt.toml ignored.
-  "tomli>=1.1; python_version<'3.11'",
-]
+dependencies = []
 
 [project.optional-dependencies]
 yaml = ["PyYAML>=6.0"]
@@ -64,7 +59,7 @@ packages = ["src/liberaqt"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "D"]

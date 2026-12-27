@@ -492,9 +492,9 @@ Grammar in `docs/SELECTORS.md`; `selector-engine` has the depth and the bug behi
   class. Tests and examples are exempt from the missing-docstring rules.
 * Indented code samples in docstrings need a Google section header (`Example:` + `::`), or D208
   strips the indentation and silently corrupts them.
-* Every module carries `from __future__ import annotations`, so pyupgrade fires despite the py39
-  target and `X | None` is fine **in annotations only**. Runtime positions — type aliases like
-  `SelectorLike`, `isinstance`, `cast` — must keep `Union`, or the 3.9 CI leg breaks.
+* Python 3.11 is the minimum, and CI runs 3.11, 3.12 and 3.14. Every module carries
+  `from __future__ import annotations`; a runtime alias naming a class by string, like
+  `SelectorLike`, must keep `Union`, because `type | "name"` raises `TypeError`.
 * A fixture *error* escapes an `xfail` marker; only call-phase failures are covered. Fixtures for
   optional or unbuilt artifacts must `pytest.skip`.
 * C++: Qt conventions; Qt 5/6 differences behind `compat.h`.

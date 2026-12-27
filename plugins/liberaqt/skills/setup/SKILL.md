@@ -20,7 +20,7 @@ report which files you created and which you changed.
   still have no path, ask. Never guess one, because a wrong executable fails in ways that look
   like LiberaQT bugs.
 - **The Python that runs the tests.** Use the project's virtualenv if it has one, and run every
-  command below with it. LiberaQT needs Python 3.9 or newer, and the application needs no Python
+  command below with it. LiberaQT needs Python 3.11 or newer, and the application needs no Python
   at all.
 
 ## 2. Install the package

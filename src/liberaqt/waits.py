@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Iterator
-from typing import Any, Callable, TypeVar
+from collections.abc import Callable, Iterator
+from typing import Any, TypeVar
 
 from .errors import IdleTimeoutError, LiberaQtError
 from .errors import TimeoutError as LiberaQtTimeoutError

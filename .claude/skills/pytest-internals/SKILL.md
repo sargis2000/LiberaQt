@@ -113,6 +113,5 @@ Each of these cost a real bug, and the plugin's own are pinned by `tests/unit/te
   `liberaqt-trace/`, and CI uploads that folder. It redacts a *copy*. The wire bytes are serialised
   before `_record` runs, but mutating the caller's dict would still be a trap.
 
-**A config that exists and is ignored must never be silent.** An unknown key, a `[tool.liberaqt]`
-section and a Python without a TOML parser all warn. The last one was every 3.9 and 3.10 user,
-including the 3.9 CI leg, until `tomli` was made a dependency for them.
+**A config that exists and is ignored must never be silent.** An unknown key and a
+`[tool.liberaqt]` section both warn.

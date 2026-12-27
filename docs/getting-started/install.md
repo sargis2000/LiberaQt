@@ -5,7 +5,7 @@ the application you want to drive. The client is easy. The agent is where the ca
 
 ## 1. The Python client
 
-Needs **Python 3.9 or newer**. The client has no Qt dependency at all — that is deliberate, and it
+Needs **Python 3.11 or newer**. The client has no Qt dependency at all — that is deliberate, and it
 is what lets its own unit tests run on a machine with no Qt installed.
 
 !!! tip "Use a virtual environment"

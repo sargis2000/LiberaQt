@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import tomllib
 import warnings
 from pathlib import Path
 from typing import Any
@@ -70,9 +71,9 @@ def pytest_addoption(parser: Any) -> None:
 def _load_config(rootdir: Path) -> dict[str, Any]:
     """Read ``[liberaqt]`` from ``<rootdir>/liberaqt.toml``, warning about anything ignored.
 
-    A config file that exists and is ignored must never be silent. Three ways it used to be:
-    a Python without a TOML parser, a misspelt key, and the section written as ``[tool.liberaqt]``
-    by someone used to pyproject.toml.
+    A config file that exists and is ignored must never be silent. Two ways it used to be: a
+    misspelt key, and the section written as ``[tool.liberaqt]`` by someone used to
+    pyproject.toml.
 
     Args:
         rootdir: pytest's rootdir.
@@ -83,17 +84,6 @@ def _load_config(rootdir: Path) -> dict[str, Any]:
     path = rootdir / "liberaqt.toml"
     if not path.exists():
         return {}
-    try:
-        import tomllib  # Python 3.11+
-    except ModuleNotFoundError:
-        try:
-            import tomli as tomllib  # type: ignore[no-redef]
-        except ModuleNotFoundError:
-            warnings.warn(
-                f"liberaqt: {path} was ignored -- reading it needs Python 3.11+ or `tomli`",
-                pytest.PytestConfigWarning, stacklevel=2,
-            )
-            return {}
     with open(path, "rb") as fh:
         document = tomllib.load(fh)
 
@@ -255,7 +245,7 @@ def pytest_configure(config: Any) -> None:
         config: The pytest config.
     """
     args = [str(a) for a in config.invocation_params.args]
-    for flag, value in zip(args, args[1:]):
+    for flag, value in zip(args, args[1:], strict=False):
         if flag == "--liberaqt-exe":
             config.issue_config_time_warning(pytest.PytestConfigWarning(
                 f"liberaqt: write --liberaqt-exe={value} -- given as a separate argument, pytest "

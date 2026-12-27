@@ -9,15 +9,16 @@ on:
 jobs:
   client:
     name: Python client (no Qt needed)
-    # Pinned, not ubuntu-latest: when latest moved to Ubuntu 26.04, setup-python had no 3.9 for
-    # it, the 3.9 leg could not start, and the release that needs every job never published.
+    # Pinned, not ubuntu-latest: when latest moved to Ubuntu 26.04, setup-python had no build of
+    # the oldest Python here, that leg could not start, and the release that needs every job never
+    # published.
     runs-on: ubuntu-22.04
     strategy:
-      # One Python's failure used to cancel the others, so a 3.9-only break hid whether 3.11 and
-      # 3.12 passed at all. Each version reports for itself.
+      # One Python's failure used to cancel the others, so a break on the oldest hid whether
+      # the newer ones passed at all. Each version reports for itself.
       fail-fast: false
       matrix:
-        python: ["3.9", "3.11", "3.12"]
+        python: ["3.11", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

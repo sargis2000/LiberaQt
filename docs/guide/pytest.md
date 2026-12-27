@@ -41,10 +41,6 @@ Not every setting has every source:
 | slow motion | `--liberaqt-slowmo` | | | 0 |
 | protocol trace | `--liberaqt-trace` | | | off |
 
-!!! note "Python 3.9 and 3.10"
-    `liberaqt.toml` is read with `tomllib`, which joined the standard library in 3.11. On older
-    Pythons the package depends on `tomli` to fill the gap.
-
 ## Fixtures
 
 | Fixture | Scope | What it is |
