@@ -6,13 +6,16 @@ installs an agent under a tag that lies about it, and a MinGW chosen by version-
 agent against a different standard library than the Qt it must load beside.
 """
 
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from liberaqt import agent_registry
+from liberaqt import agent_build, agent_registry, cli
 from liberaqt.agent_build import (
     AgentBuildError,
+    BuildPlan,
     QtKit,
     discover_kits,
     find_kit,
@@ -20,6 +23,7 @@ from liberaqt.agent_build import (
     parse_kit_dir,
     plan_build,
     qt_minor,
+    run_plan,
 )
 
 
@@ -280,3 +284,161 @@ def test_msvc_without_visual_studio_says_so(source, tmp_path, monkeypatch):
 
     with pytest.raises(AgentBuildError, match="Visual Studio"):
         plan_build(kit, source)
+
+
+# ------------------------------------------------------------------ running a plan
+#
+# What a build installed has to be checked where it was installed. It used to be looked up by its
+# tag on the search path instead, which finds whichever copy comes first: with --prefix that was
+# the cache's older build, reported as the one just installed ("installed -> <the cache>"), and a
+# build into the cache was checked through the LIBERAQT_AGENT_PATH copy that shadows it.
+
+MINGW = QtKit(prefix=Path("C:/Qt/6.7.3/mingw_64"), qt="6.7", platform_tag="windows-x86_64",
+              compiler="mingw")
+
+
+def _install_agent(prefix: Path, key: bool = True) -> Path:
+    """Put an agent binary for MINGW's tag at ``prefix``, with or without its plugin key."""
+    build = agent_registry.build_for(MINGW.tag, prefix)
+    build.library.parent.mkdir(parents=True, exist_ok=True)
+    build.library.write_bytes(b"\0" + (build.abi_key.encode() if key else b"liberaqt") + b"\0")
+    return prefix
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """A cache holding a good build of MINGW's tag, cmake on PATH, nothing shadowing the cache."""
+    monkeypatch.setattr(agent_registry, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.delenv("LIBERAQT_AGENT_PATH", raising=False)
+    monkeypatch.setattr(agent_build.shutil, "which", lambda name: f"C:/tools/{name}.exe")
+    mkdtemp = tempfile.mkdtemp
+    monkeypatch.setattr(agent_build.tempfile, "mkdtemp",
+                        lambda prefix="": mkdtemp(prefix=prefix, dir=tmp_path))
+    _install_agent(tmp_path / "cache" / "agents" / MINGW.tag)
+    return tmp_path
+
+
+def _plan(prefix: Path, script: bool) -> BuildPlan:
+    """A plan for MINGW, run as an argument list or, as for MSVC, from a batch script."""
+    install = ["cmake", "--install", "build", "--prefix", str(prefix)]
+    if script:
+        text = f"@echo off\r\n{subprocess.list2cmdline(install)} || exit /b 1\r\n"
+        return BuildPlan(kit=MINGW, build_dir=Path("build"), prefix=prefix, steps=[], env={},
+                         script=text)
+    return BuildPlan(kit=MINGW, build_dir=Path("build"), prefix=prefix, steps=[install], env={})
+
+
+def _cmake_installs(monkeypatch, prefix: Path | None, key: bool = True) -> None:
+    """Every command succeeds, and installs an agent at ``prefix`` (or nowhere, for None)."""
+
+    def run(command, env=None, check=False):
+        if prefix is not None:
+            _install_agent(prefix, key=key)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(agent_build.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("script", [False, True], ids=["steps", "script"])
+def test_the_build_is_checked_where_it_was_installed(machine, monkeypatch, script):
+    """A binary without its plugin key at --prefix passed, because the cache's copy was checked."""
+    prefix = machine / "elsewhere" / MINGW.tag
+    _cmake_installs(monkeypatch, prefix, key=False)
+
+    with pytest.raises(AgentBuildError, match="plugin key"):
+        run_plan(_plan(prefix, script), echo=False)
+
+
+@pytest.mark.parametrize("script", [False, True], ids=["steps", "script"])
+def test_the_prefix_reported_is_the_one_installed_into(machine, monkeypatch, script):
+    """`installed -> <the cache>` was printed for a build that went to --prefix."""
+    prefix = machine / "elsewhere" / MINGW.tag
+    _cmake_installs(monkeypatch, prefix)
+
+    assert run_plan(_plan(prefix, script), echo=False) == prefix
+
+
+def test_a_prefix_nothing_reached_is_refused(machine, monkeypatch):
+    """A successful exit from cmake is not an agent; the cache's copy used to answer for it."""
+    prefix = machine / "elsewhere" / MINGW.tag
+    _cmake_installs(monkeypatch, None)
+
+    with pytest.raises(AgentBuildError, match="nothing was installed"):
+        run_plan(_plan(prefix, script=False), echo=False)
+
+
+def test_a_build_into_the_cache_is_not_checked_through_a_copy_shadowing_it(machine, monkeypatch):
+    """LIBERAQT_AGENT_PATH comes first on the search path, so its copy was the one checked."""
+    shadow = machine / "shadow"
+    _install_agent(shadow / MINGW.tag)
+    monkeypatch.setenv("LIBERAQT_AGENT_PATH", str(shadow))
+    cache = machine / "cache" / "agents" / MINGW.tag
+    _cmake_installs(monkeypatch, cache, key=False)
+
+    with pytest.raises(AgentBuildError, match="plugin key"):
+        run_plan(_plan(cache, script=False), echo=False)
+
+
+# ------------------------------------------------------------------ the build command
+
+
+@pytest.fixture
+def msvc(machine, source, monkeypatch):
+    """`agents build` pointed at a 32-bit MSVC kit, with Visual Studio present."""
+    kit = QtKit(prefix=machine / "5.15.0" / "msvc2019", qt="5.15", platform_tag="windows-x86",
+                compiler="msvc2019")
+    vcvars = machine / "vcvarsall.bat"
+    vcvars.write_text("")
+    monkeypatch.setattr(agent_build, "find_vcvarsall", lambda: vcvars)
+    monkeypatch.setattr(agent_build, "find_kit", lambda **kw: kit)
+    monkeypatch.setattr(agent_build, "source_dir", lambda explicit=None: source)
+    return kit
+
+
+def test_a_dry_run_shows_the_commands_of_an_msvc_build(msvc, capsys):
+    """It printed the tag and nothing else: an MSVC build's commands are in its batch script."""
+    assert cli.main(["agents", "build", "--tag", msvc.tag, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "vcvarsall.bat" in out
+    assert "cmake --install" in out
+
+
+def test_one_prefix_for_every_kit_is_refused(machine, source, monkeypatch, capsys):
+    """`--all --prefix X` installed every kit into X, each over the last."""
+    kits = [MINGW, QtKit(prefix=Path("C:/Qt/6.5.3/mingw_64"), qt="6.5",
+                         platform_tag="windows-x86_64", compiler="mingw")]
+    monkeypatch.setattr(agent_build, "discover_kits", lambda: kits)
+    monkeypatch.setattr(agent_build, "source_dir", lambda explicit=None: source)
+    monkeypatch.setattr(agent_build, "find_mingw", lambda kit, tools_root=None: machine / "bin")
+
+    assert cli.main(["agents", "build", "--all", "--prefix", str(machine / "x"), "--dry-run"]) == 2
+    assert "--prefix" in capsys.readouterr().out
+
+
+def test_the_build_command_says_which_copy_a_launch_will_load(machine, source, monkeypatch,
+                                                              capsys):
+    """Built to --prefix, the agent is not the one a launch loads: the cache's copy still is."""
+    prefix = machine / "elsewhere" / MINGW.tag
+    monkeypatch.setattr(agent_build, "find_kit", lambda **kw: MINGW)
+    monkeypatch.setattr(agent_build, "source_dir", lambda explicit=None: source)
+    monkeypatch.setattr(agent_build, "find_mingw", lambda kit, tools_root=None: machine / "bin")
+    _cmake_installs(monkeypatch, prefix)
+
+    assert cli.main(["agents", "build", "--tag", MINGW.tag, "--prefix", str(prefix)]) == 0
+    out = capsys.readouterr().out
+    assert f"installed -> {prefix}" in out
+    assert str(machine / "cache" / "agents" / MINGW.tag) in out.split("installed ->")[1]
+    assert f"LIBERAQT_AGENT_PATH={prefix.parent}" in out
+
+
+def test_the_build_command_says_when_a_launch_loads_the_new_build(machine, source, monkeypatch,
+                                                                   capsys):
+    """Into the cache, with nothing shadowing it, the new build is the one a launch loads."""
+    cache = machine / "cache" / "agents" / MINGW.tag
+    monkeypatch.setattr(agent_build, "find_kit", lambda **kw: MINGW)
+    monkeypatch.setattr(agent_build, "source_dir", lambda explicit=None: source)
+    monkeypatch.setattr(agent_build, "find_mingw", lambda kit, tools_root=None: machine / "bin")
+    _cmake_installs(monkeypatch, cache)
+
+    assert cli.main(["agents", "build", "--tag", MINGW.tag]) == 0
+    assert "a launch will load it" in capsys.readouterr().out

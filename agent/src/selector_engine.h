@@ -100,6 +100,9 @@ public:
     // visual children Quick keeps outside that hierarchy -- a QQuickWindow's contentItem, and a
     // QQuickItem's childItems(). Public and static because object.tree needs exactly the same
     // walk; when it had its own, widget and Quick trees disagreed about what existed.
+    //
+    // An item whose visual parent is not its QObject parent is a child of both, so a walk over
+    // this reaches it along each path: every walk keeps a set of the objects it has seen.
     static QList<QObject *> visualChildren(QObject *parent);
 
 private:

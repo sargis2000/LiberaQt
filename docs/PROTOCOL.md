@@ -540,8 +540,10 @@ A handle that has died is `stale`, never "no handle": that fallback once answere
 a closed dialog with the main window's picture. A widget or a widget's window is grabbed with
 `QWidget::grab`, and a Qt Quick window with `QQuickWindow::grabWindow()`. A Qt Quick item is the
 part of its window's picture it covers, so whatever is drawn over it is in the picture, as on the
-screen. The picture is in device pixels, and `size` is its size. Anything else given is
-`unsupported`, with its class in the message.
+screen. The picture is in device pixels, and `size` is its size. An item in a scene drawn inside
+a `QQuickWidget` is `unsupported`, since that scene's window is never shown; the `QQuickWidget`
+is a widget, and its picture shows the scene. Anything else given is `unsupported`, with its
+class in the message.
 
 #### Highlighting
 

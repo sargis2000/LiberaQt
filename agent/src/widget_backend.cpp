@@ -36,6 +36,7 @@
 #include <QGuiApplication>
 #include <QRect>
 #include <QPoint>
+#include <QSet>
 #include <QWidget>
 #include <QVector>
 #include <QTextEdit>
@@ -385,29 +386,25 @@ bool isVisualObject(QObject *object)
     return false;
 }
 
-} // namespace
-
-QVariantMap WidgetBackend::dumpTree(QObject *root, ObjectRegistry &registry, int depth,
-                                    bool visualOnly)
+// What a tree dump says about one object: everything a selector is built from.
+void describeNode(QObject *object, ObjectRegistry &registry, QVariantMap &node)
 {
-    QVariantMap node;
-    if (!root)
-        return node;
+    node.insert(QStringLiteral("handle"), registry.handleFor(object));
+    node.insert(QStringLiteral("class"), QString::fromUtf8(object->metaObject()->className()));
+    node.insert(QStringLiteral("objectName"), object->objectName());
+    node.insert(QStringLiteral("text"), SelectorEngine::displayText(object));
+}
 
-    node.insert(QStringLiteral("handle"), registry.handleFor(root));
-    node.insert(QStringLiteral("class"), QString::fromUtf8(root->metaObject()->className()));
-    node.insert(QStringLiteral("objectName"), root->objectName());
-    node.insert(QStringLiteral("text"), SelectorEngine::displayText(root));
-
-    if (depth == 0)
-        return node;
-
-    QVariantList children;
+// The subtree beneath `object`, into `children` while `depth` allows. With `children` null the
+// walk is past the depth limit: it reports nothing, but what it reaches still counts as seen.
+void dumpChildren(QObject *object, ObjectRegistry &registry, int depth, bool visualOnly,
+                  QSet<QObject *> &seen, QVariantList *children)
+{
     // The same enumeration object.find uses, which is the whole fix for QML: this walked raw
     // children() and so never stepped from a QQuickWindow into its contentItem, while find()
     // -- going through visualChildren() -- always did. That is why `liberaqt inspect` reported
     // "no objects found" for a Quick window that object.find could see 40 objects inside.
-    const auto kids = SelectorEngine::visualChildren(root);
+    const auto kids = SelectorEngine::visualChildren(object);
     for (QObject *child : kids) {
         // dumpTree does not go through matchesStep, so it repeats the exclusion itself.
         if (child->property(LIBERAQT_INTERNAL_PROPERTY).toBool())
@@ -416,8 +413,49 @@ QVariantMap WidgetBackend::dumpTree(QObject *root, ObjectRegistry &registry, int
         // them even once the walk reached them.
         if (visualOnly && !isVisualObject(child))
             continue;
-        children.append(dumpTree(child, registry, depth > 0 ? depth - 1 : -1, visualOnly));
+        // Listed once, where the walk first reaches it, as object.find collects it: a Qt Quick
+        // item whose visual parent is not its QObject parent is a child of both, and Qt's
+        // Layouts example dumped 417 nodes for 123 objects.
+        if (seen.contains(child))
+            continue;
+        seen.insert(child);
+        if (!children) {
+            dumpChildren(child, registry, -1, visualOnly, seen, nullptr);
+            continue;
+        }
+        QVariantMap node;
+        describeNode(child, registry, node);
+        const int below = depth > 0 ? depth - 1 : -1;
+        if (below == 0) {
+            dumpChildren(child, registry, -1, visualOnly, seen, nullptr);
+        } else {
+            QVariantList grandChildren;
+            dumpChildren(child, registry, below, visualOnly, seen, &grandChildren);
+            node.insert(QStringLiteral("children"), grandChildren);
+        }
+        children->append(node);
     }
+}
+
+} // namespace
+
+QVariantMap WidgetBackend::dumpTree(QObject *root, ObjectRegistry &registry, int depth,
+                                    bool visualOnly)
+{
+    QVariantMap node;
+    if (!root)
+        return node;
+    describeNode(root, registry, node);
+    if (depth == 0)
+        return node;
+
+    // Past the depth limit the walk carries on, reporting nothing, so that each object is placed
+    // where the whole tree places it. Stopping there would leave an object first reached past
+    // the limit unseen, to be listed on a later, shallower path the whole tree does not put it
+    // on, and a limited dump would no longer be the top of the full one.
+    QSet<QObject *> seen{root};
+    QVariantList children;
+    dumpChildren(root, registry, depth, visualOnly, seen, &children);
     node.insert(QStringLiteral("children"), children);
     return node;
 }

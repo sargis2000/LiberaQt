@@ -90,8 +90,8 @@ application, licence or file is an error, and `xfail` does not cover it. It must
 passes `--liberaqt-exe=...` explicitly and prints skips with `-rs`.
 
 **Is a known limitation encoded as a pass?** Mouse input at a QML item, `evaluate()`,
-`app.screenshot()` of an application in the background, a count of Qt Quick Controls items, and,
-with an agent from 0.1.0-dev.6 or older, typing at a QML item: in 0.1.x these raise or give the
+`app.screenshot()` of an application in the background, and, with an agent from 0.1.0-dev.6 or
+older, typing at a QML item or a count of Qt Quick Controls items: in 0.1.x these raise or give the
 wrong answer (see the `write-tests` skill's `references/limitations.md`). A test that asserts the
 broken behaviour as expected should say so in its name or a comment.
 

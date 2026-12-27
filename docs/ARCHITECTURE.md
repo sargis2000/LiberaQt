@@ -155,7 +155,9 @@ Two layers, which is what makes a suite maintainable at scale:
    ```
 
 Matching is **deterministic**: candidates are collected in depth-first tree order, so `.nth(0)`
-means the same element on every run.
+means the same element on every run. Each object is collected once, where the walk first reaches
+it, although a Qt Quick item drawn outside its QObject parent and an object inside nested scopes
+can each be reached along several paths.
 
 ---
 

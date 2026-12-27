@@ -157,8 +157,8 @@ liberaqt agents build --tag ... --dry-run      # print the commands, run nothing
 | `--qt`, `--compiler`, `--arch` | narrow to one kit without naming the full tag |
 | `--all` | build for every kit found |
 | `--source DIR` | the `agent/` source tree, if it is not alongside |
-| `--prefix DIR` | install somewhere other than the cache |
-| `--dry-run` | show the exact commands |
+| `--prefix DIR` | install that one agent somewhere other than the cache; not with `--all` |
+| `--dry-run` | show the exact commands, an MSVC build's `vcvarsall` call included |
 
 It is worth more than a shell alias because it removes three ways to get this silently wrong:
 
@@ -174,7 +174,15 @@ It is worth more than a shell alias because it removes three ways to get this si
 
 Afterwards the installed binary is checked for the plugin key naming its own architecture, so a
 moc mis-selection fails the build instead of surfacing later as a child process that mysteriously
-has no agent.
+has no agent. The binary checked is the one just installed, `--prefix` included, and the last line
+says whether a launch will load it: a build into `--prefix` is not on the search path until
+`LIBERAQT_AGENT_PATH` names the directory above it, and a build into the cache is shadowed by a
+copy of the same tag there.
+
+```title="Output"
+  installed -> C:\agents\qt5.15-windows-x86-msvc2019
+  a launch will load C:\Users\you\AppData\Local\liberaqt\agents\qt5.15-windows-x86-msvc2019 instead: C:\agents\qt5.15-windows-x86-msvc2019 is not on the search path, which is the <tag> directories in LIBERAQT_AGENT_PATH and then the cache (LIBERAQT_AGENT_PATH=C:\agents puts it first)
+```
 
 !!! tip "Close the application first"
     `cmake --install` cannot overwrite a DLL that a running application has loaded, and on

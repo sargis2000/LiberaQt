@@ -7,9 +7,11 @@ Scoped deliberately narrowly: **Python** as the only test language,
 **Qt 5.15, 6.5 and 6.7** as the exercised versions, **Windows and Linux** as the platforms, and
 **QWidget and QML** both supported from day one.
 
-> Status: design + skeleton. The Python client, the protocol and the selector engine are
-> implemented; the C++ agent is scaffolded with the structure and the hard decisions in place.
-> See `docs/ROADMAP.md` for what lands when.
+> Status: pre-release (0.1.0-dev). Widget automation works, exercised against real applications:
+> Qt's own tools on Qt 6.5 and 6.7, and Libero SoC on Qt 5.15 (32-bit MSVC). In QML, finding
+> items, typing at them and screenshots work; the mouse, `quick.evaluate` and the recorder do not
+> yet. [What is proven, and what is not](docs/index.md#what-is-proven-and-what-is-not) has the
+> detail, and `app.capabilities["commands"]` asks the agent you are running.
 
 ```python
 from liberaqt import liberaqt, expect
@@ -40,8 +42,7 @@ pytest  ──►  liberaqt (Python)  ──JSON/TCP──►  liberaqt agent (i
 ```
 
 Because the agent lives inside the process, it can read and write any `Q_PROPERTY`, call any slot,
-evaluate QML expressions, and deliver real `QEvent`s — none of which accessibility-based tools can
-do reliably on Qt.
+and deliver real `QEvent`s — none of which accessibility-based tools can do reliably on Qt.
 
 ## Install
 
@@ -74,7 +75,7 @@ win.locator("QDialog#settings > QPushButton[text='Apply']")
 win.locator("QTableView QLineEdit:visible:nth(1)")
 win.locator("*[accessibleName^='Volume']:enabled")
 win.locator("QListView:has(QLabel[text='Inbox'])")
-win.locator("QQuickWidget Button[text='Save']")      # QML, same language
+win.locator("Button[text='Save']")                   # a QML Button, in a Qt Quick window
 ```
 
 ### Finding out what to write
@@ -139,7 +140,7 @@ liberaqt agents list|install manage agent binaries
 liberaqt inspect ./app       suggest a selector for every object, and say which are unique
 liberaqt inspect ./app -i    same, then drop into a REPL with `app` and `win` bound
 liberaqt inspect ./app --validate objects.yaml   check an object map still resolves
-liberaqt record ./app -o test_x.py
+liberaqt record ./app -o test_x.py   not working yet: fails at once
 liberaqt docs                serve the documentation locally (needs the [docs] extra)
 liberaqt docs build          build it into ./site
 liberaqt run tests/
@@ -177,7 +178,7 @@ per-launch token, accepts one client, and stays completely dormant unless `LIBER
 | `docs/PROTOCOL.md` | Wire protocol v1, full command surface |
 | `docs/SELECTORS.md` | Selector grammar, matching rules, object maps |
 | `docs/API.md` | Python API design |
-| `docs/INJECTION.md` | Four ways to get the agent into a process, with trade-offs |
+| `docs/INJECTION.md` | Ways to get the agent into a process; only the generic plugin is implemented |
 | `docs/ROADMAP.md` | Milestones, sizing, risk register |
 | `docs/OPEN_QUESTIONS.md` | Decisions still to make |
 | `docs/CONTRIBUTING.md` | Repo layout, build instructions, house rules |

@@ -1,17 +1,17 @@
 ---
 name: qml-support
-description: The measured state of LiberaQT's Qt Quick / QML support - what works (locators, object.tree, Window.kind, rootless searches across both trees, keys delivered to a Quick item or window, screenshots of a Quick window or item), what does not (mouse input, highlight and geometry at Qt Quick, a scene inside a QQuickWidget, and Qt Quick Controls items matched several times each), why the old "QML is deferred" impression was really three bugs, how a key reaches a Quick item and why Quick focus is not widget focus, the build-time Quick switch (LIBERAQT_HAVE_QUICK), where to start on the Quick mouse, and how to test against qmleasing without flaky counts. Use whenever work or a question touches QML, Qt Quick, QQuickItem, QQuickWindow, quick_backend.cpp, the quick.* commands, qmleasing or tests/e2e/qt/test_qml_live.py - including "why does click raise unsupported on this QML button", "why is my QML selector ambiguous", "does LiberaQT support QML" and any plan to make Quick mouse input work.
+description: The measured state of LiberaQT's Qt Quick / QML support - what works (locators, object.tree, Window.kind, rootless searches across both trees, keys delivered to a Quick item or window, screenshots of a Quick window or item), what does not (mouse input, highlight and geometry at Qt Quick, a scene inside a QQuickWidget), why Qt Quick Controls items used to be matched several times each and how every walk now avoids it, why the old "QML is deferred" impression was really three bugs, how a key reaches a Quick item and why Quick focus is not widget focus, the build-time Quick switch (LIBERAQT_HAVE_QUICK), where to start on the Quick mouse, and how to test against qmleasing and Qt's Layouts example without flaky counts. Use whenever work or a question touches QML, Qt Quick, Qt Quick Controls, QQuickItem, QQuickWindow, quick_backend.cpp, the quick.* commands, qmleasing, tests/e2e/qt/test_qml_live.py or test_qml_controls_live.py - including "why does click raise unsupported on this QML button", "why is my QML selector ambiguous", "does LiberaQT support QML" and any plan to make Quick mouse input work.
 ---
 
 # Qt Quick support, as measured
 
-Everything here is measured against `qmleasing`, a real Qt tool that puts a QWidget shell and a
-live Quick window in one process, on Qt 6.7.3 and 6.5.3 (MinGW) and 5.15.0 (MSVC, x86), and is
-pinned by `tests/e2e/qt/test_qml_live.py`. qmleasing's scene has no text input and no Qt Quick
-Controls, so typing into real fields and the Controls behaviour below were measured on Qt's own
-`quick/layouts` example under the `qml` tool (Qt 6.7.3), which is not in the suite. QML support has
-moved faster than its documentation more than once, so re-measure before relying on any line of
-this after a change.
+Everything here is measured on Qt 6.7.3 and 6.5.3 (MinGW) and 5.15.0 (MSVC, x86) against two
+targets. `qmleasing` is a real Qt tool that puts a QWidget shell and a live Quick window in one
+process, pinned by `tests/e2e/qt/test_qml_live.py`. Its scene has no text input and no Qt Quick
+Controls, so Controls are measured on Qt's own `quick/layouts` example under Qt's `qml` runtime,
+pinned by `test_qml_controls_live.py`; Qt 5.15's copy of that example uses Qt Quick Controls 1, a
+different implementation of the same controls. QML support has moved faster than its
+documentation more than once, so re-measure before relying on any line of this after a change.
 
 ## First: does this agent have Quick at all?
 
@@ -55,23 +55,33 @@ owner". A dialog, a menu and a popup are all windows *and* QObject children of t
 owns them, so they are skipped as roots. Otherwise their subtrees are walked twice and every
 widget inside is reported two times over.
 
-## Qt Quick Controls items are matched several times over
+## Every walk keeps a set of what it has seen
 
-Open, and the one discovery defect left. On Qt's `quick/layouts` example (6.7.3) the engine
-matched `TextField` 16 times for 4 fields, `TextArea` 6 times for 2 (one 4 times, one twice),
-`QQuickItem` 268 times for 78 distinct items, and `*` 416 times for 122; `object.tree` reported 269
-nodes for 79. Each repeat carries the same handle, so a strict selector raises
-`AmbiguousSelectorError` ("matched 4 objects") listing four identical matches, `.first` works, and
-`.count` and `.all()` count each item more than once. qmleasing's plain items are each found once,
-which is why the suite never saw it.
+`visualChildren` returns an object's QObject children *and* its visual children
+(`QuickBackend::appendVisualChildren`), so an item whose visual parent is not its QObject parent is
+a child of both. Qt Quick Controls does that everywhere: a child declared on a control is drawn
+inside the control's `contentItem`, and an `ApplicationWindow`'s inside its own. So an object is
+reached once along each path, and `SelectorEngine::find` and `dumpTree` each keep a `QSet` of what
+they have seen, placing an object where the walk first reaches it. Do the same in any new walk.
 
-The mechanism is in `visualChildren`: it returns an object's QObject children *and* its visual
-children (`QuickBackend::appendVisualChildren`), de-duplicated per parent only. Controls parents an
-item visually somewhere other than its QObject parent (a control's `contentItem`, a layout), so the
-item is reached once along each path, and two such levels make four. The likely fix is there: skip
-a QObject child whose `parentItem()` is set and is not the object being walked, since it is reached
-through that parent anyway. Check first that nothing is then lost (an item whose visual parent is
-outside every walked tree), and pin it on a Controls scene, which the suite does not have yet.
+Before that, on the layouts example (6.7.3), `TextField` matched 16 times for 4 fields,
+`QQuickItem` 268 times for 78 items and `*` 416 times for 122, and `object.tree` listed 417 nodes
+for 123 objects; on 5.15's Controls 1 each field was matched 10 times. Each repeat carried the same
+handle, so a strict selector for one field raised `AmbiguousSelectorError` listing four identical
+matches, `:nth(1)` named the same field as `:nth(0)`, near misses repeated the closest one, and
+`liberaqt inspect` on 5.15 reported "3598 objects: 1 uniquely addressable" (358 and 34 since).
+qmleasing's plain items are each found once, which is why its suite never saw it.
+
+The same set closed a second path to a repeat that has nothing to do with Quick: a descendant step
+is searched beneath every scope the step before it matched, so an object inside nested scopes was
+collected once from each. `QWidget QLineEdit` found Assistant's 5 fields 10 times, and the rootless
+`QQuickItem TextField` 72 times for 4.
+
+Skipping a QObject child whose `parentItem()` is elsewhere would have fixed the Quick half too, but
+not the nested-scope half, and it would drop an item from a search rooted at its QObject parent
+whenever its visual parent is outside that tree, as a `Popup`'s contents are (reasoned, not
+measured). **A tree dump places an object where the whole tree places it**: past a
+depth limit the walk carries on without reporting, so `tree(depth=3)` is the top of `tree()`.
 
 ## Keys work
 
@@ -90,7 +100,7 @@ outside every walked tree), and pin it on a Controls scene, which the suite does
   active and exactly one is on screen, that one, Quick windows included.
 - A scene drawn inside a `QQuickWidget` renders into a `QQuickWindow` that is never on screen
   (`QQuickRenderControl::renderWindowFor`), and its input arrives through the widget, so keys
-  aimed into one are refused with `unsupported`. Not measured: no target here uses one.
+  aimed into one are refused with `unsupported` (measured, [below](#a-scene-inside-a-qquickwidget-is-not-reached)).
 
 **Quick focus is not widget focus.** Qt grants *active* focus only inside the window that has focus
 (`QGuiApplication::focusWindow()`). In a window behind another, `forceActiveFocus` sets the focus
@@ -164,13 +174,46 @@ for years. Until delivery works the refusal is the honest answer, and
 The four `quick.*` commands are unregistered. `add-agent-command` has how far each is from done
 (`quick.evaluate` is one `registerCommand` line away).
 
-## Testing against qmleasing
+## A scene inside a `QQuickWidget` is not reached
+
+Measured on Qt's own `quickwidget` example (Qt 6.7.3 MinGW), built in a scratch directory because
+no tool Qt installs uses one:
+
+- The scene is not under the widget. A `QQuickWidget`'s QObject children are its `QQmlEngine` and
+  `QQmlComponent`; its items belong to a `QQuickWidgetOffscreenWindow`, a `QQuickWindow` that is
+  never shown. So `QQuickWidget QQuickItem` matches nothing, and the window is not in
+  `app.windows`, which lists visible windows only.
+- That window is a top-level `QWindow`, so `rootObjects()` includes it and a rootless search
+  inside the agent finds its items (`QQuickText`, once). The client has no public rootless search,
+  so for a user the scene cannot be reached at all.
+- Aimed at an item there, keys and screenshots are refused with `unsupported`, naming the
+  `QQuickWidget`; the mouse is refused as at any Quick item. A screenshot of the `QQuickWidget`
+  itself works (a 300x300 PNG), since it is a widget. The screenshot refusal used to read
+  "rendered no image; is it shown?".
+- **Never call `winId()` to ask a question about a window.** `rootObjects()` used to skip a
+  widget's backing window with `QWidget::find(window->winId())`, and `winId()` creates a native
+  window for a `QWindow` that has none: every rootless search gave the offscreen window a hidden
+  `Qt673QWindowOwnDCIcon` window (the process owned 4 native top-level windows before, 5 after).
+  It compares pointers with each top-level widget's `windowHandle()` now, and stays at 4. The
+  agent's other `winId()` calls are made only once `handle()` is set or the window is visible.
+  No suite target has a hidden window without a handle, so nothing in `tests/e2e` pins this.
+
+Where to start on reaching the scene (reasoned, not measured): the agent must not link
+QtQuickWidgets, or it would no longer load into an application that lacks it. Without that,
+`QQuickRenderControl::renderWindowFor(window, &offset)` names the widget window an offscreen
+scene is drawn into and where in it, which is enough to find the `QQuickWidget` under that point.
+
+## Testing against qmleasing and the layouts example
 
 - Follow the `easing` fixture in `tests/e2e/qt/test_qml_live.py`: it launches qmleasing through
   `qt_tool`, and skips when the tool is absent or does not open both its windows.
+- For Controls, follow the `layouts` fixture in `test_qml_controls_live.py`: `qt_tool("qml")` runs
+  the file `qt_example` finds through the same installation's `qmake -query QT_INSTALL_EXAMPLES`,
+  so `--liberaqt-qt-bin` selects the runtime and the example together. It skips when the examples
+  are not installed.
 - **Never assert an exact object count.** qmleasing renders a grid of curve previews whose number
   tracks the window size: 155 objects at 669 px tall, 355 at 720 px. Assert relationships instead
-  ("the tree finds at least what the engine finds", "more than one").
+  ("the tree and the engine hold the same objects", "no handle twice", "more than one").
 - **Bring a window to the front with a native keystroke, not `Window.activate()`.** `activate()`
   asks the window manager, which may refuse an application that is not in front; it once timed out
   after 5 s and once left both of qmleasing's windows reporting active at once. A native Shift

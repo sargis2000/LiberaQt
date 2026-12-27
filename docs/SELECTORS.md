@@ -77,28 +77,41 @@ substring tests; `~=` is a `QRegularExpression` search (anchor it with `^` and `
 
 ## 4. QWidget vs QML — one API
 
-The same selector language covers both trees. `liberaqt` splices the Quick scene graph into the
-object tree, so a `QQuickWidget` embedded in a widget hierarchy is traversed transparently:
+The same selector language covers both trees. A search in a Qt Quick window steps from the
+window into its scene and on through every item in it, so a Quick window is searched as a widget
+window is. Against Qt's own `quick/layouts` example:
 
 ```python
-win.locator("QQuickWidget Button[text='Save']")
+quick = app.window(title="Basic layouts")             # an ApplicationWindow: quick.kind == "quick"
+quick.locator("GroupBox[title='Row layout'] Button")  # the one Button in that group box
 ```
 
 A QML-defined type's C++ class name is mangled (`Button_QMLTYPE_0`), so the engine also matches
 the declared QML type name (`Button`, `TextField`, `MyDelegate`) -- what the test author sees in
-the .qml file. The C++ class, and every class it inherits (`QQuickItem`), still matches too.
-This needs an agent built with Qt Quick: check `app.capabilities["quick"]`.
+the .qml file. The C++ class, and every class it inherits (`QQuickButton`, `QQuickItem`), still
+matches too. This needs an agent built with Qt Quick: check `app.capabilities["quick"]`.
+
+!!! warning "A scene inside a `QQuickWidget` is not reached yet"
+    A `QQuickWidget` draws its Qt Quick scene from a window that is never shown, so that window is
+    not in `app.windows`, and the scene is not under the widget: `QQuickWidget QQuickItem` matches
+    nothing, and the widget's only children are its `QQmlEngine` and `QQmlComponent`. The widget
+    itself is an ordinary widget, so it can be found and read, and its screenshot shows the scene.
+    Measured on Qt's own `quickwidget` example, Qt 6.7.3.
 
 !!! warning "Finding a Quick item is not the same as clicking it"
     Discovery, property reads, keys and screenshots work. Mouse input and `highlight()` at Qt
-    Quick raise `UnsupportedOperationError` in 0.1.x, and `geometry` is `()`. In a Qt Quick
-    Controls scene most items are matched several times over, each time as the same object, so a
-    strict selector for one raises `AmbiguousSelectorError`: use `.first`, and do not trust
-    `.count`. See [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not).
+    Quick raise `UnsupportedOperationError` in 0.1.x, and `geometry` is `()`. See
+    [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not).
 
 ## 5. Deterministic ordering and strictness
 
 * Candidates are collected depth-first, in child-insertion order — stable across runs.
+* Each object is a candidate once, however many paths lead to it, and comes where the walk first
+  reaches it. Two things make several: a Qt Quick item drawn somewhere other than under its
+  QObject parent is a child of both (every child declared on a Qt Quick Controls control is), and
+  a descendant step is searched beneath every match of the step before it, so in `QWidget
+  QLineEdit` a field sits inside several QWidgets. So `.count` counts objects and `:nth(i)` the
+  i-th object. An agent from 0.1.0-dev.6 or older reported an object once per path.
 * A locator resolving to >1 object raises `AmbiguousSelectorError`. Opt out with `.first`,
   `.last` or `.nth(i)`. There is no `strict=False`: keyword arguments to `locator()` are an
   alternative *to* a selector string, so passing both raises `InvalidSelectorError`.

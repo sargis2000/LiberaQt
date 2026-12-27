@@ -20,11 +20,15 @@ feature the client emits must be one the agent says it evaluates**.
   window, so the tree root always reports zero matches for it. Reach windows via
   `app.window(title=...)`.
 * **Every tree walk goes through `SelectorEngine::visualChildren`**, which is what makes Quick
-  items reachable at all (`qml-support`). It is also an open bug: it returns QObject children and
-  visual children, de-duplicated per parent only, so a Qt Quick Controls item whose visual parent
-  is not its QObject parent is reached once along each path. Measured on Qt's `quick/layouts`
-  example: 4 `TextField`s matched 16 times with the same handles, and a strict selector for one
-  raised `AmbiguousSelectorError` listing four identical matches.
+  items reachable at all (`qml-support`), **and keeps a set of what it has seen.**
+  `visualChildren` returns QObject children and visual children, so a Qt Quick Controls item
+  whose visual parent is not its QObject parent is reached along each path. And a descendant step
+  is searched beneath every scope the step before it matched, so an object inside nested scopes is
+  reached from each. `find` collects an object once per step, where the walk first reaches it,
+  and `dumpTree` lists it once. Before that, Qt's `quick/layouts` example matched 4 `TextField`s
+  16 times and called a selector for one of them ambiguous, `QWidget QLineEdit` found
+  Assistant's 5 fields 10 times, and `:nth(1)` named the same object as `:nth(0)`. Pinned by
+  `test_qml_controls_live.py` and `test_a_descendant_step_reports_each_object_once`.
 * **A dead root must never become `nullptr`**, which means "the whole application": use
   `resolveRoot()`, not `resolveOrNull`, for any optional root. A reused `Window` after its dialog
   closed once searched the main window instead.
@@ -89,6 +93,6 @@ subclass: `ancestor("QDockWidget")` returns a plain `QDockWidget` in Assistant a
 
 `tests/unit/test_selectors.py`, `test_selector_fixes.py`, `test_locator_scoping.py` and
 `test_bound_locators.py` for the client; `tests/e2e/qt/test_selectors_live.py` for every rule
-against Assistant, and `tests/e2e/libero/test_libero_selectors.py` for the other ABI, each with a
-negative control -- counting real matches cannot catch a filter that is not filtering, because
+against Assistant, `test_qml_controls_live.py` for matching in a Qt Quick Controls scene, and
+`tests/e2e/libero/test_libero_selectors.py` for the other ABI, each with a negative control -- counting real matches cannot catch a filter that is not filtering, because
 "all of them" is a plausible-looking answer.

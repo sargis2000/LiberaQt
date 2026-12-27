@@ -315,6 +315,35 @@ def _agents_install(args: argparse.Namespace) -> int:
     return 0
 
 
+def _which_copy_loads(tag: str, prefix: Path) -> str:
+    """Say whether a launch will load the agent just installed at ``prefix``, or which copy instead.
+
+    A build into ``--prefix`` is not on the search path unless ``LIBERAQT_AGENT_PATH`` names its
+    parent, and a build into the cache is shadowed by any copy on ``LIBERAQT_AGENT_PATH``. Either
+    way the agent a launch picks is not the one just built, and nothing else says so.
+
+    Args:
+        tag: The tag that was built.
+        prefix: Where it was installed.
+
+    Returns:
+        One line to print.
+    """
+    here = Path(prefix).resolve()
+    copies = [b for b in agent_registry.installed() if str(b) == tag]
+    if copies and copies[0].root.resolve() == here:
+        return "a launch will load it"
+    use = (f" (LIBERAQT_AGENT_PATH={Path(prefix).parent} puts it first)"
+           if Path(prefix).name == tag else "")
+    if any(b.root.resolve() == here for b in copies):
+        return f"a launch will load {copies[0].root} instead, which comes first on the search path"
+    where = (f"{prefix} is not on the search path, which is the <tag> directories in "
+             "LIBERAQT_AGENT_PATH and then the cache")
+    if copies:
+        return f"a launch will load {copies[0].root} instead: {where}{use}"
+    return f"no launch will load it: {where}{use}"
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     """List, install or remove agent binaries.
 
@@ -368,6 +397,12 @@ def cmd_agents(args: argparse.Namespace) -> int:
         return 0
 
     if args.agents_command == "build":
+        if args.all and args.prefix:
+            # A prefix is one agent's install directory, so every kit would be installed over
+            # the last, each reported as a success.
+            print("--prefix names one agent's install directory, so it cannot take --all: "
+                  "build each kit with --tag and its own --prefix")
+            return 2
         try:
             source = agent_build.source_dir(args.source)
             if args.all:
@@ -386,11 +421,12 @@ def cmd_agents(args: argparse.Namespace) -> int:
                 plan = agent_build.plan_build(kit, source, prefix=(
                     Path(args.prefix) if args.prefix else None))
                 if args.dry_run:
-                    for step in plan.steps:
-                        print(f"  $ {subprocess.list2cmdline(step)}")
+                    for line in agent_build.plan_commands(plan):
+                        print(f"  $ {line}")
                     continue
                 prefix = agent_build.run_plan(plan)
                 print(f"  installed -> {prefix}")
+                print(f"  {_which_copy_loads(kit.tag, prefix)}")
             except LiberaQtError as exc:
                 print(f"  FAILED: {exc}")
                 failures += 1

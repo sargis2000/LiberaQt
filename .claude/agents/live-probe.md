@@ -105,9 +105,15 @@ print(format_table(suggest_all(dlg.tree(depth=4), resolver_for(app._session, dlg
   qmleasing spin box went from 500 to 9500), so watch the field that should *not* change. After
   synthetic keys read the item's `focus`, not `activeFocus`: Qt grants active focus only inside
   the focused window, and synthetic input activates nothing.
-- **In a Qt Quick Controls scene most items are matched several times**, with the same handle each
-  time: a strict selector raises `AmbiguousSelectorError` listing identical matches, and `.count`
-  overcounts. Use `.first`, and report distinct handles rather than a count.
+- **An agent from 0.1.0-dev.6 or older matches a Qt Quick Controls item several times**, with the
+  same handle each time (and `QWidget QLineEdit` finds a field once per QWidget around it): a
+  strict selector raises `AmbiguousSelectorError` listing identical matches, and `.count`
+  overcounts. Check the revision in `liberaqt agents list` before trusting a count, and report
+  distinct handles when it is old.
+- **A Qt Quick scene inside a `QQuickWidget` is not in the tree at all.** `QQuickWidget
+  QQuickItem` matches nothing and its window is not in `app.windows`, so "the item does not
+  exist" is the wrong conclusion there. The `QQuickWidget` itself resolves, and its screenshot
+  shows the scene.
 - **`app.screenshot()` raises `nothing to grab` when the application is not the active one.**
   Use `win.screenshot()`, which raises `StaleObjectError` once its window has closed (older
   agents returned the active window's picture instead).

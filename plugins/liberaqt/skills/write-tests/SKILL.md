@@ -296,6 +296,7 @@ checklist for each error type.
   `app.attach_child()`; a `"window"` is a dialog in the application. A link inside a
   `QTextBrowser` is followed with `view.click_link("its text")`.
 - **QML.** Locators find Quick items and read their properties; typing at them and screenshots of
-  them work, clicking does not, and a Qt Quick Controls item is matched several times over (take
-  `.first`). An older agent types into another window: see
+  them work, and clicking does not. A scene inside a `QQuickWidget` is not reached at all. An
+  older agent types into another window and matches a Qt
+  Quick Controls item several times over: see
   [references/limitations.md](references/limitations.md) before writing a QML test.

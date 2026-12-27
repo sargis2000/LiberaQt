@@ -69,8 +69,12 @@ with a second read or `expect`.
 - A search inside a window never matches the window itself.
 - In a QML scene, mouse input and `highlight()` raise `UnsupportedOperationError`, `geometry` is
   `()`, and the object count depends on the window size. Never report a QML object count as
-  stable. A Qt Quick Controls item is matched several times over, as the same object each time,
-  so a selector that reads as ambiguous there may name one item: check it with `.first`.
+  stable. An agent from 0.1.0-dev.6 or older matches a Qt Quick Controls item several times
+  over, as the same object each time: when an ambiguous selector lists one object again and
+  again, say that the agent needs `liberaqt agents update` rather than calling it ambiguous.
+- A Qt Quick scene inside a `QQuickWidget` is not in the tree: `QQuickWidget QQuickItem` matches
+  nothing. Report the `QQuickWidget` itself, whose screenshot shows the scene, and say the items
+  inside cannot be reached yet rather than that they do not exist.
 - A regex in a selector is written as is, `[text~='^\w+$']`; the doubled form `^\\w+$` also
   works, on older library versions too.
 - `filter(has_not=...)` needs a current agent; with an old one the client raises

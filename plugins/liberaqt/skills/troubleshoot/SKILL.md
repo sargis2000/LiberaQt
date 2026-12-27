@@ -111,15 +111,18 @@ Then gather the evidence before changing anything:
 - Does a regex in the selector use a backslash? Older library versions dropped it (`\d`
   arrived as `d`); the doubled form, `[text~='^\\d+$']`, works on every version.
 - Does the object exist yet? It may only be created when a menu or tab is opened. Do that first.
+- Is it Qt Quick drawn inside a `QQuickWidget`? That scene is not reached in 0.1.x: it is drawn
+  from a window that is never shown, so nothing in it can be found. The `QQuickWidget` itself
+  can be, and its screenshot shows the scene.
 - Take the selector from the live application (`liberaqt inspect`, or the `explorer` agent).
   Do not guess it.
 
 **`AmbiguousSelectorError`**: several objects matched a strict locator. Type matching includes
 subclasses, so `QPushButton` also matches `MyButton`. Narrow the selector: add an `objectName`,
 use `Type!` for the exact class, scope it under a parent, or use `:has(...)`. Use `.nth()` only
-when the order really means something. In a Qt Quick Controls scene the matches listed may all be
-the same object: most Controls items are matched several times over in 0.1.x, so narrow by a
-property and take `.first`.
+when the order really means something. If the matches listed are all the same object, the agent
+is from 0.1.0-dev.6 or older, which matched most Qt Quick Controls items several times over, and a
+field once for every `QWidget` around it in `QWidget QLineEdit`: `liberaqt agents update`.
 
 **`NotActionableError`**: found, but a user could not act on it. The message gives the reason:
 

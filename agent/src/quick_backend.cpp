@@ -154,6 +154,18 @@ QImage QuickBackend::grab(QObject *object)
                                .arg(className(object)));
     }
 
+    // A QQuickWidget draws its scene in a window that is never shown, which renders nothing on
+    // its own: measured on Qt's quickwidget example, where this used to answer "rendered no
+    // image; is it shown?". The widget is a QWidget, and grabbing it works.
+    if (QQuickRenderControl::renderWindowFor(window)) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("nothing to grab: %1 is in a Qt Quick scene drawn "
+                                          "inside a widget (a QQuickWidget), which cannot be "
+                                          "grabbed on its own yet; take a screenshot of the "
+                                          "QQuickWidget instead")
+                               .arg(className(object)));
+    }
+
     // Renders the scene and reads it back; it blocks until the render loop has done so, without
     // turning the event loop. QWindow itself has nothing to grab a scene graph with, and a
     // QQuickWindow is not a widget, so QWidget::grab() never applied.

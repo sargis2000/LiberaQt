@@ -44,7 +44,7 @@ is not the test.
 | **The test** | wrong window, a selector that matches several objects or none, a missing wait, state left by an earlier test, `fill()` where typing was needed | fix the test (step 4) |
 | **The application changed** | an upgrade renamed an object, moved an entry, reworded a caption, and the old behaviour is gone | update the selector or the object map; if the *behaviour* changed, ask whether that is intended before changing the expectation |
 | **The application is wrong** | the scenario is right and the application does something else | **stop**. Report it as a possible bug, with the trace and the steps |
-| **A LiberaQT limitation** | `UnsupportedOperationError`, a click at a QML item, a Qt Quick Controls item matched several times, a window in the background | use the workaround in `references/limitations.md`, with a comment; report it |
+| **A LiberaQT limitation** | `UnsupportedOperationError`, a click at a QML item, a window in the background, an ambiguous match listing one object several times (an agent from 0.1.0-dev.6 or older) | use the workaround in `references/limitations.md`, with a comment; report it |
 
 ## 4. Make the smallest fix that is right
 

@@ -2,6 +2,7 @@
 // Copyright 2026 Sargis Khachatryan
 #include "selector_engine.h"
 
+#include <QSet>
 #include <QVector>
 
 #include <algorithm>
@@ -190,7 +191,10 @@ QList<QObject *> SelectorEngine::rootObjects() const
     // widget at all: a rootless search in a widget application found zero QPushButtons in an
     // application full of them, silently.
     const auto widgets = QApplication::topLevelWidgets();
+    QSet<QWindow *> widgetWindows;
     for (QWidget *widget : widgets) {
+        if (QWindow *backing = widget->windowHandle())
+            widgetWindows.insert(backing);
         // Only genuine roots. topLevelWidgets() means "is a window", not "has no owner": a
         // dialog, a menu and a popup are all windows *and* QObject children of the widget that
         // owns them, so they are already reached by walking that owner. Adding them here as
@@ -203,9 +207,13 @@ QList<QObject *> SelectorEngine::rootObjects() const
 
     const auto windows = QGuiApplication::topLevelWindows();
     for (QWindow *window : windows) {
-        // Skip the backing window of a widget already listed above, or its subtree is walked
-        // twice and every match inside it reported twice.
-        if (QWidget::find(window->winId()))
+        // Skip the backing window of a widget, which is walked through the widget, or its
+        // subtree is walked twice and every match inside it reported twice. Asked by pointer:
+        // this used QWidget::find(window->winId()), and winId() creates a native window for one
+        // that has none. A QQuickWidget's scene lives in a QQuickWindow Qt never creates one
+        // for, and every rootless search gave it one (measured on Qt's quickwidget example: a
+        // hidden Qt673QWindowOwnDCIcon window appeared).
+        if (widgetWindows.contains(window))
             continue;
         roots.append(window);
     }
@@ -279,12 +287,26 @@ QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, i
     for (int stepIndex = 0; stepIndex < selector.steps.size(); ++stepIndex) {
         const Step &step = selector.steps.at(stepIndex);
         QList<QObject *> next;
+        // Each object is considered once per step, where the walk first reaches it, because
+        // there are two ways to reach one object more than once. A Qt Quick item whose visual
+        // parent is not its QObject parent is a child of both -- every child declared on a Qt
+        // Quick Controls control, which draws it inside its contentItem. And a descendant step
+        // is searched beneath every scope the step before it matched, so an object inside
+        // nested scopes is reached from each of them. Both used to collect it again: Qt's
+        // Layouts example matched its 4 TextFields 16 times and called a selector naming one
+        // of them ambiguous, `QWidget QLineEdit` found Assistant's 5 fields 10 times, and
+        // `:nth(1)` named the same object as `:nth(0)`. Skipping a node already seen skips
+        // its subtree as well, which a descendant step has already walked from that node.
+        QSet<QObject *> seen;
 
         for (QObject *scope : current) {
             // Depth-first, insertion-ordered walk. Deterministic by construction.
             QList<QObject *> stack = visualChildren(scope);
             while (!stack.isEmpty()) {
                 QObject *candidate = stack.takeFirst();
+                if (seen.contains(candidate))
+                    continue;
+                seen.insert(candidate);
                 if (matchesStep(candidate, step) && matchesHas(candidate, step)
                     && matchesParent(candidate, step))
                     next.append(candidate);

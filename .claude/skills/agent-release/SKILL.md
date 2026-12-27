@@ -22,7 +22,13 @@ liberaqt doctor                      # every installed agent; one missing its ow
 
 `agents build` derives the tag from the kit that was really configured, reconfigures every time so
 the revision is current, and checks the installed binary for its plugin key before reporting
-success. Its MinGW matching (`find_mingw()` in `agent_build.py`) is narrower than it sounds: a kit
+success, then says whether a launch will load it. The binary checked is the one at the install
+prefix: it used to be looked up by tag on the search path, so a `--prefix` build was checked, and
+reported as `installed -> <the cache>`, through the cache's older copy, and a build into the cache
+through a `LIBERAQT_AGENT_PATH` copy shadowing it. `--prefix` is one agent's directory, so `--all`
+refuses it (every kit used to be installed over the last), and `--dry-run` prints an MSVC
+build's script, where it used to print nothing. To try a build without touching the cache, use
+`--prefix <dir>/<tag>` and launch with `LIBERAQT_AGENT_PATH=<dir>`. Its MinGW matching (`find_mingw()` in `agent_build.py`) is narrower than it sounds: a kit
 whose name carries a version (`mingw81_64`) gets that MinGW, but Qt 6's plain `mingw_64` kit gets
 the *newest* `Tools/mingw*_64`. That is right here only while GCC 11.2 is the newest installed;
 install a newer MinGW and the Qt 6 agents silently link the wrong libstdc++. It writes the agent cache, so it is not

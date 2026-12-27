@@ -57,3 +57,13 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
   the Quick window was in front. Nothing of the Quick side could be grabbed: a Quick window or
   item was refused, `app.screenshot()` said no window was active with the Quick window in front,
   and failure diagnostics warned `no screenshot of window N` instead of saving it.
+- From the same list, measured on Qt's `quick/layouts` example and Assistant: every Qt Quick
+  Controls item was matched once per path to it (4 `TextField`s 16 times on 6.7, 40 on 5.15's
+  Controls 1), so a strict selector for one field raised `AmbiguousSelectorError` listing the same
+  object four times, `:nth(1)` named the same object as `:nth(0)`, near misses repeated the
+  closest one, `object.tree` listed 417 nodes for 123 objects, and `liberaqt inspect` on 5.15
+  called 3598 objects only 1 of them uniquely addressable. A descendant step did the same to
+  widgets: `QWidget QLineEdit` found Assistant's 5 fields 10 times.
+- Found rebuilding agents for that fix: `liberaqt agents build --prefix DIR` checked and reported
+  the cache's older copy of the tag (`installed -> <the cache>`), `--all --prefix DIR` installed
+  every kit into `DIR`, each over the last, and `--dry-run` printed no command for an MSVC kit.

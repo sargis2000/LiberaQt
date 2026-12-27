@@ -93,7 +93,10 @@ Walk the chain rather than reading `__cause__` once: an action nests two retries
 Then check, in this order:
 
 1. **Is it ambiguous?** `win.locator("...").count`. Type matching walks the inheritance chain, so
-   `QPushButton` also matches every subclass.
+   `QPushButton` also matches every subclass. If the matches an `AmbiguousSelectorError` lists are
+   all the *same* object, the agent is from 0.1.0-dev.6 or older, which matched an object once
+   per path to it: most items in a Qt Quick Controls scene several times over, and a field once
+   for every `QWidget` around it in `QWidget QLineEdit`. `liberaqt agents update` replaces it.
 2. **Are you searching the right root?** A window is never inside its own subtree.
 3. **Is the objectName really an identifier?** Names with spaces or slashes need
    `[objectName='...']`, not `#`.
@@ -186,8 +189,8 @@ wait_until(lambda: not dlg.exists, timeout=10, description="Preferences closed")
 ## QML: discovery, keys and screenshots work; the mouse does not
 
 Locators reach `QQuickItem`s and read their properties, and `object.tree` walks into a
-`QQuickWindow`'s `contentItem`. Measured against qmleasing on Qt 6.7.3, 6.5.3 and 5.15, and
-against Qt's own Qt Quick Controls example `quick/layouts` on Qt 6.7.3:
+`QQuickWindow`'s `contentItem`, each object once. Measured against qmleasing and against Qt's
+own Qt Quick Controls example `quick/layouts`, on Qt 6.7.3, 6.5.3 and 5.15:
 
 | At a Quick item or window | Result |
 |-----------------|--------|
@@ -202,6 +205,13 @@ After synthetic keys, read an item's `focus` rather than `activeFocus`: Qt gives
 inside the window that has focus, and synthetic input activates nothing. Native keys first bring
 the item's window to the front, as the click before a user's typing would.
 
+!!! warning "A scene inside a `QQuickWidget` is not reached"
+    A `QQuickWidget` draws its Qt Quick scene from a window that is never shown. That window is
+    not in `app.windows`, and the scene is not under the widget, so
+    `win.locator("QQuickWidget QQuickItem")` finds nothing. The `QQuickWidget` itself is an
+    ordinary widget: it can be found, its properties read back, and its screenshot shows the
+    scene. Measured on Qt's own `quickwidget` example, Qt 6.7.3.
+
 !!! warning "An older agent types into another window"
     An agent from 0.1.0-dev.6 or older returns normally from `type()` and `press()` at a Quick
     item or window **and types into the application's widget window** instead, into whatever has
@@ -209,19 +219,12 @@ the item's window to the front, as the click before a user's typing would.
     `liberaqt agents list` shows each agent's revision, and `liberaqt agents update` replaces one
     that is behind.
 
-### One Qt Quick Controls item, several matches
-
-In a Qt Quick Controls scene most items are matched several times over, each time as the same
-object: on Qt's own `quick/layouts` example, 4 `TextField`s matched 16 times. A strict selector for
-one of them raises `AmbiguousSelectorError`, listing matches that are all the same object, and
-`.count` and `.all()` count the repeats (the first two elements of `.all()` were the same field).
-`.first` gives the right object, so tell items apart by a property, not by position, and take
-`.first`:
-
-```python
-name = win.locator("TextField[placeholderText='Name']").first
-name.type("Ada")
-```
+!!! warning "An older agent matches a Qt Quick Controls item several times"
+    An agent from 0.1.0-dev.6 or older matches most items in a Qt Quick Controls scene several
+    times over, each time as the same object: on Qt's own `quick/layouts` example, 4 `TextField`s
+    matched 16 times. A strict selector for one of them raises `AmbiguousSelectorError` listing the
+    same object again and again, `.count` and `.all()` count the repeats, and `:nth(1)` can name
+    the same object as `:nth(0)`. `liberaqt agents update` replaces the agent.
 
 !!! note "Quick support is optional at build time"
     `agent/CMakeLists.txt` compiles the Quick backend only when `find_package(Qt Quick Qml)`

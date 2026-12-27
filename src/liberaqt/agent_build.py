@@ -442,6 +442,25 @@ def plan_build(kit: QtKit, source: Path, build_dir: Path | None = None,
     return BuildPlan(kit=kit, build_dir=build_dir, prefix=prefix, steps=steps, env=env)
 
 
+def plan_commands(plan: BuildPlan) -> list[str]:
+    """The commands a plan runs, written as a person would type them.
+
+    An MSVC plan's commands are in its batch script rather than in ``steps``, so reading only
+    ``steps`` showed nothing for it: ``--dry-run`` printed the tag of the build Libero needs and
+    not one command.
+
+    Args:
+        plan: From :func:`plan_build`.
+
+    Returns:
+        One line per command, ``vcvarsall`` included, without the script's error handling.
+    """
+    if plan.script is not None:
+        return [line.removesuffix(" || exit /b 1") for line in plan.script.splitlines()
+                if line and not line.startswith("@echo")]
+    return [subprocess.list2cmdline(step) for step in plan.steps]
+
+
 def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
     """Execute a build plan and verify what it installed.
 
@@ -471,9 +490,8 @@ def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
         script_path = Path(tempfile.mkdtemp(prefix="liberaqt-build-")) / "build.bat"
         script_path.write_text(plan.script, encoding="utf-8")
         if echo:
-            for line in plan.script.splitlines():
-                if line and not line.startswith("@echo"):
-                    print(f"  $ {line.removesuffix(' || exit /b 1')}")
+            for line in plan_commands(plan):
+                print(f"  $ {line}")
         result = subprocess.run(["cmd", "/c", str(script_path)], env=environ, check=False)
         if result.returncode != 0:
             raise AgentBuildError(
@@ -482,7 +500,7 @@ def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
                      "DLL is a common cause on Windows: close any application still running "
                      "with the agent loaded, since cmake --install cannot overwrite it.",
             )
-        return verify_installed(plan.kit.tag)
+        return verify_installed(plan.kit.tag, plan.prefix)
 
     for step in plan.steps:
         if echo:
@@ -494,28 +512,35 @@ def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
                 hint="A locked DLL is a common cause on Windows: close any application still "
                      "running with the agent loaded, since cmake --install cannot overwrite it.",
             )
-    return verify_installed(plan.kit.tag)
+    return verify_installed(plan.kit.tag, plan.prefix)
 
 
-def verify_installed(tag: str) -> Path:
+def verify_installed(tag: str, prefix: Path) -> Path:
     """Check that a freshly installed agent is one the launcher can actually use.
 
+    The binary checked is the one at ``prefix``. It used to be looked up by its tag on the search
+    path, which finds whichever copy comes first: after ``--prefix`` that was the cache's older
+    build, checked and reported as the one just installed, and a build into the cache was checked
+    through the ``LIBERAQT_AGENT_PATH`` copy that shadows it.
+
     Args:
-        tag: The tag it was installed under.
+        tag: The tag it was built for.
+        prefix: Where it was installed.
 
     Returns:
         The install prefix.
 
     Raises:
-        AgentBuildError: Nothing was installed under that tag, or the binary does not advertise
+        AgentBuildError: Nothing was installed at ``prefix``, or the binary does not advertise
             the plugin key naming its own architecture.
     """
-    build = next((b for b in agent_registry.installed() if str(b) == tag), None)
-    if build is None or not build.exists():
-        raise AgentBuildError(f"nothing was installed under the tag {tag}")
+    build = agent_registry.build_for(tag, prefix)
+    if not build.exists():
+        raise AgentBuildError(f"nothing was installed at {prefix}: there is no {build.library}")
     if not build.advertises_abi_key():
         raise AgentBuildError(
-            f"the agent installed as {tag} does not advertise the {build.abi_key} plugin key",
+            f"the agent installed as {tag} at {prefix} does not advertise the {build.abi_key} "
+            "plugin key",
             hint="CMake generates the metadata into liberaqt_plugin.json at configure time, so a "
                  "stale build directory can carry another ABI's key. Delete it and configure "
                  "again rather than trusting an incremental build.",

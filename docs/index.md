@@ -56,9 +56,10 @@ your afternoon rather than its own.
 | Widget discovery, selectors, actions, item views, menus | Working, exercised against real applications |
 | Auto-waiting and retrying assertions | Working, except that waiting for idle does not include animations |
 | Out-of-process children, including a different CPU architecture | Working — see [Child processes](guide/child-processes.md) |
-| QML **discovery** — locators reach Quick items, read properties | Working, except that in a Qt Quick Controls scene most items are matched several times over, so a strict selector for one is ambiguous — see [Troubleshooting](troubleshooting.md#one-qt-quick-controls-item-several-matches) |
+| QML **discovery** — locators reach Quick items, read properties | Working, Qt Quick Controls included |
 | QML **keys and screenshots** — typing at a `QQuickItem`, grabbing a Quick window or item | Working |
 | QML **mouse** — clicking, hovering, dragging at a `QQuickItem` | Not implemented; raises `UnsupportedOperationError` — see [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not) |
+| A Qt Quick scene inside a `QQuickWidget` | Not reached; the `QQuickWidget` itself can be found and screenshotted — see [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not) |
 | `quick.evaluate` and the other `quick.*` commands | Not implemented |
 | The recorder (`liberaqt record`) | Not wired up; fails immediately |
 

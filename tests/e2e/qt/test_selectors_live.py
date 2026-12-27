@@ -145,6 +145,27 @@ def test_descendant_and_direct_child_differ(win):
     )
 
 
+def test_a_descendant_step_reports_each_object_once(win):
+    """`QWidget QLineEdit` found each field once for every QWidget it sits inside.
+
+    A descendant step is searched beneath every object the step before it matched, and QWidget
+    matches the dock, the panel inside it and the panel inside that, so a field inside all three
+    was collected three times. Measured on Assistant: 10 matches for its 5 line edits, and
+    `:nth(0)` and `:nth(1)` both named the index's search field.
+    """
+    # Not vacuous: some field really is inside more than one QWidget below the window.
+    assert win.locator("QWidget QWidget QLineEdit").count > 0
+    nested = [loc.resolve() for loc in win.locator("QWidget QLineEdit").all()]
+    plain = [loc.resolve() for loc in win.locator("QLineEdit").all()]
+    assert nested == plain, (
+        f"'QWidget QLineEdit' found {nested}, 'QLineEdit' found {plain}: every field is inside "
+        "a QWidget here, so the two must name the same objects in the same order"
+    )
+    first = win.locator("QWidget QLineEdit:nth(0)").resolve(timeout=0)
+    second = win.locator("QWidget QLineEdit:nth(1)").resolve(timeout=0)
+    assert first != second, f":nth(0) and :nth(1) both named {first}"
+
+
 def test_has_filters_by_what_is_inside(win):
     """`:has()` keeps only the candidates containing a match for the inner selector.
 

@@ -9,8 +9,8 @@ before you build a workaround into a suite.
 ## QML: you can find, type at and screenshot Quick items, but not click them
 
 Locators reach `QQuickItem`s, QML-defined types (`Button_QMLTYPE_0`) and their properties, and
-`win.kind == "quick"` identifies a Quick window. Measured on Qt's qmleasing (Qt 6.7.3, 6.5.3 and
-5.15) and Qt's own `quick/layouts` example (Qt 6.7.3):
+`win.kind == "quick"` identifies a Quick window. Measured on Qt's qmleasing and Qt's own Qt Quick
+Controls example `quick/layouts` (Qt 6.7.3, 6.5.3 and 5.15):
 
 | Call on a Quick item or Quick window | 0.1.x behaviour |
 |---|---|
@@ -27,8 +27,12 @@ Locators reach `QQuickItem`s, QML-defined types (`Button_QMLTYPE_0`) and their p
 `type`, `press` and `win.keyboard.type` aimed at a Quick item or window report success and type
 into the focused field of the application's *widget* window instead (measured: typing `9` at a
 `QQuickText` turned qmleasing's spin box from 500 into 9500), and screenshots of Qt Quick raise
-`UnsupportedOperationError: nothing to grab`. `liberaqt agents list` shows the agent's revision,
-and `liberaqt agents update` replaces it.
+`UnsupportedOperationError: nothing to grab`. Such an agent also matches most items in a Qt Quick
+Controls scene several times over, as the same object (four `TextField`s matched 16 times), so a
+strict selector for one raises `AmbiguousSelectorError` listing that object again and again, and
+`.count`, `.all()` and `:nth(i)` count the repeats; a descendant selector such as `QWidget
+QLineEdit` repeats a field once for every `QWidget` around it, in a widget application too.
+`liberaqt agents list` shows the agent's revision, and `liberaqt agents update` replaces it.
 
 After synthetic keys, assert an item's `focus` property rather than `activeFocus`: Qt gives active
 focus only inside the window that has focus, and synthetic input activates nothing. Native keys
@@ -38,6 +42,14 @@ So a QML test can find items, assert their properties, type into them and take s
 cannot click. To drive a Quick item's logic, check what its meta-object exposes with
 `loc.methods()` and call it with `loc.invoke(...)`.
 
+**A Qt Quick scene inside a `QQuickWidget` cannot be reached at all.** The widget draws it from a
+window that is never shown, so the window is not in `app.windows`, and the scene is not under the
+widget: `win.locator("QQuickWidget QQuickItem")` finds nothing, and the widget's only children are
+its `QQmlEngine` and `QQmlComponent`. The `QQuickWidget` itself is an ordinary widget, so it can
+be found, its properties read, and `win.locator("QQuickWidget").screenshot()` returns a picture of
+the scene. Measured on Qt's own `quickwidget` example, Qt 6.7.3. **Fixed yet?**
+`win.locator("QQuickWidget QQuickItem").count` is above 0 in a window that holds one.
+
 The agent may also have been built without Qt Quick at all. In that case nothing inside a Quick
 window can be found. Check `app.capabilities.get("quick")` before debugging any QML failure.
 
@@ -46,26 +58,6 @@ items in a taller window), so never assert an exact count of QML objects.
 
 **Fixed yet?** `app.supports("quick.evaluate")` returns True, or a `click()` on a Quick item no
 longer raises.
-
-## A Qt Quick Controls item is matched several times
-
-In a scene built from Qt Quick Controls, most items are found several times over, each time as
-the same object. Measured on Qt's `quick/layouts` example (Qt 6.7.3): four `TextField`s were
-matched 16 times. So a strict selector for one of them raises `AmbiguousSelectorError`, listing
-"matches" that are all the same field, and `.count` and `.all()` count the repeats (the first two
-elements of `.all()` were the same field). Plain Qt Quick items, as in qmleasing, are found once
-each.
-
-Tell the items apart by a property, and take `.first`, which is the right object:
-
-```python
-name = win.locator("TextField[placeholderText='Name']").first
-name.type("Ada")
-```
-
-Do not assert a count of Qt Quick Controls items, and do not pick one by position.
-
-**Fixed yet?** `win.locator("TextField").count` equals the number of text fields on screen.
 
 ## Some documented selector attributes do not exist
 

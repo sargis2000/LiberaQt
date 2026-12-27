@@ -18,6 +18,7 @@ from __future__ import annotations
 import glob
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -115,6 +116,36 @@ def qt_tool(pytestconfig: pytest.Config):
         pytest.skip(f"{name} is not in any Qt installation found; "
                     f"pass --liberaqt-qt-bin or set QTDIR")
         raise AssertionError("unreachable")
+
+    return find
+
+
+@pytest.fixture(scope="session")
+def qt_example(qt_tool):
+    """Locate a file among the examples of the Qt installation ``qt_tool`` drives, or skip.
+
+    An example belongs to one Qt version and is run by that version's own ``qml``, so it is found
+    through the same installation's ``qmake -query QT_INSTALL_EXAMPLES`` rather than by globbing:
+    a 6.7 example opened by 6.5 tests neither. The online installer puts the examples outside the
+    kit (``C:/Qt/Examples/Qt-6.7.3``), and a distribution may not ship them at all.
+
+    Returns:
+        A callable taking a path relative to the examples directory --
+        ``"quick/layouts/layouts.qml"`` -- and returning it.
+    """
+
+    def find(relative: str) -> Path:
+        qmake = qt_tool("qmake")
+        try:
+            query = subprocess.run([str(qmake), "-query", "QT_INSTALL_EXAMPLES"],
+                                   capture_output=True, text=True, timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            pytest.skip(f"could not ask {qmake} where the examples are: {exc}")
+        examples = Path(query.stdout.strip())
+        candidate = examples / relative
+        if not candidate.is_file():
+            pytest.skip(f"Qt's example {relative} is not installed under {examples}")
+        return candidate
 
     return find
 

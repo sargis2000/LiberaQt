@@ -142,7 +142,8 @@ First measured at `5b60df0` (2026-10-04) against Assistant and qmleasing 6.7.3; 
 count re-measured at `46119ea` (2026-12-25) against Assistant 6.7.3 with agents built from
 that commit, and the QML behaviour after keys and screenshots at Qt Quick were fixed on top of
 `64e2045` (same day: qmleasing on 6.7.3, 6.5.3 and 5.15.0 MSVC x86, and Qt's `quick/layouts`
-example under `qml` on 6.7.3). Do not re-derive these; do confirm them if your
+example under `qml` on 6.7.3), and again after the duplicate matches were fixed on top of
+`544e357` (same day, the layouts example on all three). Do not re-derive these; do confirm them if your
 scenario touches one, and go deeper than the one-liner. When something here has been fixed, say so
 in your report: this list is only useful while it is true.
 
@@ -154,11 +155,11 @@ in your report: this list is only useful while it is true.
   `hover`, `wheel`, `drag_to`, `highlight` and `Window.mouse` raise `UnsupportedOperationError`
   at a Quick item or window, and `Locator.geometry` is `()` for a Quick item. Keys and
   screenshots at Qt Quick work; their old failures are in the fixed list.
-- **In a Qt Quick Controls scene most items are matched several times over.** On Qt's
-  `quick/layouts` example, 4 `TextField`s matched 16 times, each repeat with the same handle, so
-  a strict selector for one raises `AmbiguousSelectorError` listing four identical matches, and
-  `.count` and `.all()` count each field four times; `.first` works. qmleasing's plain items are
-  each found once. Judge how a user would ever work out what is wrong from that error.
+- **A Qt Quick scene inside a `QQuickWidget` is not reached.** Its items belong to a window that is
+  never shown, so it is not in `app.windows`, and `QQuickWidget QQuickItem` matches nothing; the
+  `QQuickWidget` itself can be found, and its screenshot shows the scene. Measured on Qt's own
+  `quickwidget` example (6.7.3), which no installed Qt tool provides: it was built from the
+  installation's examples into a scratch directory.
 - **`expect(win)` has a different, much smaller set of assertions.** `WindowAssertions` has only
   `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).not_.to_be_visible()` is an
   `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read
