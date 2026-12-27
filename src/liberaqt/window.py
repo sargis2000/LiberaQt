@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from .keyboard import Keyboard
     from .mouse import Mouse
     from .session import Session
+    from .suggest import Inspection
 
 
 class Window(Locator):
@@ -197,7 +198,9 @@ class Window(Locator):
         """Dump this window's object tree.
 
         Used by ``liberaqt inspect`` and by failure reports. Each node carries its handle, class,
-        objectName and display text, which is everything a selector is built from.
+        objectName and display text. From an agent that has them, it also carries what is set of
+        ``placeholderText``, ``accessibleName`` and ``toolTip``, ``"input": true`` for a widget
+        whose text is a value typed or picked, and ``"visible": false`` for a hidden one.
 
         Args:
             depth: How many levels to descend. ``-1`` means the whole tree.
@@ -209,6 +212,39 @@ class Window(Locator):
         """
         return self._session.call(Cmd.TREE, {"root": self._handle, "depth": depth,
                                              "visual_only": visual_only})
+
+    def inspect(self, depth: int = -1, include_internal: bool = False) -> Inspection:
+        """Suggest a selector for every object in this window, each checked against the agent.
+
+        What ``liberaqt inspect`` prints, for any window a script or a REPL has reached: a dialog
+        opened from a menu, for instance, which the command never sees. ``print()`` the result
+        for the table. A selector marked ``unique`` resolves to that object and no other through
+        ``win.locator(selector)``, because the agent was asked, not the tree.
+
+        Example::
+
+            dlg = app.wait_for_window(title="Preferences")
+            print(dlg.inspect())
+
+        Another window inside this one -- a dialog is a child of the window that opened it -- is
+        left out, and the summary names it: inspect it on its own.
+
+        Args:
+            depth: How many levels to descend. ``-1`` means the whole window.
+            include_internal: Also list Qt's own parts -- the scroll bars of a scroll area, a line
+                edit's clear button, a combo box's popup -- which are left out by default.
+
+        Returns:
+            An :class:`~liberaqt.suggest.Inspection`: a list of one
+            :class:`~liberaqt.suggest.Suggestion` per object, in tree order, which prints as the
+            table and its summary.
+
+        Raises:
+            StaleObjectError: The window has closed.
+        """
+        from .suggest import inspect_tree
+        return inspect_tree(self._session, self._handle, depth=depth,
+                            include_internal=include_internal)
 
     def __repr__(self) -> str:
         title = self._cached.get("title", self._handle)

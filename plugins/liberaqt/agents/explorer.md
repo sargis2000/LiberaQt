@@ -40,16 +40,27 @@ report what `doctor` said and point the caller at the `troubleshoot` skill.
 
 ```bash
 liberaqt inspect "<exe>" --depth 4 > "$TMP/inspect.txt"   # then grep/read only what you need
+liberaqt inspect "<exe>" --window "settings" --grep "port"   # or ask for only those rows
 ```
 
-Every row was checked by the agent's own engine. Treat `unique` as safe, and treat
-`positional (N of this type)` as having no stable handle.
+Every row was checked by the agent's own engine. Treat `unique` as safe, including a two-part
+one, which is unique beneath the ancestor it names first. Treat `positional (N of this type)` as
+having no stable handle, and `hidden` as there but not clickable until it is shown.
 
 ## Selectors for a window you have to navigate to
 
-`inspect` only sees what is open at startup. For anything else, navigate there in a script and
-rank its selectors with `suggest_all`, using the recipe in step 2 of the `write-tests` skill.
-Print only the rows for the objects you were asked about.
+`inspect` sees the windows open once the application has started. For anything else, navigate
+there in a script and inspect the window you reach:
+
+```python
+dlg = app.wait_for_window(title="Settings", timeout=10)
+rows = [row for row in dlg.inspect() if "port" in (row.selector + row.text).lower()]
+for row in rows:
+    print(row.selector, "|", row.text, "|", row.status)
+```
+
+`print(dlg.inspect())` prints the whole table and its summary; filtering it first keeps your
+answer short. Report only the rows for the objects you were asked about.
 
 ## Checking a selector or an action
 

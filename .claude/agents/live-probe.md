@@ -69,16 +69,23 @@ with LiberaQt(default_timeout=20.0) as lq:
 - `.claude/skills/libero-testing/SKILL.md` holds the rest of what is measured; read it first.
 
 `liberaqt inspect <exe>` prints a ranked, uniqueness-checked selector for every object, which is
-usually faster than walking the tree yourself. Uniqueness comes from the same engine the tests
-use, so `unique` means it. `inspect` only sees startup windows; for a dialog you navigated to,
-use the same machinery from your script:
+usually faster than walking the tree yourself; `--window TITLE` and `--grep TEXT` cut it down to
+what you were asked about. Uniqueness comes from the same engine the tests use, so `unique`
+means it, and a two-part `unique` selector is unique beneath the ancestor it names first.
+`inspect` sees the windows open once the application has started; for a dialog you navigated
+to, inspect it from your script, and filter before printing so the table stays out of your
+answer:
 
 ```python
-from liberaqt.suggest import format_table, resolver_for, suggest_all
-
 dlg = app.wait_for_window(title="Preferences", timeout=10)
-print(format_table(suggest_all(dlg.tree(depth=4), resolver_for(app._session, dlg.resolve()))))
+for row in dlg.inspect():
+    if "font" in (row.selector + row.text).lower():
+        print(row.selector, "|", row.text, "|", row.status)
 ```
+
+A dialog is a child of the window that opened it, so that window's table leaves it out and its
+summary names it. Qt's own parts (scroll bars, a line edit's clear button) are left out too;
+`include_internal=True` lists them.
 
 ## Probe hygiene
 

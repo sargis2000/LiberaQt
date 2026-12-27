@@ -89,10 +89,53 @@ subclass: `ancestor("QDockWidget")` returns a plain `QDockWidget` in Assistant a
 * **Strictness**: an action needs exactly one match. `AmbiguousSelectorError` is retryable, so an
   ambiguous locator surfaces as a timeout whose root cause names the candidates.
 
+## What `inspect` suggests (`suggest.py`)
+
+`liberaqt inspect`, `Window.inspect()` and `Locator.inspect()` all end in `inspect_tree`: read
+`object.tree`, then for each node try candidate selectors until the agent (`object.find`, never
+the tree) says one matches that node alone. Each rule below fixed a suggestion a tester would
+have copied into a test and later found broken.
+
+* **The order is what lasts longest.** objectName (`#name`, or `[objectName='...']`), the
+  caption, then `placeholderText`, `accessibleName` and `toolTip` (the agent sends each only when
+  set), a caption prefix (`[text^='...']`, 12 to 40 characters, cut at a word), then the bare
+  type. Next, the same candidates beneath the **anchor**: the nearest ancestor whose own selector
+  is unique on its own. Then any caption or description with a digit in it (`0 - 0 of 0 Hits`
+  changes with the data), first alone and then beneath the anchor. Last, `:nth()` inside the
+  anchor and then `:nth()` everywhere. The Index field went from `QLineEdit:nth(0)` to
+  `QDockWidget#IndexWindow QLineEdit` this way.
+* **Never a value someone types.** An input's text (the agent's `"input": true`, from
+  `inherits()` of the line edit, spin box, text edit and combo box classes, or the class-name
+  fallback for an older agent) is never a candidate. Assistant's address bar was once suggested
+  by the URL it held. Neither is a multi-line value (a Designer label's tool tip has "Object:"
+  and "Class:" on two lines until a form is open, and then says something else) nor rich text (a
+  value starting with `<`). Whitespace is collapsed, which is safe because the engine collapses
+  both sides of `=` before comparing.
+* **Qt's own parts are left out, and counted.** `qt_*` objectNames are hidden but their children
+  kept; a scroll area's bar containers and the private classes (`QLineEditIconButton`,
+  `QComboBoxPrivateContainer` and the rest of `QT_INTERNAL_CLASSES`) go with their whole subtree.
+  They used to be listed, numbered, and offered the advice to set an objectName on them.
+  `include_internal=True` and `--all` keep them.
+* **Other windows are left out.** A dialog is a QObject child of the window that opened it, so
+  the tree reaches it; `inspect_tree` skips every handle in `window.list` except the root, and
+  the summary names each one. Designer's New Form was printed twice before.
+* **Every answer is cached per selector** across one inspection, so a large window costs one
+  `object.find` per distinct candidate, not per node.
+* **A hidden object is marked, not dropped**: the agent sends `"visible": false`, the status gets
+  `, hidden`. It resolves, but a click waits for it to be shown.
+
+`--map FILE` writes every unique suggestion as an object map, one section per window, keys from
+`_entry_key` (objectName, then the description or caption that told it apart, never an input's
+text, then the class), a scoped entry's key prefixed with its anchor's. `--validate` calls an
+entry good when one window has exactly one match, whatever the others have: taking the largest
+count once failed every entry of a fresh Designer map that the main window had more of.
+
 ## Where it is pinned
 
 `tests/unit/test_selectors.py`, `test_selector_fixes.py`, `test_locator_scoping.py` and
-`test_bound_locators.py` for the client; `tests/e2e/qt/test_selectors_live.py` for every rule
+`test_bound_locators.py` for the client, `test_suggest.py` and `test_cli_inspect.py` for what
+`inspect` suggests, with `tests/e2e/qt/test_inspect_live.py` checking each suggestion against
+Assistant and Designer; `tests/e2e/qt/test_selectors_live.py` for every rule
 against Assistant, `test_qml_controls_live.py` for matching in a Qt Quick Controls scene, and
 `tests/e2e/libero/test_libero_selectors.py` for the other ABI, each with a negative control -- counting real matches cannot catch a filter that is not filtering, because
 "all of them" is a plausible-looking answer.

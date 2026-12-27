@@ -65,7 +65,8 @@ Write it somewhere outside the project, then read only what you need. From it, n
   and `to_have_title` compare exactly, placeholder included.
 - **Anything shown at startup**: a splash screen, a tip of the day, a licence or update prompt.
   The fixture has to dismiss these, or every test starts behind a modal dialog.
-- **A few stable selectors** (`unique` in the status column) for the smoke test.
+- **A few stable selectors** (`unique` in the status column) for the smoke test. Its summary,
+  at the end of each window's table, says how many objects can be told apart only by position.
 
 If the user has the `explorer` agent, it does this and returns a short table.
 
@@ -174,8 +175,10 @@ names the real title. Then restore it. A setup that cannot fail has not been tes
 
 Offer these and do them when asked:
 
-- **An object map** (`objects.yaml`), once a selector is used in more than one place. Check it
-  against the live application with `liberaqt inspect "<exe>" --validate objects.yaml`.
+- **An object map** (`objects.yaml`), once a selector is used in more than one place.
+  `liberaqt inspect "<exe>" --map objects.yaml` writes a first draft from every unique selector
+  of the windows open at startup; rename its keys and delete what the tests will never use.
+  Check it against the live application with `liberaqt inspect "<exe>" --validate objects.yaml`.
 - **Structure for a growing suite**: page objects and fixture scopes, in the `write-tests`
   skill's `references/suite-design.md`.
 - **CI**: the installed docs have a page and a complete GitHub Actions job (run `liberaqt docs`

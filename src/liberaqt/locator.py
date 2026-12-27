@@ -26,6 +26,7 @@ from .waits import retry, settle
 
 if TYPE_CHECKING:
     from .session import Session
+    from .suggest import Inspection
 
 SelectorLike = Union[str, dict, "sel.Selector", None]
 
@@ -885,6 +886,35 @@ class Locator:
                 item, or it is a Qt Quick item that is not visible or not in a window.
         """
         return self._session.grab(handle=self.resolve(), path=path)
+
+    def inspect(self, depth: int = -1, include_internal: bool = False) -> Inspection:
+        """Suggest a selector for every object inside this one, each checked against the agent.
+
+        ``liberaqt inspect`` for one part of a window -- a dock, a group box, a page -- which keeps
+        the table short in a large application. Every selector is for a locator chained off this
+        one: a ``unique`` one resolves to that object and no other through ``loc.locator(...)``.
+
+        Example::
+
+            dock = win.locator("QDockWidget#IndexWindow")
+            print(dock.inspect())
+
+        Args:
+            depth: How many levels to descend. ``-1`` means everything inside.
+            include_internal: Also list Qt's own parts, which are left out by default.
+
+        Returns:
+            An :class:`~liberaqt.suggest.Inspection`: a list of one
+            :class:`~liberaqt.suggest.Suggestion` per object, in tree order, which prints as the
+            table and its summary.
+
+        Raises:
+            TimeoutError: This locator did not resolve to one object. The chained cause carries
+                the real reason, as for :meth:`resolve`.
+        """
+        from .suggest import inspect_tree
+        return inspect_tree(self._session, self.resolve(), depth=depth,
+                            include_internal=include_internal)
 
     # ------------------------------------------------------------------ state
 

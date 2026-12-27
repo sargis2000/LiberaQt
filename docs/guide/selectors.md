@@ -196,6 +196,11 @@ liberaqt inspect "C:\Path\To\app.exe" --json
 ```
 
 `inspect` ranks candidate selectors per object and verifies uniqueness **with the engine**, so
-what it prints actually resolves.
+what it prints actually resolves. An object that nothing about tells apart is looked for beneath
+its nearest ancestor that has a unique selector, so Qt Assistant's Index field is
+`IndexWindow QLineEdit` rather than the first of five line edits; it is numbered only when even
+that fails. A field is never found by what was typed into it. For a dialog opened during a test,
+`print(dialog.inspect())` prints the same table; [the inspect command](cli.md#inspect) has the
+rest.
 
 See also the full [selector grammar reference](../SELECTORS.md).

@@ -61,6 +61,17 @@ What a Help entry or a link hands to the desktop, and reading the page it points
 
 ::: liberaqt.errors
 
+## Inspecting
+
+What `Window.inspect()` and `Locator.inspect()` return: a list of suggestions that prints as
+the table `liberaqt inspect` shows. See [the inspect command](../guide/cli.md#inspect).
+
+::: liberaqt.suggest
+    options:
+      members:
+        - Inspection
+        - Suggestion
+
 ## Session and object maps
 
 ::: liberaqt.session.Session

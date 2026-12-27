@@ -189,7 +189,7 @@ liberaqt doctor                  # env check: Qt found, agent ABI match, ptrace 
 liberaqt agents list|install|remove   # manage installed agent binaries
 liberaqt agents kits|build       # Qt kits on this machine, and build an agent from one
 liberaqt docs                    # serve this documentation locally
-liberaqt inspect ./myapp         # launch + interactive object browser (REPL + tree dump)
+liberaqt inspect ./myapp         # a checked selector for every object; -i for a REPL, --map for an object map
 liberaqt record ./myapp -o test_x.py
 liberaqt run tests/              # thin pytest wrapper with sane defaults
 ```

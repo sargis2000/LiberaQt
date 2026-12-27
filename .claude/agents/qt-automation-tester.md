@@ -165,9 +165,6 @@ in your report: this list is only useful while it is true.
   `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read
   (`is_visible` included) raises `StaleObjectError`; `wait_until(lambda: not dlg.exists, ...)` is
   the documented way to assert a window closed.
-- **A dialog reached by navigation can only be inspected through a private attribute:**
-  `suggest_all(dlg.tree(), resolver_for(app._session, dlg.resolve()))`. `liberaqt inspect` sees
-  startup windows only.
 
 **Deliberate, documented, still worth judging as design:**
 

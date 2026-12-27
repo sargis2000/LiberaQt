@@ -34,23 +34,39 @@ verdict on each — verified by the selector engine, not guessed:
 
 ```title="Output (abridged)"
 === <Window 'Qt Assistant'> ===
-SELECTOR                                        TEXT                  STATUS
-CentralWidget                                                         unique
-QToolButton[text='Previous']                    Previous              unique
-QCheckBox[text='Case Sensitive']                Case Sensitive        unique
-HelpViewer                                                            unique
-QDockWidget#IndexWindow                         Index                 unique
-QDockWidget[objectName='Open Pages']            Open Pages            unique
-QToolButton:nth(0)                                                    positional (30 of this type) - set an objectName
-QLineEdit:nth(0)                                                      positional (5 of this type) - set an objectName
+SELECTOR                                         TEXT                  STATUS
+QDockWidget#IndexWindow                          Index                 unique
+IndexWindow QLineEdit                                                  unique
+QDockWidget[objectName='Open Pages']             Open Pages            unique
+QMenu[text='File']                               File                  unique, hidden
+QToolButton[text='Back']                         Back                  unique
+QStatusBar QWidget:nth(1)                                              positional (4 of this type)
+CentralWidget                                                          unique
+QToolButton[text='Previous']                     Previous              unique, hidden
+QCheckBox[text='Case Sensitive']                 Case Sensitive        unique, hidden
+HelpViewer                                                             unique
+
+72 objects: 67 uniquely addressable (19 by objectName, 24 by text, 24 by type), 5 only by position
+10 of the unique ones are unique only beneath an ancestor, which the selector names first.
+30 are hidden right now (a closed menu, a tool bar that is off, a page not shown). ...
 ```
 
 Read the **STATUS** column before anything else:
 
-- `unique` — safe to use.
+- `unique` — safe to use. A selector in two parts, such as `IndexWindow QLineEdit`, is unique
+  *beneath* its first part: there are five line edits in the window and one in the Index dock.
+  Paste it whole.
 - `positional (N of this type)` — the only way to address it is by index, which breaks the moment
   the layout changes. Prefer a different anchor, or ask the application's developers for an
   `objectName`.
+- `hidden` — it is there and resolves, but is not shown right now: a closed menu, or the find bar
+  before Ctrl+F. A click reaches it only once it is shown.
+
+`inspect` never builds a selector from what a field holds — Assistant's address bar shows a URL,
+and the next page would change it — and it leaves out the parts Qt builds inside its widgets
+(scroll bars, a line edit's clear button), which `--all` lists. For a dialog that only opens
+after a click, inspect it from a script or the REPL (`liberaqt inspect ... -i`):
+`print(app.wait_for_window(title="Preferences").inspect())`.
 
 !!! tip "Uniqueness cannot be eyeballed"
     Type matching walks the inheritance chain, so `QPushButton` also matches every subclass of it.

@@ -445,6 +445,8 @@ def cmd_agents(args: argparse.Namespace) -> int:
 
 def _validate_object_map(app, path: str) -> int:
     """Check every entry in an object map still resolves to exactly one object."""
+    from .errors import InvalidSelectorError
+    from .selectors import parse
     from .session import ObjectMap
     from .suggest import resolver_for
 
@@ -457,22 +459,42 @@ def _validate_object_map(app, path: str) -> int:
     failures = 0
     for name, selector in sorted(object_map.items()):
         # An entry is valid if it resolves uniquely in *some* window: a dialog's objects are not
-        # in the main window, and that is not an error. The windows are read afresh for each
+        # in the main window, and that is not an error -- and neither is matching several objects
+        # in a window it is not for. Taking the largest count failed every entry of a map
+        # `inspect --map` had just written for Qt Designer's New Form dialog that the main window
+        # has more of, its `QHeaderView` among them. The windows are read afresh for each
         # entry, and one that closes meanwhile is skipped: Libero's startup prompt and splash
         # come and go while this runs, and one of them used to end the whole command as stale.
-        counts = []
+        # One bad entry is reported as one bad entry. An empty one (`name:` with nothing after
+        # it) crashed the command with a traceback, and one that does not parse ended it at that
+        # entry, with nothing said about the rest.
+        if not isinstance(selector, str):
+            print(f"  INVALID    {name:28} not a selector: {selector!r}")
+            failures += 1
+            continue
+        try:
+            parse(selector)
+        except InvalidSelectorError as exc:
+            print(f"  INVALID    {name:28} {selector}  ({str(exc).splitlines()[0]})")
+            failures += 1
+            continue
+        found = []
         for window in app.windows:
             try:
-                counts.append(len(resolver_for(app._session, window.resolve())(selector)))
+                count = len(resolver_for(app._session, window.resolve())(selector))
             except StaleObjectError:
                 continue
-        best = max(counts) if counts else 0
-        if best == 1:
-            print(f"  ok         {name:28} {selector}")
-        elif best == 0:
+            found.append((window, count))
+        if any(count == 1 for _, count in found):
+            elsewhere = [f"{count} in {_window_title(window)!r}"
+                         for window, count in found if count > 1]
+            note = f"  (also matches {', '.join(elsewhere)})" if elsewhere else ""
+            print(f"  ok         {name:28} {selector}{note}")
+        elif not any(count for _, count in found):
             print(f"  MISSING    {name:28} {selector}")
             failures += 1
         else:
+            best = max(count for _, count in found)
             print(f"  AMBIGUOUS  {name:28} {selector}  ({best} matches)")
             failures += 1
 
@@ -481,9 +503,35 @@ def _validate_object_map(app, path: str) -> int:
     return 1 if failures else 0
 
 
+def _window_title(window) -> str:
+    """A window's title, or the one it was listed with once it has closed."""
+    try:
+        return getattr(window, "title", "") or ""
+    except LiberaQtError:
+        return (getattr(window, "_cached", None) or {}).get("title", "")
+
+
+def _window_handles(windows) -> set:
+    """The handles of the windows listed, skipping any that has closed meanwhile."""
+    handles = set()
+    for window in windows:
+        try:
+            handles.add(window.resolve())
+        except LiberaQtError:
+            continue
+    return handles
+
+
 def cmd_inspect(args: argparse.Namespace) -> int:
     """Launch the app and show how to address the objects in it."""
-    from .suggest import format_table, resolver_for, suggest_all, summarize
+    from . import suggest
+
+    if args.map and os.path.exists(args.map):
+        # Checked before launching, so a long startup is not wasted on a refusal.
+        print(f"error: {args.map} already exists. inspect writes a new object map and does not "
+              f"overwrite one; to check an existing map, use --validate {args.map}",
+              file=sys.stderr)
+        return 2
 
     with LiberaQt(trace=args.trace) as qd:
         app = qd.launch(args.exe, args=args.app_args, qt=args.qt, timeout=args.timeout)
@@ -503,9 +551,24 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         # does, and was all there was to list, so inspect printed nothing and exited 0. Look
         # again until something stays open long enough to show, and say so if nothing does.
         shown = 0
+        sections = []
+        titles = set()
+        inspected = []
         deadline = time.monotonic() + args.timeout
         while True:
-            for window in app.windows:
+            every = list(app.windows)
+            titles.update(_window_title(window) for window in every)
+            windows = every
+            if args.window:
+                wanted = args.window.lower()
+                windows = [w for w in every if wanted in _window_title(w).lower()]
+            # A dialog is a child of the window that opened it, so its objects are inside that
+            # window's tree too. Every window is left out of the tables of the windows it sits
+            # inside, whether it gets a table of its own here or not: Qt Designer's "New Form"
+            # dialog was printed twice, the second time with every position counted across the
+            # main window.
+            handles = _window_handles(every)
+            for window in windows:
                 try:
                     tree = window.tree(depth=args.depth)
                 except StaleObjectError:
@@ -516,27 +579,51 @@ def cmd_inspect(args: argparse.Namespace) -> int:
                     print(json.dumps(tree, indent=2)[:200000])
                     continue
                 try:
-                    suggestions = suggest_all(tree, resolver_for(app._session, window.resolve()),
-                                              include_internal=args.all)
+                    root = window.resolve()
+                    result = suggest.suggest_all(tree, suggest.resolver_for(app._session, root),
+                                                 include_internal=args.all,
+                                                 skip=handles - {root})
                 except StaleObjectError:
                     print("(closed while being read)")
                     continue
-                print(format_table(suggestions))
+                rows = result
+                if args.grep:
+                    needle = args.grep.lower()
+                    rows = [s for s in result
+                            if needle in s.selector.lower() or needle in s.text.lower()]
+                print(suggest.format_table(rows))
+                if args.grep:
+                    print(f"({len(rows)} of {len(result)} rows mention {args.grep!r})")
                 print()
-                print(summarize(suggestions))
+                print(suggest.summarize(result))
+                sections.append((_window_title(window), result))
+                inspected.append(window)
             if shown or time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
         if not shown:
-            print(f"no window of {args.exe} stayed open long enough to inspect",
-                  file=sys.stderr)
+            if args.window:
+                print(f"no window of {args.exe} with {args.window!r} in its title stayed open; "
+                      f"the titles seen were {sorted(t for t in titles if t)}", file=sys.stderr)
+            else:
+                print(f"no window of {args.exe} stayed open long enough to inspect",
+                      file=sys.stderr)
             return 1
+
+        if args.map:
+            with open(args.map, "w", encoding="utf-8") as fh:
+                fh.write(suggest.object_map(sections, source=os.path.basename(args.exe)))
+            entries = sum(1 for _, result in sections for item in result if item.unique)
+            print(f"\nwrote {entries} entries to {args.map}; "
+                  f"`liberaqt inspect {args.exe} --validate {args.map}` checks it later")
 
         if args.interactive:
             import code
             code.interact(
-                banner="liberaqt inspect -- `app`, `win` are bound. Ctrl-D to quit.",
-                local={"app": app, "win": app.windows[0] if app.windows else None, "qd": qd},
+                banner="liberaqt inspect -- `app` and `win` are bound. print(win.inspect()) lists "
+                       "selectors again; a dialog you open is app.wait_for_window(title=...), "
+                       "and .inspect() works on it too. Ctrl-D to quit.",
+                local={"app": app, "win": inspected[0] if inspected else None, "qd": qd},
             )
     return 0
 
@@ -1058,7 +1145,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="drop into a REPL with `app` and `win` bound")
     p.add_argument("--json", action="store_true", help="dump the raw object tree instead")
     p.add_argument("--all", action="store_true",
-                   help="include Qt's internal objects (qt_scrollarea_viewport and friends)")
+                   help="include Qt's internal parts (scroll bars, a line edit's clear button...)")
+    p.add_argument("--window", metavar="TITLE",
+                   help="only the windows whose title contains TITLE, ignoring case")
+    p.add_argument("--grep", metavar="TEXT",
+                   help="only the rows whose selector or text contains TEXT, ignoring case")
+    p.add_argument("--map", metavar="FILE",
+                   help="also write every unique selector to FILE, a new object map")
     p.add_argument("--validate", metavar="MAP",
                    help="check every entry in an object map still resolves uniquely")
     p.add_argument("--timeout", type=float, default=60.0,

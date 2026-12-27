@@ -101,8 +101,12 @@ Then check, in this order:
 3. **Is the objectName really an identifier?** Names with spaces or slashes need
    `[objectName='...']`, not `#`.
 4. **Is the class namespaced?** `QMetaObject::className()` reports the qualified name.
+5. **Was it `positional` when `liberaqt inspect` suggested it?** An `:nth()` counts objects in the
+   order the engine finds them, so one that comes or goes before it -- a dock, a status bar
+   message -- moves it on. Find the widget by something it has (`print(win.inspect())` again),
+   scope it beneath an ancestor that is unique, or give it an `objectName` in the application.
 
-`liberaqt inspect --interactive` answers all four in about a minute.
+`liberaqt inspect --interactive` answers all five in about a minute.
 
 ## The click does nothing
 

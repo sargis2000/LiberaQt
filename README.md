@@ -81,21 +81,28 @@ win.locator("Button[text='Save']")                   # a QML Button, in a Qt Qui
 ### Finding out what to write
 
 `liberaqt inspect ./app` launches the application and prints a selector for every object in it,
-ranked by how well it will age — objectName first, then visible text, position only as a last
-resort — with each one marked unique or ambiguous:
+ranked by how well it will age: objectName first, then the caption, then a placeholder, accessible
+name or tool tip, then the type, each looked for beneath the nearest ancestor that has a unique
+selector before anything is numbered. It never builds one from what a field holds, and leaves out
+the scroll bars and buttons Qt builds inside its own widgets. From Qt Assistant:
 
 ```
-SELECTOR                        TEXT       STATUS
-QLineEdit#usernameField                    unique
-QLabel[text='User']             User       unique
-QPushButton#submitButton        Log in     unique
-QScrollBar:nth(0)                          positional (6 of this type)
+SELECTOR                                TEXT                  STATUS
+QDockWidget#IndexWindow                 Index                 unique
+IndexWindow QLineEdit                                         unique
+QToolButton[toolTip='Previous search']                        unique, hidden
+QToolBar#AddressToolBar QLineEdit       qthelp://org.qt-p...  unique, hidden
+QHelpSearchResultWidget QLabel          0 - 0 of 0 Hits       unique
+QStatusBar QWidget:nth(1)                                     positional (4 of this type)
 ```
 
 Uniqueness is answered by the same selector engine your tests use, not guessed from the tree, so
-`unique` means it. Add `-i` to keep the app open in a REPL and try selectors against it live.
+`unique` means it; `hidden` marks what is not shown right now, such as a closed menu. Add `-i` to
+keep the app open in a REPL, where `print(win.inspect())` lists them again, and a dialog you have
+opened is `app.wait_for_window(title=...).inspect()`.
 
-For larger suites, keep selectors in an object map so a UI change is a one-line fix:
+For larger suites, keep selectors in an object map so a UI change is a one-line fix
+(`liberaqt inspect ./app --map objects.yaml` writes a first draft to rename):
 
 ```yaml
 # objects.yaml
@@ -139,6 +146,7 @@ liberaqt doctor [exe]        environment and ABI check
 liberaqt agents list|install manage agent binaries
 liberaqt inspect ./app       suggest a selector for every object, and say which are unique
 liberaqt inspect ./app -i    same, then drop into a REPL with `app` and `win` bound
+liberaqt inspect ./app --map objects.yaml        write an object map of every unique selector
 liberaqt inspect ./app --validate objects.yaml   check an object map still resolves
 liberaqt record ./app -o test_x.py   not working yet: fails at once
 liberaqt docs                serve the documentation locally (needs the [docs] extra)

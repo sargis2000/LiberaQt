@@ -153,3 +153,153 @@ def test_listing_looks_again_until_a_window_stays(driver, capsys):
     driver["app"] = Arriving(busy=False)
     assert cli.main(["inspect", "libero.exe", "--json", "--timeout", "5"]) == 0
     assert "<Window 'Information'>" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ choosing and writing
+
+class Window:
+    def __init__(self, handle, title, tree):
+        self.handle, self.title, self._tree = handle, title, tree
+
+    def resolve(self):
+        return self.handle
+
+    def tree(self, depth=-1):
+        return self._tree
+
+    def __repr__(self):
+        return f"<Window {self.title!r}>"
+
+
+def _node(cls, handle, text="", name="", children=()):
+    return {"class": cls, "handle": handle, "text": text, "objectName": name,
+            "children": list(children)}
+
+
+@pytest.fixture
+def designer(monkeypatch):
+    """Qt Designer as inspect sees it: its New Form dialog is a child of the main window."""
+    dialog = [_node("QPushButton", "o3", text="Create"), _node("QHeaderView", "o4")]
+    main = Window("w1", "Qt Designer", _node("QMainWindow", "w1", children=[
+        _node("QToolBar", "o1", name="fileToolBar", children=[
+            _node("QToolButton", "o2", text="New")]),
+        _node("NewForm", "d1", text="New Form", children=dialog),
+        _node("QHeaderView", "o5"),
+        _node("QHeaderView", "o6"),
+    ]))
+    new_form = Window("d1", "New Form", _node("NewForm", "d1", text="New Form", children=dialog))
+    found = {
+        "w1": {"QToolBar#fileToolBar": ["o1"], "QToolButton[text='New']": ["o2"],
+               "QPushButton[text='Create']": ["o3"], "QHeaderView": ["o4", "o5", "o6"]},
+        "d1": {"QPushButton[text='Create']": ["o3"], "QHeaderView": ["o4"]},
+    }
+
+    class App:
+        windows = [main, new_form]
+        _session = object()
+
+        def wait_for_idle(self, timeout=None):
+            pass
+
+    class FakeLiberaQt:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def launch(self, exe, **kwargs):
+            return App()
+
+    import liberaqt.suggest as suggest
+    monkeypatch.setattr(cli, "LiberaQt", FakeLiberaQt)
+    monkeypatch.setattr(suggest, "resolver_for",
+                        lambda session, root: lambda selector: found[root].get(selector, []))
+    return App
+
+
+def test_a_window_inside_another_is_left_out_of_its_table(designer, capsys):
+    """Designer's New Form dialog was printed twice, positions counted across the main window."""
+    assert cli.main(["inspect", "designer.exe"]) == 0
+    out = capsys.readouterr().out
+    main, dialog = out.split("=== <Window 'New Form'> ===")
+    assert "Create" not in main
+    assert "NewForm 'New Form' inside it is a window of its own" in main
+    assert "QPushButton[text='Create']" in dialog
+
+
+def test_window_chooses_by_part_of_the_title_and_still_leaves_the_others_out(designer, capsys):
+    assert cli.main(["inspect", "designer.exe", "--window", "designer"]) == 0
+    out = capsys.readouterr().out
+    assert "<Window 'Qt Designer'>" in out and "<Window 'New Form'>" not in out
+    assert "Create" not in out, "the dialog is left out even when it gets no table of its own"
+
+
+def test_window_that_matches_nothing_says_what_there_is(designer, capsys):
+    assert cli.main(["inspect", "designer.exe", "--window", "Preferences",
+                     "--timeout", "0.3"]) == 1
+    assert "the titles seen were ['New Form', 'Qt Designer']" in capsys.readouterr().err
+
+
+def test_grep_keeps_the_rows_that_mention_it(designer, capsys):
+    assert cli.main(["inspect", "designer.exe", "--window", "designer", "--grep", "NEW"]) == 0
+    out = capsys.readouterr().out
+    assert "QToolButton[text='New']" in out
+    assert "QHeaderView" not in out.split("(1 of 4 rows mention 'NEW')")[0]
+
+
+def test_map_writes_an_object_map_that_validates(designer, tmp_path, capsys):
+    pytest.importorskip("yaml")
+    from liberaqt.session import ObjectMap
+
+    path = tmp_path / "objects.yaml"
+    assert cli.main(["inspect", "designer.exe", "--map", str(path)]) == 0
+    assert f"wrote 4 entries to {path}" in capsys.readouterr().out
+    assert dict(ObjectMap.load(str(path)).items()) == {
+        "qt_designer.file_tool_bar": "QToolBar#fileToolBar",
+        "qt_designer.new": "QToolButton[text='New']",
+        "new_form.create": "QPushButton[text='Create']",
+        "new_form.header_view": "QHeaderView",
+    }
+
+    # The dialog's header view is unique in the dialog and one of three in the main window. That
+    # is not ambiguous: the largest count used to decide, and failed the map just written.
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "4/4 entries resolve uniquely" in out
+    assert "(also matches 3 in 'Qt Designer')" in out
+
+
+def test_map_will_not_overwrite_a_file_and_says_so_before_launching(designer, tmp_path,
+                                                                    monkeypatch, capsys):
+    path = tmp_path / "objects.yaml"
+    path.write_text("mine: {}\n", encoding="utf-8")
+    monkeypatch.setattr(designer, "wait_for_idle", lambda self, timeout=None: pytest.fail(
+        "launched before refusing"))
+    assert cli.main(["inspect", "designer.exe", "--map", str(path)]) == 2
+    assert "already exists" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == "mine: {}\n"
+
+
+def test_validate_reports_an_empty_or_broken_entry_and_goes_on(designer, tmp_path, capsys):
+    pytest.importorskip("yaml")
+    path = tmp_path / "objects.yaml"
+    path.write_text('main:\n  ok: "QToolBar#fileToolBar"\n  empty:\n  broken: "QPushButton["\n',
+                    encoding="utf-8")
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "INVALID    main.empty" in out and "not a selector: None" in out
+    assert "INVALID    main.broken" in out and "expected an identifier" in out
+    assert "1/3 entries resolve uniquely" in out
+
+
+def test_validate_accepts_an_entry_unique_in_one_window_and_repeated_in_another(designer,
+                                                                                tmp_path, capsys):
+    pytest.importorskip("yaml")
+    path = tmp_path / "objects.yaml"
+    path.write_text('new_form:\n  header_view: "QHeaderView"\n', encoding="utf-8")
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 0
+    assert "1/1 entries resolve uniquely" in capsys.readouterr().out

@@ -196,8 +196,8 @@ selectors**, not after they fail.
 ```bash
 liberaqt inspect "C:\Path\app.exe"
 liberaqt inspect "C:\Path\app.exe" --depth 4
-liberaqt inspect "C:\Path\app.exe" --json
-liberaqt inspect "C:\Path\app.exe" --all
+liberaqt inspect "C:\Path\app.exe" --window "New Form" --grep create
+liberaqt inspect "C:\Path\app.exe" --map objects.yaml
 liberaqt inspect "C:\Path\app.exe" --validate objects.yaml
 liberaqt inspect "C:\Path\app.exe" --interactive
 ```
@@ -205,12 +205,59 @@ liberaqt inspect "C:\Path\app.exe" --interactive
 | Option | Effect |
 |--------|--------|
 | `--depth N` | how deep to walk the tree |
+| `--window TITLE` | only the windows whose title contains `TITLE`, ignoring case |
+| `--grep TEXT` | only the rows whose selector or text contains `TEXT`, ignoring case; the summary still counts everything |
+| `--map FILE` | also write an [object map](object-maps.md) skeleton of every unique selector; refuses to overwrite a file |
+| `--validate MAP` | check every entry in an object map still resolves uniquely, instead of listing |
 | `--json` | dump the raw object tree instead of ranked selectors |
-| `--all` | include Qt's internal objects (`qt_scrollarea_viewport` and friends) |
-| `--validate MAP` | check every entry in an [object map](object-maps.md) still resolves uniquely |
+| `--all` | include Qt's own internal parts (scroll bars, a line edit's clear button, `qt_scrollarea_viewport`) |
 | `--interactive`, `-i` | drop into a REPL with `app` and `win` bound |
 | `--qt VERSION` | force a Qt version instead of detecting it |
 | `--trace` | log every protocol message |
+
+Each window gets a table, and every selector in it has been checked against the agent, which is
+the only reliable judge: type matching walks the inheritance chain, so a tree dump cannot say
+what is unique. The **STATUS** column says how it fared:
+
+| Status | Meaning |
+|--------|---------|
+| `unique` | finds this object and no other. A selector in two parts, such as `QToolBar#AddressToolBar QLineEdit`, is unique beneath its first part; paste it whole |
+| `positional (N of this type)` | nothing tells it apart but its place among `N` of its type, inside the ancestor named first when there is one. It breaks when the layout changes: give the widget an `objectName` |
+| `hidden` (added to the above) | there and resolvable, but not shown right now: a closed menu, a tool bar that is off, a page or tab not shown. A click reaches it only once it is shown |
+| `not found` | it went away between reading the tree and asking about it |
+
+How a selector is chosen, best first:
+
+1. the `objectName`, as `#name`, or `[objectName='...']` when the name is not an identifier;
+2. the caption (`[text='...']`), or its start (`[text^='...']`) when it is longer than 40
+   characters;
+3. a placeholder, accessible name or tool tip;
+4. the type alone;
+
+each tried across the window and then beneath the nearest ancestor that has a unique selector of
+its own, and only then a position, counted inside that ancestor. Three things are never used: an
+input's text (a line edit, spin box or combo box holds whatever was typed or picked last, so a
+test that finds it by its text cannot find it again), text on several lines, and rich text. A
+caption with a digit in it (`0 - 0 of 0 Hits`) is usually a count the application changes, so it
+is used only when nothing else is unique.
+
+The summary under each table counts how the objects were told apart, how many are hidden and how
+many of Qt's own parts were left out. A dialog is a child of the window that opened it, so it is
+left out of that window's table, named in its summary, and given a table of its own.
+
+`inspect` sees the windows that are open once the application has started. For a dialog that
+only opens after a click, inspect it from Python, which prints the same table:
+
+```python
+dlg = app.wait_for_window(title="Preferences")
+print(dlg.inspect())
+print(win.locator("QDockWidget#IndexWindow").inspect())   # just one part of a window
+```
+
+`--map FILE` writes every unique selector as an [object map](object-maps.md) entry, one section
+per window, and leaves the positional ones as comments. The keys are a first draft: rename them
+to what they mean in your tests, then check the map whenever the application changes with
+`--validate FILE`.
 
 `--interactive` is the fastest way to explore an unfamiliar application:
 

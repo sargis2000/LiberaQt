@@ -44,32 +44,40 @@ ports a Squish, pytest-qt or pywinauto suite; `troubleshoot` diagnoses failures.
    liberaqt inspect "<exe>" --depth 3
    ```
 
-   Each row is checked against the same engine the test uses. `unique` is safe to use.
-   `positional (N of this type)` means the object has no stable handle (see "Choosing a
-   selector" below). The application's source code is a good hint for `objectName`s, but confirm
+   Each row is checked against the same engine the test uses, and its status says how far to
+   trust it:
+
+   | Status | Meaning |
+   |---|---|
+   | `unique` | Use it. A two-part one (`QDockWidget#IndexWindow QLineEdit`) is unique beneath the ancestor it names first, which is how `inspect` tells apart objects with no handle of their own |
+   | `positional (N of this type)` | No stable handle (see "Choosing a selector" below) |
+   | `..., hidden` | Exists but is not shown right now (a closed menu, a page not selected). It resolves, but a click reaches it only once it is shown |
+
+   `inspect` never builds a selector from what a field holds, because that changes the moment
+   someone types. The application's source code is a good hint for `objectName`s, but confirm
    every selector live: type matching follows inheritance, so a selector that looks unique in the
    source can match several objects at runtime.
 
-   `inspect` only sees windows that are open at startup, and its output runs to tens of
-   kilobytes. When you only need a few selectors, use the **`explorer` agent**, which returns a
-   short verified table. For a dialog you have to navigate to, rank its selectors from a
-   throwaway script with the same machinery `inspect` uses:
+   The output of a large application runs to tens of kilobytes. `--window TITLE` keeps only the
+   windows whose title contains TITLE, and `--grep TEXT` only the rows that mention TEXT. When
+   you need just a few selectors, use the **`explorer` agent**, which returns a short verified
+   table. `inspect` sees the windows open once the application has started. For a dialog you
+   have to navigate to, open it from a throwaway script and inspect it there:
 
    ```python
    from liberaqt import liberaqt
-   from liberaqt.suggest import format_table, resolver_for, suggest_all, summarize
 
    with liberaqt(default_timeout=15.0) as lq:
        app = lq.launch(EXE, timeout=120.0)
        app.window(title="Main Window").menu("Edit > Preferences...").trigger()
        dlg = app.wait_for_window(title="Preferences", timeout=10)
-       rows = suggest_all(dlg.tree(depth=4), resolver_for(app._session, dlg.resolve()))
-       print(format_table(rows))
-       print(summarize(rows))
+       print(dlg.inspect())                                       # the whole dialog
+       print(dlg.locator("QGroupBox[title='Fonts']").inspect())   # or one part of it
    ```
 
-   `app._session` is private. If the installed version has removed it, check candidate selectors
-   one at a time with `.count` instead.
+   `liberaqt inspect "<exe>" -i` does the same interactively, with `app` and `win` bound. A
+   dialog is a child of the window that opened it, so the window's table leaves the dialog out
+   and names it at the end: inspect each window on its own.
 3. **Write the test** following the rules below.
 4. **Run it.** When it fails, read the root cause and `liberaqt-trace/` before you change
    anything (see "When it fails").
@@ -148,10 +156,15 @@ Prefer the most stable handle the application gives you, in this order:
 1. **`objectName`.** `QPushButton#okButton`. If the name contains spaces or slashes, use
    `[objectName='comment/context view']`, because `#` only takes an identifier.
 2. **Visible text.** `QPushButton[text='Apply']`. Breaks when the product is translated or the
-   wording changes.
-3. **Structure.** `QDockWidget#IndexWindow QLineEdit`, `QListView:has(QLabel[text='Inbox'])`.
-4. **Position.** `.nth(3)`. Last resort, and needs a comment. If the application is yours, add an
+   wording changes. Never a field's contents, which change as soon as someone types.
+3. **A description**, for a widget with no caption: `QLineEdit[placeholderText='Filter']`,
+   `QToolButton[toolTip='Previous search']`, `*[accessibleName='Volume']`. Translated like text.
+4. **Structure.** `QDockWidget#IndexWindow QLineEdit`, `QListView:has(QLabel[text='Inbox'])`.
+5. **Position.** `.nth(3)`. Last resort, and needs a comment. If the application is yours, add an
    `objectName` instead.
+
+`inspect` ranks its suggestions in this order. A caption with a number in it (`3 items`) is
+ranked after the structure, because it changes with the data.
 
 Four rules that catch people out:
 
@@ -166,9 +179,11 @@ Four rules that catch people out:
   `ancestor()` can return a subclass, so compare handles (`loc.resolve()`), not class names.
 
 Selectors that keep breaking belong in an object map (`objects.yaml`, used through
-`win.obj("dialog.ok")`). Check the map against the live application with
-`liberaqt inspect "<exe>" --validate objects.yaml`. It exits non-zero on a missing or ambiguous
-entry, so it also works as a CI check after the application is upgraded.
+`win.obj("dialog.ok")`). `liberaqt inspect "<exe>" --map objects.yaml` writes a first draft from
+every unique selector, one section per window. Rename its keys and delete what you will never
+use. Check the map against the live application with
+`liberaqt inspect "<exe>" --validate objects.yaml`. It exits non-zero on a missing, ambiguous or
+unparseable entry, so it also works as a CI check after the application is upgraded.
 
 ## Rules that make GUI tests reliable
 

@@ -67,3 +67,15 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
 - Found rebuilding agents for that fix: `liberaqt agents build --prefix DIR` checked and reported
   the cache's older copy of the tag (`installed -> <the cache>`), `--all --prefix DIR` installed
   every kit into `DIR`, each over the last, and `--dry-run` printed no command for an MSVC kit.
+- From improving `liberaqt inspect` on Assistant and Designer (113 objects, 65 called unique;
+  189 and 79 in Designer): Qt's own parts were listed and numbered (a scroll area's bars and
+  containers, a line edit's clear button, a combo box's popup), and the summary told the user to
+  give Qt's clear button an objectName; the Index field was `QLineEdit:nth(0)` rather than
+  scoped beneath its dock; the address bar was suggested by the URL it held, so typing broke the
+  selector; buttons told apart only by a tool tip (Previous/Next search) and fields only by a
+  placeholder were positional; a caption that counts something (`0 - 0 of 0 Hits`) was offered as
+  though it would last; Designer's New Form dialog appeared twice, inside the main window's table
+  and on its own; a dialog reached by navigation could be inspected only through `app._session`;
+  and `--validate` called an entry AMBIGUOUS when it was unique in its dialog and repeated in the
+  main window, died with a traceback on an empty entry, and stopped at the first selector that
+  did not parse.

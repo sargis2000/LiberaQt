@@ -19,7 +19,9 @@ them across keeps the flakiness and loses what LiberaQT does for you.
    suite until the new tests cover what it did.
 3. **Rebuild the object map from the live application.** Run `liberaqt inspect` (or the
    `explorer` agent) on each window the old suite touches, and pick each selector from what the
-   engine reports as unique. Keep the old symbolic names as the keys of `objects.yaml`
+   engine reports as unique: `--map objects.yaml` writes them all as a draft to start from, and
+   `print(dlg.inspect())` covers a dialog you have to open first. Keep the old symbolic names as
+   the keys of `objects.yaml`
    (`login.ok_button`), so the old and new tests can be read side by side. Never translate an
    old name by hand without checking it: LiberaQT's type matching includes subclasses, so an
    old exact-type name can match several objects here.

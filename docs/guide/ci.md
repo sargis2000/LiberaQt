@@ -10,9 +10,9 @@ step provides them, and when one is missing the result is often a run that looks
 Pin both to one release, so the client and the agent it talks to come from the same code:
 
 ```bash
-pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@v0.1.0-dev.6"
+pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@v0.1.0-dev.7"
 liberaqt agents install "path/to/your-app" \
-    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.6
+    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.7
 ```
 
 Given the application, `agents install` reads its Qt version, compiler and architecture from the
@@ -141,9 +141,9 @@ jobs:
       - name: Install LiberaQT and the agent the application needs
         shell: bash
         run: |
-          pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@v0.1.0-dev.6"
+          pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@v0.1.0-dev.7"
           liberaqt agents install "$APP" \
-            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.6
+            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.7
           liberaqt doctor "$APP"
 
       - name: Libraries Qt's offscreen platform loads

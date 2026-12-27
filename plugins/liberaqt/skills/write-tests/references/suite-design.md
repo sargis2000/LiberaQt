@@ -103,9 +103,11 @@ The rules that make page objects hold up:
 
 An object map (`objects.yaml`) gives selectors names. Page objects give flows names. Use both
 when a suite is large: the page object's locators come from the map, `win.obj("prefs.units")`,
-so a selector change is an edit to the YAML. `liberaqt inspect "<exe>" --validate objects.yaml`
-checks every entry against the live application, which makes a good CI step after the
-application is upgraded.
+so a selector change is an edit to the YAML. `liberaqt inspect "<exe>" --map objects.yaml`
+writes a first draft, and `liberaqt inspect "<exe>" --validate objects.yaml` checks every entry
+against the live application, which makes a good CI step after the application is upgraded.
+It checks the windows open once the application has started, so an entry for a dialog you have
+to open first is reported as `MISSING`; the tests that open that dialog are its check.
 
 ## Markers, data and names
 

@@ -58,6 +58,7 @@ does not know which `Application` it belongs to: there is no `win.app`, so keep 
 | `win.title`, `win.kind` | `kind` is `"widget"` or `"quick"` |
 | `win.is_active`, `win.activate()`, `win.close()`, `win.move(x, y)`, `win.resize(w, h)` | |
 | `win.tree(depth=-1, visual_only=True)` | the raw object tree as a dict. Large |
+| `win.inspect(depth=-1, include_internal=False)` | a selector for every object in the window, each checked by the agent: what `liberaqt inspect` prints, for a window a script has opened. `print()` it for the table and a summary. A list of suggestions with `.selector`, `.unique`, `.status`, `.hidden` and `.text`. Leaves out Qt's internal parts (`include_internal=True` keeps them) and any window inside this one, which the summary names |
 | `win.screenshot(path=None)` | PNG of this window, whatever is in front, a Qt Quick window included. Raises `StaleObjectError` once the window has closed (an older agent returns the active window's image instead). An agent from 0.1.0-dev.6 or older raises `UnsupportedOperationError` for a Quick window |
 | `win.mouse.click(x, y, button="left", modifiers=None, count=1, mode=None)` | window coordinates. Last resort |
 | `win.mouse.move / down / up / drag(from_xy, to_xy) / wheel(x, y, dx, dy)` | `down()` and `up()` act where the pointer last moved, and the button stays down in between, so move-down-move-up drags. `wheel` counts notches; positive `dy` scrolls down |
@@ -110,7 +111,8 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 `loc.is_enabled`, `loc.is_checked`, `loc.exists`, `loc.geometry` (`(x, y, w, h)` relative to the
 parent), `loc.class_name`, `loc.object_name`, `loc.properties(declared_only=False)`,
 `loc.methods(declared_only=False, callable_only=False)`, `loc.screenshot(path=None)`,
-`loc.accessible(depth=-1)`.
+`loc.accessible(depth=-1)`. `loc.inspect(depth=-1, include_internal=False)` is `win.inspect()`
+for one part of a window: each selector is for a locator chained off `loc`.
 
 **Item views**
 

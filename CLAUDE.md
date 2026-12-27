@@ -105,7 +105,7 @@ must attach under the right plugin key and resolve selectors), and checks the wh
 docs. That proves an agent *loads*; only `tests/e2e/` proves input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 239, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 250, and says which command asks
 for each part. A marker is never consent, and neither is an option's value (`--ignore
 tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this and
 `tests/unit/test_live_gate.py` pins it; load `pytest-internals` before touching either.
@@ -121,6 +121,7 @@ is absent, and is where every agent bug this project has had was found.
 | `tests/e2e/qt/test_qml_controls_live.py` | Qt's `quick/layouts` example under `qml` | Qt Quick Controls: each item matched and listed once, strict selectors and `:nth()`, typing into a field |
 | `tests/e2e/qt/test_docs_examples.py` | Qt Assistant | The getting-started page's code, run so the tutorial cannot rot |
 | `tests/e2e/qt/test_help_live.py` | Qt Linguist | Help that starts Assistant as a child, window events, a URL capture released on disconnect |
+| `tests/e2e/qt/test_inspect_live.py` | Qt Assistant, Qt Designer | What `inspect` suggests: each selector finds its own object, scoped rather than numbered, never built from typed text; a dialog inspected on its own; `--map` then `--validate` |
 | `tests/e2e/libero/test_libero_widgets.py` | Libero SoC | The widget-level library through three dialogs, each cancelled. Read-only |
 | `tests/e2e/libero/test_libero_app.py` | Libero SoC | Handshake, events, input modes, screenshots, docks, reconnect, `kill()` last. Read-only |
 | `tests/e2e/libero/test_libero_tooling.py` | Libero SoC | `doctor`, `inspect`, and the pytest plugin in an inner session. Read-only |
@@ -177,18 +178,18 @@ pytest tests/e2e/qt/test_actions_live.py tests/e2e/qt/test_selectors_live.py   #
 
 # Every Qt-based suite resolves its application through conftest's `qt_tool`, so one flag
 # points the whole set at a particular Qt -- which is how you verify a new Qt version:
-pytest tests/e2e/qt --liberaqt-qt-bin "C:/Qt/6.5.3/mingw_64/bin"   # all four Qt suites
+pytest tests/e2e/qt --liberaqt-qt-bin "C:/Qt/6.5.3/mingw_64/bin"   # every Qt suite
 # The choice is exclusive: a path with no Qt in it skips rather than falling back to another
 # installation, because silently testing 6.7 while believing you tested 6.5 is worse than a skip.
 pytest tests/e2e/libero/test_libero_selectors.py                          # read-only, ~10s
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 239   everything live
-pytest tests/e2e/qt          # 114   Qt's own tools
+pytest tests/e2e             # 250   everything live
+pytest tests/e2e/qt          # 125   Qt's own tools
 pytest tests/e2e/libero      # 125   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 237, all but the synthesis and cores runs
+pytest tests/e2e -m "live and not slow"            # 248, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -248,7 +249,7 @@ need Qt on `PATH`; it loads its own DLLs from its own directory.
 | `waits.py` | `retry()` loop and `TimeoutPolicy` |
 | `mouse.py` / `keyboard.py` | Low-level input for interactions locators do not cover |
 | `spy.py` / `codegen.py` | Event recording → generated pytest file |
-| `suggest.py` | Rank candidate selectors per object; uniqueness answered by the agent, not guessed |
+| `suggest.py` | What `inspect` and `Window.inspect()` print: selectors ranked per object, scoped beneath a unique ancestor before any position, uniqueness answered by the agent; object-map skeletons |
 | `cli.py` | `doctor`, `agents list\|install\|update\|kits\|build\|remove`, `inspect`, `record`, `docs`, `run` |
 | `pytest_plugin.py` | Fixtures, CLI options, `liberaqt.toml`, failure diagnostics |
 

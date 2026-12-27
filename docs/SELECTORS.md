@@ -154,10 +154,12 @@ app = qd.launch("./app", object_map="objects.yaml")
 win.obj("login.submit").click()
 ```
 
-Object maps need PyYAML: `pip install "liberaqt[yaml] @ git+..."`. `liberaqt inspect --validate
-objects.yaml` checks that every entry still resolves uniquely against a running app, and exits
-non-zero when one does not -- a cheap way to find selectors broken by a refactor before the whole
-suite goes red. (The recorder is designed to write entries here too, but is not wired up yet.)
+Object maps need PyYAML: `pip install "liberaqt[yaml] @ git+..."`. `liberaqt inspect --map
+objects.yaml` writes a first draft from a running app, one entry per uniquely addressable object,
+and `liberaqt inspect --validate objects.yaml` checks that every entry still resolves uniquely, and
+exits non-zero when one does not -- a cheap way to find selectors broken by a refactor before the
+whole suite goes red. (The recorder is designed to write entries here too, but is not wired up
+yet.)
 
 ## 8. Anti-patterns
 
@@ -167,5 +169,6 @@ suite goes red. (The recorder is designed to write entries here too, but is not 
   `positional (N of this type)`, because the order of siblings is a layout detail.
 
 The single highest-leverage thing a team can do is set `objectName` on interactive widgets.
-`liberaqt inspect` ends with a summary that counts the objects addressable by `objectName` and by
-text, and says how many have no stable identifier at all.
+`liberaqt inspect` ends with a summary that counts the objects addressable by `objectName`, by
+text, by a placeholder, accessible name or tool tip, and by type, and says how many have nothing
+but their position.

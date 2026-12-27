@@ -386,13 +386,46 @@ bool isVisualObject(QObject *object)
     return false;
 }
 
-// What a tree dump says about one object: everything a selector is built from.
+// Whether an object's text is a value the user enters or picks rather than a caption. Such a
+// text changes the moment a test types into the widget or picks another entry, so a selector
+// built from it cannot find the widget again. Asked by inheritance, so an application's own
+// subclass of a line edit (Libero's are namespaced) counts as one.
+bool isInput(const QObject *object)
+{
+    for (const char *type : {"QLineEdit", "QAbstractSpinBox", "QTextEdit", "QPlainTextEdit",
+                             "QComboBox", "QKeySequenceEdit"}) {
+        if (object->inherits(type))
+            return true;
+    }
+    return false;
+}
+
+// What a tree dump says about one object: everything a selector is built from, and what
+// `liberaqt inspect` needs to rank them. The optional fields are sent only when they say
+// something, which keeps the dump of a large application small.
 void describeNode(QObject *object, ObjectRegistry &registry, QVariantMap &node)
 {
     node.insert(QStringLiteral("handle"), registry.handleFor(object));
     node.insert(QStringLiteral("class"), QString::fromUtf8(object->metaObject()->className()));
     node.insert(QStringLiteral("objectName"), object->objectName());
     node.insert(QStringLiteral("text"), SelectorEngine::displayText(object));
+    // What can tell an object apart when its name and caption do not. Read by name, exactly as
+    // the engine reads `[toolTip='...']`, so a selector built from what is reported matches.
+    for (const char *key : {"placeholderText", "accessibleName", "toolTip"}) {
+        const QVariant value = object->property(key);
+        if (value.isValid() && value.canConvert<QString>()) {
+            const QString text = value.toString();
+            if (!text.isEmpty())
+                node.insert(QString::fromLatin1(key), text);
+        }
+    }
+    if (isInput(object))
+        node.insert(QStringLiteral("input"), true);
+    // A closed menu, a page or tab not shown, a dock that is closed: there, and resolvable, but
+    // not something a user could click until it is shown.
+    const QVariant visible = object->property("visible");
+    if (visible.isValid() && !visible.toBool())
+        node.insert(QStringLiteral("visible"), false);
 }
 
 // The subtree beneath `object`, into `children` while `depth` allows. With `children` null the

@@ -27,11 +27,11 @@ adds only how to work.
 
 ## 2. Get the selectors from the live application
 
-Use `liberaqt inspect` for startup windows. For anything you have to navigate to, write a scratch
-script in the system temp directory (never in the project) that navigates there and ranks the
-selectors, using the recipe in step 2 of the `write-tests` skill. Walk through the whole scenario
-in that script first. It is much faster to find out there that a step needs a tab selected or a
-dialog dismissed than inside pytest.
+Use `liberaqt inspect` for startup windows (`--window` and `--grep` narrow it). For anything you
+have to navigate to, write a scratch script in the system temp directory (never in the project)
+that navigates there and prints `dlg.inspect()` for the window it reaches, as in step 2 of the
+`write-tests` skill. Walk through the whole scenario in that script first. It is much faster to
+find out there that a step needs a tab selected or a dialog dismissed than inside pytest.
 
 Do not trigger actions with lasting effects outside the application (saving over real files,
 deleting, sending) unless the scenario requires them. When it does, point the application at

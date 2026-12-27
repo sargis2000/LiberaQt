@@ -154,6 +154,23 @@ believes it is testing one thing and is testing another.
 | `object.ancestor` | `{"handle", "selector": <SelectorNode>?}` | `{"handle"}` — the object above this one |
 | `window.list` | – | `[{handle, title, geometry, active, type: "widget"\|"quick"}]` |
 
+#### What a tree node carries
+
+Every node of an `object.tree` dump has `handle`, `class` (as `QMetaObject::className()` reports
+it, namespace included), `objectName` and `text` -- the display text, read as a `[text=...]`
+selector reads it -- and `children` while the depth allows. Fields that only sometimes say
+something are sent only then, which keeps the dump of a large application small:
+
+| Field | Sent when | Why `inspect` wants it |
+| --- | --- | --- |
+| `placeholderText`, `accessibleName`, `toolTip` | the property is set | to tell apart objects with no name or caption: each is read by name, exactly as `[toolTip='...']` reads it |
+| `input` | `true` for a `QLineEdit`, `QAbstractSpinBox`, `QTextEdit`, `QPlainTextEdit`, `QComboBox` or `QKeySequenceEdit`, or any subclass | its `text` is a value typed or picked, never a selector |
+| `visible` | `false` for an object that is not shown | a closed menu or a page not shown resolves, but cannot be clicked |
+
+An agent older than these fields sends none of them, so a missing field means "not known" as well
+as "not set": `inspect` then falls back to Qt's own class names for `input`, and marks nothing
+hidden.
+
 #### Walking upwards
 
 `object.ancestor` is the only command that moves *up* the tree; every other search descends. With
