@@ -582,8 +582,18 @@ Three properties it has to have, each of which is a way this feature is normally
   highlight that passes every behavioural test and shows nothing at all — assert on pixels.
 
 A composite handle highlights the **cell**, not the whole view, via `visualRect()` mapped out of
-the viewport. Quick items are not supported and raise `unsupported`. Actionability is deliberately
-not required: a covered or off-window object is exactly the one worth looking at.
+the viewport, once the view has been scrolled to it; when the view no longer has that row the
+answer is `stale`, never a box around the view. Quick items are not supported and raise
+`unsupported`.
+
+The object has to be **in sight**, and nothing else is asked of it. Being disabled, blocked by a
+modal dialog or covered by another widget is no obstacle, because the overlay goes on top of
+everything in its window. An object no part of which shows is `not_actionable`, with the reason:
+hidden, behind another dock's tab, scrolled out of view, or in a minimized window. The overlay
+belongs to the window, so nothing else would stop it: a box for such an object lands outside the
+window, or around whatever is in that place, which is what agents up to 0.1.0-dev.8 drew while
+reporting success. `rect` is the part that shows, in the window's coordinates, so a widget partly
+scrolled away is marked up to the edge of its scroll area and no further.
 
 ### Synchronisation
 

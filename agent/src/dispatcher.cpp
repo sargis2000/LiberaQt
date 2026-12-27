@@ -318,13 +318,7 @@ void Dispatcher::registerBuiltins()
         QObject *object = m_registry.resolve(handle);
 
         QWidget *top = nullptr;
-        QRect rect;
-        if (!WidgetBackend::highlightTarget(object, handle, &top, &rect)) {
-            throw CommandError(ErrorCode::Unsupported,
-                               QStringLiteral("cannot highlight %1: not a widget (Quick items "
-                                              "are not supported yet)")
-                                   .arg(QString::fromUtf8(object->metaObject()->className())));
-        }
+        const QRect rect = WidgetBackend::highlightTarget(object, handle, &top);
 
         const int duration = qMax(1, params.value(QStringLiteral("duration_ms"), 1000).toInt());
         const int width = qMax(1, params.value(QStringLiteral("width"), 3).toInt());

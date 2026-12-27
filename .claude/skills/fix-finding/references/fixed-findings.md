@@ -79,3 +79,10 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
   and `--validate` called an entry AMBIGUOUS when it was unique in its dialog and repeated in the
   main window, died with a traceback on an empty entry, and stopped at the first selector that
   did not parse.
+- From checking the v0.1.0-dev.8 release on Assistant and Designer: `highlight()` reported success
+  for an object nobody could see. Behind another dock's tab, or scrolled out of its area, its box
+  landed outside the window and nothing appeared; a hidden widget's box went round whatever was in
+  that place (the closed Find bar's checkbox was boxed near the window's top edge); a widget partly
+  scrolled away was boxed past the edge of its scroll area; and a row that was gone got a box round
+  the whole view. The CLI guide's own `highlight()` example named a dock behind another tab. It now
+  raises and says which, and a click refused for a parked dock names that dock too.

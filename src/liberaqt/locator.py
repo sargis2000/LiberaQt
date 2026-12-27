@@ -837,13 +837,16 @@ class Locator:
                   width: int = 3, timeout: float | None = None) -> None:
         """Draw a coloured box over the object for a moment, to see which one it is.
 
-        A debugging aid, not an action: nothing about the application changes. Use it when a
-        selector resolves but you are not sure it found what you meant -- the alternative is
-        :meth:`screenshot` and reading coordinates.
+        A debugging aid, not an action: nothing about the application changes, except that a row
+        or cell is scrolled into view. Use it when a selector resolves but you are not sure it
+        found what you meant -- the alternative is :meth:`screenshot` and reading coordinates.
 
         Returns as soon as the marker is up, so the duration is not added to the test's runtime.
-        Actionability is deliberately *not* required: an object that is covered or parked
-        off-screen is exactly the one worth looking at.
+
+        The object has to be in sight, and that is all: a disabled one, or one that another widget
+        covers, is marked all the same. One that is hidden, behind another tab or scrolled away is
+        waited for, as an action waits, and then refused with the reason. One that is partly
+        scrolled away is marked where it shows.
 
         The marker is invisible to the selector engine and to ``object.tree``, so highlighting
         cannot change what a later selector matches.
@@ -852,9 +855,11 @@ class Locator:
             duration: Seconds to leave the marker up.
             color: Any CSS colour the Qt stylesheet parser accepts, e.g. ``"red"``, ``"#0a0"``.
             width: Border thickness in pixels.
-            timeout: Seconds to wait for the object to resolve.
+            timeout: Seconds to wait for the object to be found and in sight. ``0`` looks once.
 
         Raises:
+            TimeoutError: The object was not found or never came into sight, wrapping the real
+                reason: a ``NotActionableError`` says why there is nothing to mark.
             UnsupportedOperationError: The object is not a widget; Quick items are not supported.
 
         Example:

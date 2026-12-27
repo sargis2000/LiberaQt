@@ -256,6 +256,7 @@ loc.invoke("someSlot", 1, 2)
 | Object counts change between runs of a QML app | a Quick scene's object count tracks the window size |
 | A child process outlives the test | cleanup only terminates what the launcher started |
 | `scroll_into_view()` succeeded but nothing scrolled | only a `QScrollArea` ancestor is scrolled; with none, it does nothing silently |
+| `highlight()` succeeded but no box appeared, or it is around something else | the object is hidden, behind another tab or scrolled away, and the agent is 0.1.0-dev.8 or older; a newer one raises and says which -- update the agent |
 | `filter(has_not=...)` returns everything | the agent is 0.1.0-dev.4 or older and ignores it; a current client refuses it on such an agent with `UnsupportedOperationError` -- update the agent |
 | `[role=...]`, `[path=...]`, `[qmlId=...]`, `[index=...]` match nothing | any key other than `text` and `objectName` is read as a Qt property, and those are not properties |
 | `[text='Search']` matches an empty line edit | `text` falls back to `placeholderText` when the text is empty |

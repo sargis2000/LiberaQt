@@ -15,6 +15,10 @@ Qt Assistant ships with every Qt installation, so this needs no purpose-built sa
 
 from __future__ import annotations
 
+import doctest
+import re
+from pathlib import Path
+
 import pytest
 
 from liberaqt import LiberaQtTimeoutError, expect, liberaqt
@@ -107,6 +111,31 @@ def test_hidden_ui_becomes_actionable_once_opened(win):
     expect(box).to_be_checked()
     box.uncheck()
     expect(box).to_be_checked(False)
+
+
+# ------------------------------------------------------------------ the CLI guide
+
+
+def test_the_interactive_session_in_the_cli_guide(win):
+    """What the guide types at the `liberaqt inspect --interactive` prompt, output included.
+
+    Its `highlight()` line named a dock that is behind another tab, so it showed a reader nothing.
+    The guide's Assistant is a freshly installed one, which starts with Contents in front.
+    """
+    for bar in win.locator("QTabBar").all():
+        if bar.is_visible:
+            bar.select_tab(text="Contents")
+            break
+
+    page = Path(__file__).parents[3] / "docs" / "guide" / "cli.md"
+    sessions = [block for block in re.findall(r"```python\n(.*?)```", page.read_text("utf-8"), re.S)
+                if block.startswith(">>> ")]
+    assert len(sessions) == 1, "the guide's prompt session has moved; find it again"
+    session = doctest.DocTestParser().get_doctest(sessions[0], {"win": win}, page.name, None, 0)
+    report: list[str] = []
+    result = doctest.DocTestRunner(verbose=False).run(session, out=report.append)
+    assert result.attempted == 3
+    assert not result.failed, "".join(report)
 
 
 # ------------------------------------------------------------------ failure shapes

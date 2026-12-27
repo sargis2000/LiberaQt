@@ -129,7 +129,8 @@ field once for every `QWidget` around it in `QWidget QLineEdit`: `liberaqt agent
 | Reason | Fix |
 |---|---|
 | not visible | bring it on screen: open its tab, menu or dock first |
-| outside the window ("dock whose tab is not current") | `select_tab` on the dock's tab bar first |
+| outside the window ("in the dock 'Index', whose tab is not current") | `select_tab(text="Index")` on the dock's tab bar first |
+| scrolled out of view (`highlight()`) | `scroll_into_view()`, or `wheel` on the view it is in |
 | covered by a widget | close or move the widget that covers it. A `QCompleter` popup holds a mouse grab; press Escape first |
 | blocked by a modal dialog | deal with that dialog first |
 | disabled | wait for it to become enabled: `expect(loc).to_be_enabled()` |

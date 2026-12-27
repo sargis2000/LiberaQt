@@ -94,13 +94,17 @@ public:
     // Interaction point for a handle, which is the cell centre when the handle names one.
     static bool interactionPointFor(QObject *object, const QString &handle, QPoint *out);
 
-    // Describes the cell a composite handle names, rather than the view it lives in.
-    // Where a highlight should be drawn for a handle: the top-level widget to parent an
-    // overlay to, and the rectangle in that widget's coordinates. A composite handle resolves
-    // to the cell rather than to the whole view.
-    static bool highlightTarget(QObject *object, const QString &handle,
-                                QWidget **topLevel, QRect *rect);
+    // Where to draw a highlight for a handle: the window to parent the overlay to, and the part
+    // of the object that shows, in that window's coordinates. A composite handle resolves to the
+    // cell rather than to the whole view.
+    //
+    // Throws `not_actionable`, saying why, when no part of the object shows: it is hidden, behind
+    // another dock's tab, scrolled out of view, or in a minimized window. A box drawn all the same
+    // lands outside the window or around whatever else is in that place. Being disabled, or
+    // covered by another widget, is no obstacle: the overlay goes on top of both.
+    static QRect highlightTarget(QObject *object, const QString &handle, QWidget **topLevel);
 
+    // Describes the cell a composite handle names, rather than the view it lives in.
     static QVariantMap describeItem(QObject *object, const QString &handle,
                                     ObjectRegistry &registry);
 

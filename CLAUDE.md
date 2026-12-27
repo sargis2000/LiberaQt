@@ -106,7 +106,7 @@ checks what is in it (`.github/scripts/check_dist.py`). That proves an agent *lo
 `tests/e2e/` proves input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 250, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 255, and says which command asks
 for each part. A marker is never consent, and neither is an option's value (`--ignore
 tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this and
 `tests/unit/test_live_gate.py` pins it; load `pytest-internals` before touching either.
@@ -116,11 +116,11 @@ is absent, and is where every agent bug this project has had was found.
 
 | File | Target | What it is for |
 |------|--------|----------------|
-| `tests/e2e/qt/test_actions_live.py` | Qt Assistant | Text input, chords, held keys, drags, checkboxes, item views, wheel |
+| `tests/e2e/qt/test_actions_live.py` | Qt Assistant, Qt Designer | Text input, chords, held keys, drags, checkboxes, item views, wheel, highlighting |
 | `tests/e2e/qt/test_selectors_live.py` | Qt Assistant | Every selector rule, operator, pseudo-class, strictness, scoped chaining |
 | `tests/e2e/qt/test_qml_live.py` | qmleasing | The Quick tree, `Window.kind`, rootless searches across both trees, keys and screenshots at Quick items, the mouse refused there |
 | `tests/e2e/qt/test_qml_controls_live.py` | Qt's `quick/layouts` example under `qml` | Qt Quick Controls: each item matched and listed once, strict selectors and `:nth()`, typing into a field |
-| `tests/e2e/qt/test_docs_examples.py` | Qt Assistant | The getting-started page's code, run so the tutorial cannot rot |
+| `tests/e2e/qt/test_docs_examples.py` | Qt Assistant | The getting-started page's code and the CLI guide's prompt session, run so they cannot rot |
 | `tests/e2e/qt/test_help_live.py` | Qt Linguist | Help that starts Assistant as a child, window events, a URL capture released on disconnect |
 | `tests/e2e/qt/test_inspect_live.py` | Qt Assistant, Qt Designer | What `inspect` suggests: each selector finds its own object, scoped rather than numbered, never built from typed text; a dialog inspected on its own; `--map` then `--validate` |
 | `tests/e2e/libero/test_libero_widgets.py` | Libero SoC | The widget-level library through three dialogs, each cancelled. Read-only |
@@ -153,7 +153,7 @@ handles, not class names.**
 
 The Qt suites are green against 6.5 and 6.7. Qt 5.15's Assistant is not a drop-in target:
 `test_wheel_scrolls_the_help_viewer` fails there through every target tried, deliberately left
-red (62 of 63 pass). A deleted older suite (Designer, Linguist, qdbusviewer, qmleasing) is at
+red (129 of 130 pass). A deleted older suite (Designer, Linguist, qdbusviewer, qmleasing) is at
 `b51cfa0:integration/`; take from it rather than rewriting.
 
 ## Commands
@@ -186,11 +186,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 250   everything live
-pytest tests/e2e/qt          # 125   Qt's own tools
+pytest tests/e2e             # 255   everything live
+pytest tests/e2e/qt          # 130   Qt's own tools
 pytest tests/e2e/libero      # 125   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 248, all but the synthesis and cores runs
+pytest tests/e2e -m "live and not slow"            # 253, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance

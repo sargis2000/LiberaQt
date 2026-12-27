@@ -19,7 +19,15 @@ import io
 
 import pytest
 
-from liberaqt import LiberaQtError, StaleObjectError, UnsupportedOperationError, expect
+from liberaqt import (
+    LiberaQtError,
+    LiberaQtTimeoutError,
+    NotActionableError,
+    StaleObjectError,
+    UnsupportedOperationError,
+    expect,
+)
+from liberaqt.protocol import Cmd
 from liberaqt.waits import wait_until
 
 #: The Bookmarks dock's filter box: visible, enabled, empty, and wired to nothing destructive.
@@ -382,15 +390,28 @@ def test_wheel_scrolls_the_help_viewer(win):
 # ------------------------------------------------------------------ highlighting
 
 
-def test_highlight_returns_the_rect_it_drew(win):
-    """The marker goes where the object is."""
-    field = win.locator(FILTER)
-    x, y, w, h = field.geometry
-    field.highlight(duration=0.3)
-    assert w > 0 and h > 0
+def _marker(locator) -> list[int]:
+    """Highlight an object, and return where the agent says it drew: x, y, w, h in the window."""
+    params = {"handle": locator.resolve(), "duration_ms": 300}
+    return locator._session.call(Cmd.HIGHLIGHT, params)["rect"]
 
 
-def test_highlighting_does_not_change_what_selectors_see(win):
+def _why_not_marked(locator) -> LiberaQtError:
+    """What `highlight()` says about an object it refuses: the error the timeout wraps."""
+    with pytest.raises(LiberaQtTimeoutError) as excinfo:
+        locator.highlight(duration=0.3, timeout=0)
+    error = excinfo.value
+    while error.__cause__ is not None:
+        error = error.__cause__
+    return error
+
+
+def test_the_marker_is_the_size_of_the_object(bookmarks):
+    """The marker goes where the object is, and is no bigger."""
+    assert _marker(bookmarks)[2:] == list(bookmarks.geometry[2:])
+
+
+def test_highlighting_does_not_change_what_selectors_see(win, bookmarks):
     """The point of the whole design: a debugging aid must not perturb what it inspects.
 
     The overlay is a real QWidget parented into the application, so without the internal-object
@@ -402,7 +423,7 @@ def test_highlighting_does_not_change_what_selectors_see(win):
     before_all = win.locator("*").count
     before_widgets = win.locator("QWidget").count
 
-    win.locator(FILTER).highlight(duration=5.0)
+    bookmarks.highlight(duration=5.0)
 
     assert win.locator("*").count == before_all, "the highlight overlay leaked into the tree"
     assert win.locator("QWidget").count == before_widgets
@@ -410,12 +431,12 @@ def test_highlighting_does_not_change_what_selectors_see(win):
     assert win.locator("*[objectName='__liberaqt_highlight']").count == 0
 
 
-def test_the_overlay_is_absent_from_object_tree_too(win):
+def test_the_overlay_is_absent_from_object_tree_too(win, bookmarks):
     """`object.tree` walks raw children and never consults the matcher.
 
     So it repeats the exclusion itself, and this is what checks that it does.
     """
-    win.locator(FILTER).highlight(duration=5.0)
+    bookmarks.highlight(duration=5.0)
     dumped = repr(win.tree(depth=-1))
     assert "__liberaqt_highlight" not in dumped, "the overlay appeared in the tree dump"
 
@@ -432,15 +453,83 @@ def test_the_marker_does_not_steal_the_click_it_covers(win, bookmarks):
     expect(bookmarks).to_have_text("still works")
 
 
-def test_highlight_does_not_require_actionability(win):
-    """A covered or parked object is exactly the one worth looking at.
+def test_a_disabled_object_is_marked_all_the_same(win):
+    """Being seen is all a highlight needs; the rest of what a click needs is not asked for."""
+    button = win.locator("QToolBar QToolButton[enabled='false']:visible").first
+    with pytest.raises(LiberaQtTimeoutError, match="disabled"):
+        button.click(timeout=0)
+    assert _marker(button)[2:] == list(button.geometry[2:])
 
-    The Contents tree is behind another dock tab here, so a click on it would be refused with
-    "outside its window's on-screen area". Highlighting must still be allowed.
+
+def test_highlight_says_why_there_is_nothing_to_mark(win):
+    """An object nobody can see is refused with the reason, not marked somewhere else.
+
+    Both of these used to report success. For a dock behind another tab the box was drawn outside
+    the window, so nothing appeared. For the closed Find bar's widgets it was drawn in the window,
+    around whatever was in that place, which is worse: it points a tester at the wrong object.
     """
     show_dock(win, "Bookmarks")
-    hidden = win.locator("QHelpContentWidget")
-    hidden.highlight(duration=0.3)
+    parked = _why_not_marked(win.locator("QDockWidget#ContentWindow"))
+    assert isinstance(parked, NotActionableError)
+    assert "it is in the dock 'Contents', whose tab is not current" in str(parked)
+
+    bar = win.locator("FindWidget")
+    if bar.is_visible:
+        win.keyboard.press("Escape")
+        expect(bar).to_be_hidden()
+    hidden = _why_not_marked(win.locator("QCheckBox[text='Case Sensitive']"))
+    assert isinstance(hidden, NotActionableError)
+    assert "widget is hidden" in str(hidden)
+
+
+def test_nothing_is_marked_in_a_minimized_window(win):
+    """Its widgets still answer `is_visible`, and there is nothing on the screen to look at."""
+    restore = "showMaximized" if win["maximized"] else "showNormal"
+    win.invoke("showMinimized")
+    try:
+        why = _why_not_marked(win.locator("QMenuBar"))
+    finally:
+        win.invoke(restore)
+    assert isinstance(why, NotActionableError)
+    assert "minimized" in str(why)
+    win.locator("QMenuBar").highlight(duration=0.3)
+
+
+@pytest.fixture
+def widget_box(driver, qt_tool):
+    """Designer's widget box: a tree longer than its dock, each category a widget inside it."""
+    app = driver.launch(str(qt_tool("designer")), timeout=90.0)
+    app.wait_for_window(title="New Form", timeout=60.0)
+    app.wait_for_idle(timeout=30.0)
+    main = next(w for w in app.windows if w.title.startswith("Qt Designer"))
+    yield main.locator("qdesigner_internal::WidgetBoxTreeWidget")
+    app.close()
+
+
+def test_a_marker_stays_inside_the_scroll_area(widget_box):
+    """A widget partly scrolled away is marked where it shows; one wholly scrolled away is refused.
+
+    The marker belongs to the window, so no scroll area cuts it off. The box for the last category
+    in view used to run on over what lies below the widget box, and the ones scrolled away were
+    reported as marked with their box outside the window.
+    """
+    left, top, width, height = _marker(widget_box)
+    marked, refused = 0, 0
+    for category in widget_box.locator("qdesigner_internal::WidgetBoxCategoryListView").all():
+        try:
+            x, y, w, h = _marker(category)
+        except NotActionableError as exc:
+            assert "scrolled out of view in qdesigner_internal::WidgetBoxTreeWidget" in str(exc)
+            refused += 1
+            continue
+        assert left <= x and x + w <= left + width
+        assert top <= y and y + h <= top + height, (
+            f"the marker ends at {y + h}, and the widget box it is in at {top + height}"
+        )
+        marked += 1
+    assert marked, "control: the first categories are in view"
+    if not refused:
+        pytest.skip("this screen shows every category at once, so none is scrolled away")
 
 
 def test_a_cell_highlights_the_cell_rather_than_the_whole_view(win):
@@ -451,21 +540,41 @@ def test_a_cell_highlights_the_cell_rather_than_the_whole_view(win):
     assert caption, "the documentation tree read back no rows at all"
 
     row = tree.row(has_text=caption[: max(3, len(caption) // 2)])
-    row.highlight(duration=0.3)
-
     _, _, view_w, view_h = tree.geometry
     _, _, cell_w, cell_h = row.geometry
     assert 0 < cell_h < view_h, (
         f"the cell ({cell_w}x{cell_h}) is not smaller than its view ({view_w}x{view_h}), "
         f"so this cannot show the cell was targeted"
     )
+    assert _marker(row)[3] == cell_h
+
+
+def test_a_row_that_is_gone_is_not_marked(win):
+    """A row is held by its place in the view, and a filter can leave fewer rows than that.
+
+    The marker used to go round the whole view instead, which says the row is still there.
+    """
+    show_dock(win, "Index")
+    dock = win.locator("QDockWidget#IndexWindow")
+    view, field = dock.locator("QHelpIndexWidget"), dock.locator("QLineEdit")
+    row = view.row(index=8)
+    row.highlight(duration=0.3)
+    try:
+        field.fill("no keyword in the index is spelled like this")
+        wait_until(lambda: not view.to_records(max_rows=9), timeout=10.0,
+                   description="the index to be filtered")
+        why = _why_not_marked(row)
+    finally:
+        field.fill("")
+    assert isinstance(why, StaleObjectError)
+    assert "no longer in the view" in str(why)
 
 
 def test_the_marker_is_actually_drawn(win):
     """The one assertion the tests above cannot make: that anything appears at all.
 
-    Every other highlight test here checks what the marker does *not* do -- leak into the tree,
-    steal a click, demand actionability. All six of them passed while `highlight()` drew
+    The other highlight tests here check where the agent *says* the marker is, and what it does
+    not do: leak into the tree, or steal a click. Tests like them passed while `highlight()` drew
     absolutely nothing, because a plain QWidget's paintEvent draws nothing and a stylesheet
     border on one is silently ignored without `WA_StyledBackground`. Only looking at the pixels
     catches that, which is why this counts them rather than diffing whole screenshots: Assistant
@@ -482,6 +591,7 @@ def test_the_marker_is_actually_drawn(win):
             if raw[i] > 180 and raw[i + 1] < 80 and raw[i + 2] < 80
         )
 
+    show_dock(win, "Contents")
     before = red_pixels()
     win.locator("QHelpContentWidget").highlight(duration=5.0, color="#ff0000", width=4)
     after = red_pixels()

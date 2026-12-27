@@ -103,7 +103,7 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.options()`, `loc.tabs()` | a combo box's entries, a tab bar's or tab widget's captions, in index order. Read, not clicked |
 | `loc.links()`, `loc.click_link(text=None, *, href=None)` | the hyperlinks in a `QTextBrowser` or `QTextEdit` (`Link(text, href, visible)`), and following one with a real click, scrolled into view first. Not for a `QLabel` |
 | `loc.scroll_into_view()` | only scrolls a `QScrollArea` ancestor; does nothing silently if there is none |
-| `loc.highlight(duration=1.0)` | draws a box around the object, to check you have the right one. Widgets only |
+| `loc.highlight(duration=1.0)` | draws a box around the object, to check you have the right one. Widgets only, and only one in sight: if it is hidden, behind another tab or scrolled away, this raises and says why. An agent from 0.1.0-dev.8 or older reports success instead, and draws nothing or boxes something else |
 
 **Reading state** (properties, except where shown)
 

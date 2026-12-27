@@ -16,11 +16,14 @@
 
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
+#include <QAbstractScrollArea>
 #include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDockWidget>
+#include <QMainWindow>
 #include <QRadioButton>
 #include <QStyleOptionButton>
 #include <QItemSelectionModel>
@@ -261,6 +264,25 @@ QString describeCulprit(const QWidget *culprit)
     return name.isEmpty() ? cls : QStringLiteral("%1 '%2'").arg(cls, name);
 }
 
+// For a widget that answers isVisible() and lies outside its window all the same. Qt parks a
+// tabified dock's inactive pages at negative coordinates; no user can see or click them, and the
+// tab that brings one back carries the dock's title, so that is what to name.
+QString outsideWindowProblem(QWidget *widget)
+{
+    for (QWidget *at = widget; at && !at->isWindow(); at = at->parentWidget()) {
+        auto *dock = qobject_cast<QDockWidget *>(at);
+        auto *main = dock ? qobject_cast<QMainWindow *>(dock->parentWidget()) : nullptr;
+        if (main && !main->rect().intersects(dock->geometry())
+            && !main->tabifiedDockWidgets(dock).isEmpty()) {
+            return QStringLiteral("the widget lies outside its window's on-screen area: it is in "
+                                  "the dock '%1', whose tab is not current")
+                .arg(dock->windowTitle());
+        }
+    }
+    return QStringLiteral("the widget lies outside its window's on-screen area "
+                          "(is it in a dock whose tab is not current?)");
+}
+
 } // namespace
 
 QString WidgetBackend::actionabilityProblem(QObject *object, bool nativeInput)
@@ -317,12 +339,8 @@ QString WidgetBackend::actionabilityProblem(QObject *object, bool nativeInput)
     QWidget *top = widget->window();
     const QPoint inWindow = widget->mapTo(top, point);
 
-    // Qt parks a tabified dock's inactive pages at negative coordinates; they answer
-    // isVisible() but no user can click them. The tab that brings them back is the real target.
-    if (!top->rect().contains(inWindow)) {
-        return QStringLiteral("the widget lies outside its window's on-screen area "
-                              "(is it in a dock whose tab is not current?)");
-    }
+    if (!top->rect().contains(inWindow))
+        return outsideWindowProblem(widget);
 
     // Who would really receive a click at the interaction point. Same-window only, which is the
     // deliberate limit: childAt() is pure widget-tree arithmetic, whereas asking the window
@@ -784,35 +802,84 @@ QVariantMap WidgetBackend::accessibleTree(QObject *object, int depth)
     return out;
 }
 
-bool WidgetBackend::highlightTarget(QObject *object, const QString &handle,
-                                    QWidget **topLevel, QRect *rect)
+namespace {
+
+// The part of `rect`, given in the coordinates of `widget`, that is left once everything it is
+// drawn inside has cut it down, in the window's coordinates. Empty when nothing is left, and
+// `cutBy` is then the ancestor that took the last of it.
+QRect shownPart(QWidget *widget, QRect rect, QWidget **cutBy)
+{
+    QWidget *at = widget;
+    rect &= at->rect();
+    while (!rect.isEmpty() && !at->isWindow() && at->parentWidget()) {
+        rect.translate(at->pos());
+        at = at->parentWidget();
+        rect &= at->rect();
+    }
+    *cutBy = at;
+    return rect;
+}
+
+// Why nothing of a widget that answers isVisible() shows, given what shownPart() found.
+QString nothingShowsProblem(QWidget *widget, QWidget *cutBy)
+{
+    if (cutBy->isWindow())
+        return outsideWindowProblem(widget);
+    auto *area = qobject_cast<QAbstractScrollArea *>(cutBy->parentWidget());
+    if (area && area->viewport() == cutBy)
+        return QStringLiteral("the widget is scrolled out of view in %1").arg(describeCulprit(area));
+    return QStringLiteral("the widget lies outside %1, which it is drawn in")
+        .arg(describeCulprit(cutBy));
+}
+
+} // namespace
+
+QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle, QWidget **topLevel)
 {
     auto *widget = qobject_cast<QWidget *>(object);
-    if (!widget)
-        return false;
-    QWidget *top = widget->window();
-    if (!top)
-        return false;
-
-    // A composite handle names a cell, so highlight the cell. indexFromHandle answers invalid
-    // for a plain view handle, which falls through to the widget rect below.
-    if (auto *view = qobject_cast<QAbstractItemView *>(widget)) {
-        const QModelIndex index = indexFromHandle(view, handle);
-        if (index.isValid()) {
-            view->scrollTo(index, QAbstractItemView::EnsureVisible);
-            const QRect cell = view->visualRect(index);
-            if (cell.isValid()) {
-                // visualRect() is in viewport coordinates; the overlay lives on the top level.
-                *topLevel = top;
-                *rect = QRect(view->viewport()->mapTo(top, cell.topLeft()), cell.size());
-                return true;
-            }
-        }
+    if (!widget) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("cannot highlight %1: not a widget (Quick items "
+                                          "are not supported yet)")
+                               .arg(QString::fromUtf8(object->metaObject()->className())));
     }
 
-    *topLevel = top;
-    *rect = QRect(widget->mapTo(top, QPoint(0, 0)), widget->size());
-    return true;
+    const auto unseen = [](const QString &why) {
+        return CommandError(ErrorCode::NotActionable, why);
+    };
+    if (!widget->isVisible())
+        throw unseen(QStringLiteral("widget is hidden"));
+    *topLevel = widget->window();
+    if ((*topLevel)->isMinimized())
+        throw unseen(QStringLiteral("the widget's window is minimized"));
+
+    // A composite handle names a cell, so highlight the cell and never the view instead: a box
+    // around the view for a row that is gone would say the row is there.
+    QWidget *drawnIn = widget;
+    QRect rect = widget->rect();
+    auto *view = qobject_cast<QAbstractItemView *>(widget);
+    if (view && splitItemHandle(handle, nullptr, nullptr, nullptr)) {
+        const QModelIndex index = indexFromHandle(view, handle);
+        if (!index.isValid()) {
+            throw CommandError(ErrorCode::Stale,
+                               QStringLiteral("the item is no longer in the view"));
+        }
+        view->scrollTo(index, QAbstractItemView::EnsureVisible);
+        drawnIn = view->viewport();
+        rect = view->visualRect(index);
+        if (rect.isEmpty()) {
+            throw unseen(QStringLiteral("the item has no place in its view "
+                                        "(is its row or column hidden?)"));
+        }
+    }
+    if (rect.isEmpty())
+        throw unseen(QStringLiteral("widget has zero size"));
+
+    QWidget *cutBy = nullptr;
+    const QRect shown = shownPart(drawnIn, rect, &cutBy);
+    if (shown.isEmpty())
+        throw unseen(nothingShowsProblem(widget, cutBy));
+    return shown;
 }
 
 QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,

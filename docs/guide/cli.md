@@ -265,13 +265,15 @@ to what they mean in your tests, then check the map whenever the application cha
 ```python
 >>> win.locator("QDockWidget").count
 5
->>> [d.text for d in win.locator("QDockWidget").all()]
-['Index', 'Contents', 'Search', 'Bookmarks', 'Open Pages']
->>> win.locator("QDockWidget#IndexWindow").highlight()
+>>> sorted(d.text for d in win.locator("QDockWidget").all())
+['Bookmarks', 'Contents', 'Index', 'Open Pages', 'Search']
+>>> win.locator("QDockWidget#ContentWindow").highlight()
 ```
 
 `highlight()` draws a box over the object for a moment — the quickest way to confirm you have the
-one you meant.
+one you meant. An object you could not see has nowhere to draw it: one that is hidden, behind
+another tab or scrolled away is waited for, as an action waits, and then `highlight()` raises and
+says why. For Assistant's Index dock that is `it is in the dock 'Index', whose tab is not current`.
 
 Arguments after the executable are passed to the application:
 
