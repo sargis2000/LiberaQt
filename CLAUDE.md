@@ -33,11 +33,11 @@ looked right silently broke something, and only the skill says how.
 | `libero-testing` | the Libero SoC suites: page objects, what writes to disk, startup, child processes, the census, `LIBERO_DEFECTS.md` |
 | `pytest-internals` | `tests/conftest.py`, `tests/e2e/conftest.py`, `pytest_plugin.py`, options, markers, live modules; live tests collected or skipped unexpectedly |
 | `agent-loading` | an agent that never attaches; `launcher.py`, `agent_registry.py`, plugin keys, child processes, a new Qt version, compiler or architecture |
-| `agent-release` | building, installing, updating or publishing agent binaries; the Windows build recipes; `agent_build.py`, `agent_install.py`, the CI agent matrix |
+| `agent-release` | building, installing, updating or publishing agent binaries; the Windows build recipes; `agent_build.py`, `agent_install.py`, the CI agent matrix; making a release, the package version and the PyPI upload |
 | `docs-site` | the `liberaqt docs` command, `docs/` in the wheel, `mkdocs.yml`, the published site, pages that run as tests |
 | `add-agent-command` | adding or finishing a protocol command, end to end |
 | `fix-finding` | fixing any defect, QA finding or bug report |
-| `verify-release` | after a `v*` tag is pushed: CI, the release's zips, and its agents run from a clean cache |
+| `verify-release` | after a `v*` tag is pushed: CI, the release's zips, the PyPI package, and its agents run from a clean cache |
 
 ## Project state — read this before planning work
 
@@ -101,8 +101,9 @@ are declared per file.
 **CI runs `tests/unit` only** — no Qt, no agent. A green run says the client parses selectors and
 maps errors correctly and says *nothing* about whether a click lands. CI also builds the agent on
 eleven ABIs and smoke-tests each one (`.github/scripts/agent_smoke.py`: the kit's own Assistant
-must attach under the right plugin key and resolve selectors), and checks the wheel carries the
-docs. That proves an agent *loads*; only `tests/e2e/` proves input, waits and selectors.
+must attach under the right plugin key and resolve selectors), and builds the PyPI package and
+checks what is in it (`.github/scripts/check_dist.py`). That proves an agent *loads*; only
+`tests/e2e/` proves input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
 never collect them; `pytest tests/` collects and deselects all 250, and says which command asks
@@ -381,6 +382,12 @@ bare `cmake --build` after new commits keeps the old one; `liberaqt agents build
 every time. A fix reaches other machines by release: pushing a `v*` tag runs CI's `publish` job,
 and everyone's `liberaqt agents update` picks it up. `agent-release` has the update states, the
 staged install and the release procedure.
+
+**The package on PyPI** follows the agents: once they are on the release, CI starts `release.yml`,
+which uploads the client. Its version is the tag's (`v0.1.0-dev.8` is `0.1.0.dev8`, read by
+hatch-vcs), so no file holds a version to edit. `__version__` comes from the installed metadata,
+so an editable install names the commit it was installed at. **PyPI takes a version once**: never
+move a tag whose upload has happened, release the next number.
 
 The agent is an RCE surface by design: loopback only, token required, one client, dormant without
 the token. It must never ship in a production build.

@@ -1,0 +1,71 @@
+name: Release
+
+# Uploads the package to PyPI. CI starts it on a release tag, once every test has passed and every
+# agent is on the GitHub release. To repeat an upload that failed, start it by hand: Actions,
+# Release, "Run workflow", and choose the tag.
+#
+# There is no password and no token. PyPI trusts this repository, this file and the environment
+# below by name ("trusted publisher", in the project's settings on PyPI), so renaming release.yml or
+# the pypi environment stops every upload until the publisher there is changed too.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the package
+    runs-on: ubuntu-latest
+    steps:
+      # CI attaches the agents only when everything before them passed, so asking for them keeps a
+      # run started by hand from uploading a tag that failed. PyPI takes each version once: an
+      # upload cannot be corrected afterwards, only followed by another release.
+      - name: Only a release tag that has its agents
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "::error::Start this on a release tag, not on $GITHUB_REF"; exit 1 ;;
+          esac
+          agents=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '[.assets[].name | select(endswith(".zip"))] | length')
+          echo "$GITHUB_REF_NAME has $agents agents"
+          if [ "$agents" -eq 0 ]; then
+            echo "::error::The release $GITHUB_REF_NAME has no agents. Did CI pass on the tag?"
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Fetches the tag and nothing else, so the version can only be this tag's, even when the same
+      # commit carries another one.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - run: python .github/scripts/check_dist.py "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: dist/
+
+  # A job of its own, so that nothing but these two steps runs with the right to upload.
+  upload:
+    name: Upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/liberaqt/
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

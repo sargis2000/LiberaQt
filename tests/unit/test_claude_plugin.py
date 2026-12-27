@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 import liberaqt
 from liberaqt import Application, LiberaQt, Locator, Window
@@ -209,16 +210,18 @@ def test_the_marketplace_lists_a_plugin_that_exists():
         assert manifest["name"] == entry["name"]
 
 
-def test_the_plugin_describes_the_release_line_of_this_library():
+def test_the_plugin_is_not_behind_the_release_line_of_this_library():
     """The plugin's limitations file is measured against one release line; it must say which.
 
     ``version`` in plugin.json pins users until it changes, so it is bumped whenever the plugin
     changes -- which is why only major.minor is held to the library's version, not the whole of
-    it.
+    it. It may be ahead: the library's version comes from the newest tag, so the plugin moves to
+    0.2 in a commit that is still 0.1. A clone without tags, as on CI, is 0.0 and always passes.
     """
     manifest = json.loads(
         (PLUGIN_ROOT / "liberaqt" / ".claude-plugin" / "plugin.json").read_text("utf-8"))
-    assert manifest["version"].split(".")[:2] == liberaqt.__version__.split(".")[:2]
+    plugin, library = Version(manifest["version"]), Version(liberaqt.__version__)
+    assert plugin.release[:2] >= library.release[:2]
 
 
 # ------------------------------------------------------------------ skills and agents

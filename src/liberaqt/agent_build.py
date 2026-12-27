@@ -321,7 +321,9 @@ def source_dir(explicit: str | None = None) -> Path:
             return candidate
     raise AgentBuildError(
         "could not find the agent/ source tree",
-        hint="Run from a source checkout, or pass --source <dir>. A wheel does not ship it.",
+        hint="The installed package does not carry it. Clone "
+             "https://github.com/sargis2000/LiberaQt and run this in the clone, or pass "
+             "--source <clone>/agent.",
     )
 
 

@@ -1,14 +1,14 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.5"]
 build-backend = "hatchling.build"
 
 [project]
 name = "liberaqt"
-version = "0.1.0.dev0"
-description = "Modern UI automation for Qt desktop applications (Qt 5.15 / 6.7), Python-only."
+dynamic = ["version"]
+description = "Modern UI automation for Qt desktop applications (Qt 5.15, 6.5 and 6.7), Python-only."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Sargis Khachatryan", email = "khachatryansargis2000@gmail.com" }]
 keywords = ["qt", "qml", "gui", "testing", "automation", "pyside", "pytest"]
@@ -16,8 +16,13 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Framework :: Pytest",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Testing",
 ]
 dependencies = []
@@ -46,6 +51,20 @@ liberaqt = "liberaqt.pytest_plugin"
 Homepage = "https://github.com/sargis2000/LiberaQt"
 Documentation = "https://sargis2000.github.io/LiberaQt/"
 Issues = "https://github.com/sargis2000/LiberaQt/issues"
+
+# The version is the release tag's: v0.1.0-dev.8 builds 0.1.0.dev8, and a commit after it
+# 0.1.0.dev8+g<commit>, so there is no number here to forget. `only-version` takes the tag as it
+# is; the default scheme guesses the next version instead, and refuses to guess past a dev tag.
+# 0.0 means unknown: a source tree without git history, or a clone without tags.
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.0"
+raw-options = { version_scheme = "only-version" }
+
+# PyPI's source archive: what builds the wheel and the agent. Without this list it would hold every
+# tracked file, the Libero suites and the Claude Code material included.
+[tool.hatch.build.targets.sdist]
+only-include = ["src/liberaqt", "agent", "docs", "mkdocs.yml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/liberaqt"]

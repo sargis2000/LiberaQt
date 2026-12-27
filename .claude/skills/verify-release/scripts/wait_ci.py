@@ -6,9 +6,10 @@ Usage::
 
 Polls GitHub's API (unauthenticated unless GITHUB_TOKEN or GH_TOKEN is set; the token is only
 ever sent, never printed) until every workflow run for the tag's commit has finished -- the tag's
-own run and the branch run of the same commit -- then prints each job's conclusion and the steps
-that failed. Then it checks the release: that it exists, that it is the latest, and that it carries
-one zip per agent job of the tag run.
+own run, the branch run of the same commit, and the upload to PyPI that the tag's run starts -- then
+prints each job's conclusion and the steps that failed. Then it checks what came out: that the
+GitHub release exists, is the latest and carries one zip per agent job of the tag run, and that
+PyPI has the wheel and the source archive of the same version.
 
 Exit status 0 means all of that holds; 1 means something did not, and the output says what.
 """
@@ -23,7 +24,10 @@ import time
 import urllib.error
 import urllib.request
 
+from packaging.version import Version
+
 API = "https://api.github.com"
+PYPI = "https://pypi.org/pypi/liberaqt"
 
 
 def get(path: str):
@@ -51,6 +55,24 @@ def get(path: str):
             raise
 
 
+def on_pypi(version: Version, patience: int) -> list[str]:
+    """The files PyPI has for a version, waiting up to ``patience`` seconds for the first of them.
+
+    An upload that has succeeded can take a few minutes to be served.
+    """
+    deadline = time.time() + patience
+    while True:
+        try:
+            with urllib.request.urlopen(f"{PYPI}/{version}/json", timeout=30) as response:
+                return sorted(entry["filename"] for entry in json.load(response)["urls"])
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+        if time.time() > deadline:
+            return []
+        time.sleep(20)
+
+
 def main() -> int:
     """Wait, report, and return the exit status."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -69,12 +91,21 @@ def main() -> int:
     print(f"{tag} is {sha[:7]}", flush=True)
 
     deadline = time.time() + args.timeout
+    quiet_polls = 0
     while True:
-        runs = get(f"/repos/{repo}/actions/runs?head_sha={sha}&per_page=30")["workflow_runs"]
-        tag_runs = [r for r in runs if r["head_branch"] == tag]
+        runs = {}
+        for run in get(f"/repos/{repo}/actions/runs?head_sha={sha}&per_page=30")["workflow_runs"]:
+            # Newest first, so an upload repeated by hand replaces the one that failed.
+            runs.setdefault((run["name"], run["head_branch"]), run)
+        runs = list(runs.values())
+        tag_runs = {r["name"]: r for r in runs if r["head_branch"] == tag}
         pending = [r for r in runs if r["status"] != "completed"]
         if tag_runs and not pending:
-            break
+            # A green run starts the upload in its last seconds, so give that run time to appear.
+            ci = tag_runs.get("CI")
+            if "Release" in tag_runs or not ci or ci["conclusion"] != "success" or quiet_polls > 2:
+                break
+            quiet_polls += 1
         if time.time() > deadline:
             print(f"gave up after {args.timeout}s: {len(pending)} run(s) still going, "
                   f"{len(tag_runs)} for the tag")
@@ -112,10 +143,21 @@ def main() -> int:
         if latest_tag != tag:
             problems.append(f"the latest release is {latest_tag}, not {tag}")
 
+    version = Version(tag)
+    upload = tag_runs.get("Release")
+    if upload is None:
+        problems.append("no Release run was started, so nothing was uploaded to PyPI")
+    uploaded = upload is not None and upload["conclusion"] == "success"
+    files = on_pypi(version, patience=300 if uploaded else 0)
+    print(f"PyPI: liberaqt {version}: {', '.join(files) or 'not there'}")
+    if len(files) != 2:
+        problems.append(f"PyPI has {len(files)} of the 2 files of liberaqt {version}")
+
     if problems:
         print("\nNOT VERIFIED:\n  " + "\n  ".join(problems))
         return 1
-    print(f"\nVERIFIED: every run green, {agent_jobs} agents published, {tag} is the latest")
+    print(f"\nVERIFIED: every run green, {agent_jobs} agents published, {tag} is the latest, "
+          f"liberaqt {version} is on PyPI")
     return 0
 
 

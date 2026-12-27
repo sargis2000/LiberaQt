@@ -55,7 +55,22 @@ from .session import ObjectMap, Session
 from .transport import Transport
 from .window import Window
 
-__version__ = "0.1.0.dev0"
+
+def _installed_version() -> str:
+    """This package's version from its metadata, where the build puts the release tag's.
+
+    An editable install keeps the version it was installed with until ``pip install -e`` runs
+    again.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("liberaqt")
+    except PackageNotFoundError:        # a source tree on sys.path that was never installed
+        return "0.0"
+
+
+__version__ = _installed_version()
 __all__ = [
     "liberaqt", "LiberaQt", "Application", "Window", "Locator", "expect", "selectors",
     "ObjectMap", "LiberaQtError", "LaunchError", "AgentMismatchError", "ConnectionLostError",

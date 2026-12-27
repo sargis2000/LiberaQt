@@ -70,6 +70,22 @@ rewriting it.
   conformance suite; earlier revisions of this file asked for both.
 * Guard Qt 5/6 differences in `compat.h`, never inline `#if QT_VERSION` in feature code.
 
+## Releasing
+
+Push a `v*` tag on `main`. The package takes its version from the tag (`v0.1.0-dev.8` is
+`0.1.0.dev8` on PyPI), so there is no number to change first, except the pins in
+`docs/guide/ci.md`. CI does the rest, and a failure at any step stops the ones after it:
+
+1. it runs the unit tests, builds and checks the package, and builds and smoke-tests every agent;
+2. it attaches the agents to the GitHub release;
+3. it starts `release.yml`, which uploads the package to PyPI, and `docs.yml`, which publishes the
+   documentation.
+
+**PyPI takes each version once.** While a tag's CI has failed, nothing was uploaded and the tag can
+be moved to the fix. After the upload it cannot: release the next number instead. If only the
+upload failed, start `release.yml` again by hand (Actions, Release, "Run workflow") and choose the
+tag.
+
 ## Documentation
 
 The site is MkDocs Material, built from `docs/` and configured in `mkdocs.yml`.

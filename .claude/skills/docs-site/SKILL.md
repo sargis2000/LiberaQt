@@ -59,13 +59,12 @@ written into `docs/` ships to users. Each consequence below cost a real bug to f
   offers no pyproject-level way to skip force-include for editable builds.
 
 Nothing in `tests/unit` can notice the docs falling out of the wheel, because those tests never
-build one. So CI has a `packaging` job that builds a wheel and asserts that
-`liberaqt/_docs/mkdocs.yml` and at least one page are in it. After touching `force-include`, run
-the same check locally:
+build one. So CI has a `packaging` job that builds the package and runs
+`.github/scripts/check_dist.py`, which fails unless every tracked page is in the wheel and in the
+source archive. After touching `force-include`, run the same check locally, with an empty `dist/`:
 
 ```bash
-python -m build --wheel
-python -c "import zipfile,glob; z=zipfile.ZipFile(sorted(glob.glob('dist/*.whl'))[-1]); print([n for n in z.namelist() if '_docs/' in n][:5])"
+python -m build && python .github/scripts/check_dist.py
 ```
 
 ## The published site
@@ -84,8 +83,10 @@ publishes nothing and leaves a stray branch behind.
 - **To publish a correction between releases**, run the workflow by hand: Actions, Docs, "Run
   workflow", with a tag, a branch or a commit. A push to `main` that changes `docs.yml` itself
   publishes `main`, so that a change to it is tried at once.
-- `docs/guide/ci.md` pins the release to install in four places, by hand. Move them in the commit
-  that will be tagged; `verify-release` checks the published page for the tag.
+- The pages pin the release to install by hand: four places in `docs/guide/ci.md`, and one pin and
+  one sample output in `docs/getting-started/install.md`. Move them in the commit that will be
+  tagged. `tests/unit/test_packaging.py` fails when the pins disagree, and `verify-release` checks
+  the published page for the tag.
 
 ## Pages that are code
 

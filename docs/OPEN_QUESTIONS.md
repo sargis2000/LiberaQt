@@ -35,8 +35,8 @@ Milestone 0.
 
 11. **Licence:** Apache-2.0 assumed. MIT if you want maximum permissiveness with no patent grant;
     LGPL only if you plan to link Qt statically and distribute.
-12. **Project name:** `liberaqt` is used as a placeholder throughout. Check PyPI availability and
-    that it does not collide with the Qt Company's trademarks — a name containing "Qt" is
-    acceptable descriptive use, but "LiberaQt by the Qt Company"-style branding is not.
+12. **Project name:** decided. It is `liberaqt`, on PyPI too. Mind the Qt Company's trademarks: a
+    name containing "Qt" is acceptable descriptive use, but "LiberaQt by the Qt Company"-style
+    branding is not.
 13. **Repo layout:** monorepo (client + agent, as scaffolded) or split repos? Monorepo is
     recommended: the protocol is versioned in lockstep.

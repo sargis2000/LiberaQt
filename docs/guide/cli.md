@@ -63,7 +63,8 @@ on every tagged release. Set `LIBERAQT_AGENT_BASE_URL` to host your own -- a ven
 agent need not leave your network.
 
 Not every ABI is published: Qt 5.15 msvc2015 and the arm64 kits have no runner to build them on.
-For those, `liberaqt agents build` from a local Qt kit, which the install error names.
+For those, `liberaqt agents build` from a local Qt kit, which the install error names. It needs a
+checkout of the repository, since the installed package does not carry the agent's sources.
 
 ### update
 

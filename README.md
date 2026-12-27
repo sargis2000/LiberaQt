@@ -12,8 +12,9 @@ Scoped deliberately narrowly: **Python** as the only test language,
 > Status: pre-release (0.1.0-dev). Widget automation works, exercised against real applications:
 > Qt's own tools on Qt 6.5 and 6.7, and Libero SoC on Qt 5.15 (32-bit MSVC). In QML, finding
 > items, typing at them and screenshots work; the mouse, `quick.evaluate` and the recorder do not
-> yet. [What is proven, and what is not](docs/index.md#what-is-proven-and-what-is-not) has the
-> detail, and `app.capabilities["commands"]` asks the agent you are running.
+> yet.
+> [What is proven, and what is not](https://sargis2000.github.io/LiberaQt/#what-is-proven-and-what-is-not)
+> has the detail, and `app.capabilities["commands"]` asks the agent you are running.
 
 ```python
 from liberaqt import liberaqt, expect
@@ -48,26 +49,20 @@ and deliver real `QEvent`s — none of which accessibility-based tools can do re
 
 ## Install
 
-Not on PyPI yet, so install from the repository:
-
 ```bash
-pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git"
-liberaqt doctor                      # client, Python, agent cache
+pip install "liberaqt[yaml]"             # Python 3.11 or newer; [yaml] is for object maps
+liberaqt agents install ./build/myapp    # download the agent this application needs
+liberaqt doctor ./build/myapp            # verify the pieces line up
 ```
 
-Then get an agent matching the application you want to drive:
-
-```bash
-liberaqt agents kits                 # Qt kits on this machine
-liberaqt agents build --qt 6.7       # build and install one
-liberaqt doctor ./build/myapp        # verify the pieces line up
-```
-
-The agent is a Qt plugin, so it must match your Qt minor version, compiler and architecture.
-`doctor` tells you when it does not, and names what to build.
+The agent is a Qt plugin, so it must match your application's Qt minor version, compiler and
+architecture. `agents install` reads all three from the application. Each release carries agents
+for Qt 5.15, 6.5 and 6.7, on Linux (gcc) and Windows (MSVC and MinGW). When none of them fits,
+`liberaqt agents build` compiles one from a checkout of this repository.
 
 Working on LiberaQT itself instead? `pip install -e ".[dev]"` from a checkout. The
-[install guide](docs/getting-started/install.md) covers every form, including offline installs.
+[install guide](https://sargis2000.github.io/LiberaQt/getting-started/install/) covers every form,
+including offline installs.
 
 ## Selectors
 
@@ -116,7 +111,7 @@ login:
 win.obj("login.submit").click()
 ```
 
-Full grammar: `docs/SELECTORS.md`.
+Full grammar: [`docs/SELECTORS.md`](https://sargis2000.github.io/LiberaQt/SELECTORS/).
 
 ## pytest
 
@@ -172,7 +167,8 @@ dialogs), `review-tests` (with a static checker for tests that silently test not
 agents: `explorer`, which returns verified selectors from your running application;
 `test-author`, which turns a scenario into tests and proves each one can fail; `test-fixer`,
 which diagnoses and repairs a failing or flaky test; and `test-reviewer`, which audits a suite
-without changing it. See [`plugins/liberaqt/README.md`](plugins/liberaqt/README.md).
+without changing it. See
+[`plugins/liberaqt/README.md`](https://github.com/sargis2000/LiberaQt/blob/main/plugins/liberaqt/README.md).
 
 ## Security
 
@@ -184,14 +180,14 @@ per-launch token, accepts one client, and stays completely dormant unless `LIBER
 
 | Document | Contents |
 | --- | --- |
-| `docs/ARCHITECTURE.md` | How the pieces fit together and why |
-| `docs/PROTOCOL.md` | Wire protocol v1, full command surface |
-| `docs/SELECTORS.md` | Selector grammar, matching rules, object maps |
-| `docs/API.md` | Python API design |
-| `docs/INJECTION.md` | Ways to get the agent into a process; only the generic plugin is implemented |
-| `docs/ROADMAP.md` | Milestones, sizing, risk register |
-| `docs/OPEN_QUESTIONS.md` | Decisions still to make |
-| `docs/CONTRIBUTING.md` | Repo layout, build instructions, house rules |
+| [`docs/ARCHITECTURE.md`](https://sargis2000.github.io/LiberaQt/ARCHITECTURE/) | How the pieces fit together and why |
+| [`docs/PROTOCOL.md`](https://sargis2000.github.io/LiberaQt/PROTOCOL/) | Wire protocol v1, full command surface |
+| [`docs/SELECTORS.md`](https://sargis2000.github.io/LiberaQt/SELECTORS/) | Selector grammar, matching rules, object maps |
+| [`docs/API.md`](https://sargis2000.github.io/LiberaQt/API/) | Python API design |
+| [`docs/INJECTION.md`](https://sargis2000.github.io/LiberaQt/INJECTION/) | Ways to get the agent into a process; only the generic plugin is implemented |
+| [`docs/ROADMAP.md`](https://sargis2000.github.io/LiberaQt/ROADMAP/) | Milestones, sizing, risk register |
+| [`docs/OPEN_QUESTIONS.md`](https://sargis2000.github.io/LiberaQt/OPEN_QUESTIONS/) | Decisions still to make |
+| [`docs/CONTRIBUTING.md`](https://sargis2000.github.io/LiberaQt/CONTRIBUTING/) | Repo layout, build instructions, house rules |
 
 ## Building from source
 

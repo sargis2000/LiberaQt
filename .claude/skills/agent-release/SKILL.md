@@ -1,6 +1,6 @@
 ---
 name: agent-release
-description: Build, install, version, update and publish liberaqt agent binaries - the per-ABI CMake recipes for this machine (Linux, Windows MinGW for Qt 6.x, Windows MSVC 32-bit for Libero's Qt 5.15), liberaqt agents kits/build/install/update/list and what each update state means, the liberaqt-agent.json manifest and its configure-time revision, staged installs, the release archive URLs, and the CI matrix that builds and smoke-tests eleven ABIs and publishes them all on a v* tag. Use whenever you need to rebuild or reinstall an agent after changing agent/ C++, get a fix onto other machines, edit agent_build.py, agent_install.py, the agents commands in cli.py or the agent job in .github/workflows/ci.yml, or work out why an installed agent shows as behind, damaged, "local build", "not managed" or "cannot tell".
+description: Build, install, version, update and publish liberaqt agent binaries, and make a release - the per-ABI CMake recipes for this machine (Linux, Windows MinGW for Qt 6.x, Windows MSVC 32-bit for Libero's Qt 5.15), liberaqt agents kits/build/install/update/list and what each update state means, the liberaqt-agent.json manifest and its configure-time revision, staged installs, the release archive URLs, the CI matrix that builds, smoke-tests and publishes eleven ABIs on a v* tag, the package version taken from that tag, and the upload to PyPI (release.yml, check_dist.py). Use whenever you need to rebuild or reinstall an agent after changing agent/ C++, get a fix onto other machines, edit agent_build.py, agent_install.py, the agents commands in cli.py, ci.yml, release.yml or the build settings in pyproject.toml, make or repeat a release, or work out why an installed agent shows as behind, damaged, "local build", "not managed" or "cannot tell".
 ---
 
 # Building and shipping agents
@@ -172,7 +172,8 @@ attaches the archives to the release, and everyone else's `liberaqt agents updat
 Pushing a tag is outward-facing, so confirm with the user first. `publish` needs `client`,
 `packaging` and every `agent` leg green, so a red leg anywhere -- the Python unit jobs included --
 means no release at all. A pushed tag proves nothing: check that `releases/latest` moved. The
-run's last job then starts `docs.yml`, which publishes that tag's documentation (`docs-site`).
+run's last two jobs then start `release.yml`, which uploads the package to PyPI (below), and
+`docs.yml`, which publishes that tag's documentation (`docs-site`).
 
 The `agent` job builds eleven ABIs -- Linux gcc for 5.15, 6.5 and 6.7; Windows MSVC 5.15 x86
 and x86_64, 6.5 and 6.7; Windows MinGW 5.15 x86 and x86_64, 6.5 and 6.7 -- and packages every
@@ -194,3 +195,31 @@ pushed, `verify-release` checks the release and runs its agents from a clean cac
 
 The matrix's `arch` and tool names are checked against `aqt list-qt` and `aqt list-tool`. The
 first version guessed them and failed every Qt 6 leg. Check the same way before adding a leg.
+
+## The package on PyPI
+
+- **The version is the tag's.** hatch-vcs reads it (`[tool.hatch.version]` in `pyproject.toml`):
+  `v0.1.0-dev.8` builds `0.1.0.dev8`, a commit after it `0.1.0.dev8+g<sha>`, and a clone without
+  tags or GitHub's source zip `0.0`. To build another version by hand, set
+  `SETUPTOOLS_SCM_PRETEND_VERSION`; the documented form with the project's name in it is silently
+  ignored, because hatch-vcs does not pass the name on.
+- **PyPI takes a version once, and never again**, even after it is deleted there. A tag whose CI
+  failed can be moved to the fix, since nothing was uploaded. After the upload it cannot: PyPI
+  refuses the second one, and the new agents would sit beside a package built from other code.
+  Release the next number.
+- **There is no token.** PyPI trusts this repository, the file `release.yml` and the environment
+  `pypi` by name, in the project's publishing settings there; rename one only together with that
+  setting. PyPI refuses reusable workflows, so `ci.yml` starts the file with `gh workflow run`
+  rather than calling it.
+- **Agents first, then the package.** `release.yml` refuses anything but a `v*` tag whose release
+  has agents, which CI attaches only when everything passed. So it is safe to start by hand, which
+  is how to repeat a failed upload: Actions, Release, "Run workflow", and choose the tag.
+- **The contents are checked, not only the metadata.** `.github/scripts/check_dist.py` fails unless
+  every tracked file of the package and the docs is in both archives, and when anything unexpected
+  is in the source archive. CI's `packaging` job runs it on every push, and `release.yml` runs it
+  against the tag. By hand, starting from an empty `dist/`:
+
+```bash
+python -m pip install build twine
+python -m build && python -m twine check --strict dist/* && python .github/scripts/check_dist.py
+```

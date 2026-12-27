@@ -7,12 +7,13 @@ step provides them, and when one is missing the result is often a run that looks
 
 ## 1. Install the package and an agent from the same release
 
-Pin both to one release, so the client and the agent it talks to come from the same code:
+Pin both to one release, so the client and the agent it talks to come from the same code. The
+package and the release tag spell the same version differently: `0.1.0.dev8` is `v0.1.0-dev.8`.
 
 ```bash
-pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@v0.1.0-dev.7"
+pip install "liberaqt[yaml]==0.1.0.dev8"
 liberaqt agents install "path/to/your-app" \
-    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.7
+    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.8
 ```
 
 Given the application, `agents install` reads its Qt version, compiler and architecture from the
@@ -141,9 +142,9 @@ jobs:
       - name: Install LiberaQT and the agent the application needs
         shell: bash
         run: |
-          pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@v0.1.0-dev.7"
+          pip install "liberaqt[yaml]==0.1.0.dev8"
           liberaqt agents install "$APP" \
-            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.7
+            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.8
           liberaqt doctor "$APP"
 
       - name: Libraries Qt's offscreen platform loads

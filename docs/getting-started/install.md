@@ -30,17 +30,19 @@ is what lets its own unit tests run on a machine with no Qt installed.
 
 === "Use it in your own tests"
 
-    Straight from the repository — no checkout to manage:
-
     ```bash
-    pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git"
+    pip install "liberaqt[yaml]"
     ```
 
-    Pin a revision so a later change cannot alter your test runs:
+    Pin the version wherever the project lists its test dependencies, so a later release cannot
+    alter your test runs:
 
-    ```bash
-    pip install "liberaqt @ git+https://github.com/sargis2000/LiberaQt.git@<commit-sha>"
+    ```text title="requirements-dev.txt"
+    liberaqt[yaml]==0.1.0.dev8
     ```
+
+    Every release so far is a pre-release. pip and uv install one without being asked to for as
+    long as no final release exists.
 
 === "Work on LiberaQT itself"
 
@@ -55,36 +57,40 @@ is what lets its own unit tests run on a machine with no Qt installed.
     Editable means your edits take effect without reinstalling — but see the warning below,
     which catches people out.
 
-=== "Install a checkout, not linked"
+=== "A change not released yet"
 
-    A normal install from source, for when you want a fixed copy rather than a live one:
+    Straight from the repository, with no checkout to manage:
 
     ```bash
-    pip install .
+    pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git"
     ```
+
+    Or `pip install .` in a checkout, for a fixed copy of it rather than a live one. Either way
+    you get the client alone: a change to the agent needs an agent
+    [built from the same sources](#building-an-agent-from-source).
 
 === "Offline or air-gapped"
 
-    Build a wheel once, carry it in, install it anywhere:
+    Download it on a connected machine, with the same operating system and Python version because
+    PyYAML is compiled for each, and carry the folder in:
 
     ```bash
-    pip wheel . --no-deps -w dist/
-    pip install dist/liberaqt-*.whl
+    pip download "liberaqt[yaml]" -d wheels
+    pip install --no-index --find-links wheels "liberaqt[yaml]"
     ```
 
-!!! note "Not on PyPI yet"
-    `pip install liberaqt` does not work — nothing is published under that name. Use one of the
-    forms above. When a release is published this page will say so.
+    The agent is one more file to carry, installed with `--from`: see
+    [below](#installing-a-prebuilt-agent).
 
 ### Optional extras
 
 | Extra | Install | What it adds |
 |-------|---------|--------------|
-| `yaml` | `pip install "liberaqt[yaml] @ git+..."` | [object maps](../guide/object-maps.md) — needed for `win.obj("name")` |
+| `yaml` | `pip install "liberaqt[yaml]"` | [object maps](../guide/object-maps.md) — needed for `win.obj("name")` |
 | `dev` | `pip install -e ".[dev]"` | pytest, ruff, mypy — for working on LiberaQT |
-| `docs` | `pip install -e ".[docs]"` | mkdocs, to *rebuild* the site for [`liberaqt docs`](../guide/cli.md#docs). The pages themselves ship in the wheel, and are [online](https://sargis2000.github.io/LiberaQt/) |
+| `docs` | `pip install "liberaqt[docs]"` | mkdocs, to *rebuild* the site for [`liberaqt docs`](../guide/cli.md#docs). The pages themselves ship in the wheel, and are [online](https://sargis2000.github.io/LiberaQt/) |
 
-Combine them: `pip install -e ".[dev,docs]"`.
+Combine them: `pip install -e ".[dev,docs]"` in a checkout.
 
 !!! warning "Re-run the install after moving or renaming anything under `src/`"
     The package registers a `pytest11` entry point. If the metadata is installed but the module
@@ -95,6 +101,9 @@ Combine them: `pip install -e ".[dev,docs]"`.
     ```
 
     It looks nothing like an install problem. `pip install -e ".[dev]"` fixes it.
+
+    The version is recorded at install time as well, so after a pull `liberaqt --version` keeps
+    naming the commit you installed at until you install again.
 
 ### Check it worked
 
@@ -183,8 +192,10 @@ load.
 
 ### Building an agent from source
 
-Until releases are published, this is the normal path — and there is a command for it, so you do
-not have to get the toolchain incantation right by hand:
+For an application that no published agent fits, or to try a change to the agent itself. This
+needs the C++ sources, which the installed package does not carry: run it in a checkout of the
+[repository](https://github.com/sargis2000/LiberaQt), or name one with `--source <checkout>/agent`.
+There is a command for it, so you do not have to get the toolchain incantation right by hand:
 
 ```bash
 liberaqt agents kits                                    # what this machine can build from
@@ -313,7 +324,7 @@ liberaqt doctor "C:\Program Files\YourApp\yourapp.exe"
 ```
 
 ```title="Output"
-liberaqt 0.1.0.dev0  (protocol 1)
+liberaqt 0.1.0.dev8  (protocol 1)
 python   3.12.7  on windows-x86_64
 cache    C:\Users\you\AppData\Local\liberaqt
 agents installed:

@@ -10,9 +10,9 @@ debug [LiberaQT](https://github.com/sargis2000/LiberaQt) UI tests for your Qt ap
 /plugin install liberaqt@liberaqt
 ```
 
-The plugin teaches Claude to use LiberaQT; it does not install it. You still need the `liberaqt`
-package in the environment your tests run in, and an agent for your application's ABI. Run
-`liberaqt doctor "<your app>"` to check.
+The plugin teaches Claude to use LiberaQT; it does not install it. You still need the package in the
+environment your tests run in (`pip install "liberaqt[yaml]"`), and an agent for your application's
+ABI (`liberaqt agents install "<your app>"`). Run `liberaqt doctor "<your app>"` to check.
 
 ## What it adds
 

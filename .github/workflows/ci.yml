@@ -31,32 +31,23 @@ jobs:
       # import over there cannot redden a run that never intended to execute it.
       - run: pytest tests/unit -q
 
-  # The documentation ships inside the wheel (force-include in pyproject). Nothing in the unit
-  # tests can notice when that stops working -- they never build a wheel -- and the failure is
-  # silent: `liberaqt docs` degrades to the error the packaging exists to remove, with CI green.
+  # Builds what release.yml uploads to PyPI, and checks it the same way, so that a package PyPI
+  # would refuse, or one that lacks a file, shows here and not on the day of a release. The unit
+  # tests never build a wheel, so nothing in them can notice.
   packaging:
-    name: Wheel carries the documentation
+    name: Package for PyPI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install build
-      - run: python -m build --wheel
-      - name: Assert the docs are in the wheel
-        run: |
-          python - <<'EOF'
-          import glob, sys, zipfile
-          wheel = glob.glob("dist/*.whl")[0]
-          names = zipfile.ZipFile(wheel).namelist()
-          if "liberaqt/_docs/mkdocs.yml" not in names:
-              sys.exit(f"{wheel} has no liberaqt/_docs/mkdocs.yml")
-          pages = [n for n in names if n.startswith("liberaqt/_docs/docs/") and n.endswith(".md")]
-          if not pages:
-              sys.exit(f"{wheel} carries mkdocs.yml but no documentation pages")
-          print(f"{wheel}: mkdocs.yml + {len(pages)} pages")
-          EOF
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - run: python .github/scripts/check_dist.py
+      - run: pip install dist/*.whl
+      - run: liberaqt --version
 
   # Builds the agent on every ABI we can reach from a runner, and packages each as the
   # <tag>.zip + <tag>.zip.sha256 pair that `liberaqt agents install` expects. On a version tag
@@ -205,6 +196,20 @@ jobs:
           files: |
             dist/*.zip
             dist/*.zip.sha256
+
+  # Uploads the package of the release just made. It starts release.yml rather than uploading from
+  # here, because PyPI takes an upload only from the workflow file it was told about. After the
+  # agents on purpose: a client without them cannot drive anything.
+  pypi:
+    name: Start the upload to PyPI
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # Publishes the documentation of the release just made. It starts docs.yml on main rather than
   # deploying from here, because GitHub Pages refuses a deployment from a tag. Last on purpose: a

@@ -154,7 +154,7 @@ app = qd.launch("./app", object_map="objects.yaml")
 win.obj("login.submit").click()
 ```
 
-Object maps need PyYAML: `pip install "liberaqt[yaml] @ git+..."`. `liberaqt inspect --map
+Object maps need PyYAML: `pip install "liberaqt[yaml]"`. `liberaqt inspect --map
 objects.yaml` writes a first draft from a running app, one entry per uniquely addressable object,
 and `liberaqt inspect --validate objects.yaml` checks that every entry still resolves uniquely, and
 exits non-zero when one does not -- a cheap way to find selectors broken by a refactor before the
