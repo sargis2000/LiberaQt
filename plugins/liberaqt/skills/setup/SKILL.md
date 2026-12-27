@@ -181,8 +181,9 @@ Offer these and do them when asked:
   Check it against the live application with `liberaqt inspect "<exe>" --validate objects.yaml`.
 - **Structure for a growing suite**: page objects and fixture scopes, in the `write-tests`
   skill's `references/suite-design.md`.
-- **CI**: the installed docs have a page and a complete GitHub Actions job (run `liberaqt docs`
-  and open "Running in CI"). It covers installing the agent on the runner, a display on Linux,
+- **CI**: the docs have a page and a complete GitHub Actions job,
+  [Running in CI](https://sargis2000.github.io/LiberaQt/guide/ci/) (`liberaqt docs` serves
+  the same page offline). It covers installing the agent on the runner, a display on Linux,
   a desktop session on Windows, and uploading `liberaqt-trace/`.
 - **The checker**: the `review-tests` skill's `scripts/lint_liberaqt.py` finds assertions that
   never run, sleeps and similar mistakes in seconds. It is worth a CI step.

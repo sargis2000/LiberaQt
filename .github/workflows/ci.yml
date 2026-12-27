@@ -205,3 +205,17 @@ jobs:
           files: |
             dist/*.zip
             dist/*.zip.sha256
+
+  # Publishes the documentation of the release just made. It starts docs.yml on main rather than
+  # deploying from here, because GitHub Pages refuses a deployment from a tag. Last on purpose: a
+  # problem with the site must not hold back the agents.
+  docs:
+    name: Start the documentation site update
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main -f ref="$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}

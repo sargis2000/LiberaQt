@@ -44,7 +44,7 @@ liberaqt = "liberaqt.pytest_plugin"
 
 [project.urls]
 Homepage = "https://github.com/sargis2000/LiberaQt"
-Documentation = "https://github.com/sargis2000/LiberaQt/tree/main/docs"
+Documentation = "https://sargis2000.github.io/LiberaQt/"
 Issues = "https://github.com/sargis2000/LiberaQt/issues"
 
 [tool.hatch.build.targets.wheel]

@@ -134,8 +134,9 @@ A fixture for something that may be missing (an application, a licence, a file) 
 
 ### In CI
 
-A runner has no agent and often no display. The installed docs have a full page and a GitHub
-Actions job (`liberaqt docs`, "Running in CI"). These are the steps that catch people out:
+A runner has no agent and often no display. The docs have a full page and a GitHub Actions job:
+[Running in CI](https://sargis2000.github.io/LiberaQt/guide/ci/), or `liberaqt docs` offline.
+These are the steps that catch people out:
 
 - **Install the agent from the application:** `liberaqt agents install "<exe>"` reads the ABI
   from the binary. Pass `--base-url https://github.com/sargis2000/LiberaQt/releases/download/<release>`

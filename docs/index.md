@@ -19,11 +19,12 @@ with liberaqt() as lq:
 ```
 
 No sleeps, no coordinates, no screen scraping. Every action waits for the object to exist, become
-visible, become enabled, and stop moving before it touches it.
+visible and become enabled, then waits for the application to settle afterwards.
 
-!!! tip "Every example on this site is executed"
-    `tests/e2e/qt/test_docs_examples.py` runs them against a real Qt Assistant, so a selector that stops
-    existing fails a test rather than wasting your afternoon.
+!!! tip "The tutorial's examples are tested"
+    `tests/e2e/qt/test_docs_examples.py` runs the code in [Your first test](getting-started/first-test.md)
+    against a real Qt Assistant, so a selector that stops existing fails a test rather than wasting
+    your afternoon.
 
 ## How it is different from a screen-level tool
 

@@ -116,6 +116,22 @@ def test_without_mkdocs_and_without_a_site_it_says_what_to_install(project, monk
     assert "[docs]" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(("config", "said"), [
+    ("site_url: https://example.github.io/Thing/", "online at https://example.github.io/Thing/"),
+    ("site_name: Unpublished", None),
+])
+def test_without_mkdocs_it_says_where_the_pages_are_online(project, monkeypatch, config, said):
+    """A reader wants the pages, not mkdocs, and a published site needs nothing installed."""
+    (project / "mkdocs.yml").write_text(config + "\n")
+    _no_mkdocs(monkeypatch)
+    with pytest.raises(LiberaQtError) as excinfo:
+        docs_command(project, "127.0.0.1", 8000)
+    if said:
+        assert said in str(excinfo.value)
+    else:
+        assert "online" not in str(excinfo.value)
+
+
 def test_building_without_mkdocs_is_refused_rather_than_faked(project, monkeypatch):
     """http.server can serve a site; it cannot build one."""
     site = project / "site"

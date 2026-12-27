@@ -78,8 +78,12 @@ The site is MkDocs Material, built from `docs/` and configured in `mkdocs.yml`.
 pip install -e ".[docs]"
 mkdocs serve          # http://127.0.0.1:8000, live reload
 mkdocs build --strict # fails on a broken reference or an undocumented parameter
-mkdocs gh-deploy      # publish to GitHub Pages
 ```
+
+The site at <https://sargis2000.github.io/LiberaQt/> is published by `.github/workflows/docs.yml`.
+Each release publishes its own documentation. To publish a correction between releases, run that
+workflow by hand (Actions, Docs, "Run workflow") and name a tag, a branch or a commit. Do not use
+`mkdocs gh-deploy`: it pushes a `gh-pages` branch, which this repository's Pages setting ignores.
 
 `--strict` is the one that matters: it turns griffe's warnings about missing annotations into
 build failures, so the API reference cannot quietly rot.

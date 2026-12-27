@@ -3,6 +3,8 @@
 Modern UI automation for Qt desktop applications. Python only, open source,
 `pip install`-able.
 
+**Documentation: <https://sargis2000.github.io/LiberaQt/>**
+
 Scoped deliberately narrowly: **Python** as the only test language,
 **Qt 5.15, 6.5 and 6.7** as the exercised versions, **Windows and Linux** as the platforms, and
 **QWidget and QML** both supported from day one.

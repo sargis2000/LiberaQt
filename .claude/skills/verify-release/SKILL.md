@@ -21,7 +21,15 @@ python .claude/skills/verify-release/scripts/wait_ci.py v0.1.0-dev.N      # run_
 It polls until every workflow run for the tag's commit has finished (the tag run and the branch
 run), prints each job's conclusion with its failing steps, then checks that the release exists,
 is the latest, and carries one zip per `Agent ...` job of the tag run. Exit 0 and `VERIFIED` mean
-all of that holds. The branch run's publish job is always `skipped`; only the tag run publishes.
+all of that holds. The branch run's publish and docs jobs are always `skipped`; only the tag run
+publishes. Its docs job starts the separate `Docs` workflow, which the script also waits for when
+the tag is at the head of `main`. Then check that the site moved to this release (a count above 0;
+`docs/guide/ci.md` pins the tag, so 0 can also mean nobody updated the pins):
+
+```bash
+curl -s https://sargis2000.github.io/LiberaQt/guide/ci/ | grep -c "v0.1.0-dev.N"
+```
+
 CI takes about 20 minutes; let the script tell you when it is done rather than polling yourself.
 
 When a leg fails, read its log before anything else: `gh run view <id> --log-failed`, or the job's

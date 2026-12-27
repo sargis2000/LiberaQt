@@ -34,7 +34,7 @@ looked right silently broke something, and only the skill says how.
 | `pytest-internals` | `tests/conftest.py`, `tests/e2e/conftest.py`, `pytest_plugin.py`, options, markers, live modules; live tests collected or skipped unexpectedly |
 | `agent-loading` | an agent that never attaches; `launcher.py`, `agent_registry.py`, plugin keys, child processes, a new Qt version, compiler or architecture |
 | `agent-release` | building, installing, updating or publishing agent binaries; the Windows build recipes; `agent_build.py`, `agent_install.py`, the CI agent matrix |
-| `docs-site` | the `liberaqt docs` command, `docs/` in the wheel, `mkdocs.yml`, pages that run as tests |
+| `docs-site` | the `liberaqt docs` command, `docs/` in the wheel, `mkdocs.yml`, the published site, pages that run as tests |
 | `add-agent-command` | adding or finishing a protocol command, end to end |
 | `fix-finding` | fixing any defect, QA finding or bug report |
 | `verify-release` | after a `v*` tag is pushed: CI, the release's zips, and its agents run from a clean cache |
@@ -580,7 +580,8 @@ already is, at the right altitude.
 `docs/` is also the mkdocs source (`mkdocs.yml`): `index.md`, `getting-started/`, `guide/` and
 `reference/` are the user-facing half, and the table above is the reference half. **Both ship
 inside the wheel** (`force-include` puts them at `liberaqt/_docs/`), so anything written into
-`docs/` reaches users. `tests/e2e/qt/test_docs_examples.py` runs the code in
+`docs/` reaches users, and each release publishes the site at <https://sargis2000.github.io/LiberaQt/>
+(`.github/workflows/docs.yml`). `tests/e2e/qt/test_docs_examples.py` runs the code in
 `docs/getting-started/first-test.md` as a test, and `mkdocstrings` renders `reference/api.md` from
 the docstrings in `src/` — the other reason the docstring rules above are enforced. A docs build
 erases its destination, so load `docs-site` before touching the `liberaqt docs` command, the

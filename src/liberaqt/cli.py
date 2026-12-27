@@ -875,15 +875,26 @@ def docs_command(root: Path, host: str, port: int, build: bool = False,
                      "--bind", host, "--directory", str(site)],
                     "http.server on the last built site (no live reload)")
 
+    published = _published_url(root)
+    online = f". The latest release's pages are online at {published}" if published else ""
     raise LiberaQtError(
         f"serving the documentation needs {', '.join(missing)}, and there is no built site to "
         f"fall back on",
-        hint=f"{_docs_extra_hint()}  --  then `liberaqt docs` rebuilds as you edit",
+        hint=f"{_docs_extra_hint()}  --  then `liberaqt docs` rebuilds as you edit{online}",
     )
 
 
 #: ``site_url:`` in mkdocs.yml, whose path is where mkdocs mounts the site -- locally too.
 _SITE_URL = re.compile(r"^\s*site_url:\s*(?P<url>\S+)", re.MULTILINE)
+
+
+def _published_url(root: Path) -> str:
+    """The ``site_url`` of the mkdocs.yml in ``root``, or empty when there is none to read."""
+    try:
+        match = _SITE_URL.search((root / "mkdocs.yml").read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+    return match.group("url").strip("\"'") if match else ""
 
 
 def _url_host(host: str) -> str:
@@ -910,14 +921,7 @@ def docs_url(root: Path, host: str, port: int, with_prefix: bool = True) -> str:
     Returns:
         A URL ending in a slash.
     """
-    prefix = ""
-    if with_prefix:
-        try:
-            match = _SITE_URL.search((root / "mkdocs.yml").read_text(encoding="utf-8"))
-        except OSError:
-            match = None
-        if match:
-            prefix = urlparse(match.group("url").strip("\"'")).path.strip("/")
+    prefix = urlparse(_published_url(root)).path.strip("/") if with_prefix else ""
     return f"http://{_url_host(host)}:{port}/" + (f"{prefix}/" if prefix else "")
 
 

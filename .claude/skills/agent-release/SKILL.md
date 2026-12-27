@@ -171,7 +171,8 @@ Tag a release. Pushing a `v*` tag runs the `publish` job in `.github/workflows/c
 attaches the archives to the release, and everyone else's `liberaqt agents update` picks them up.
 Pushing a tag is outward-facing, so confirm with the user first. `publish` needs `client`,
 `packaging` and every `agent` leg green, so a red leg anywhere -- the Python unit jobs included --
-means no release at all. A pushed tag proves nothing: check that `releases/latest` moved.
+means no release at all. A pushed tag proves nothing: check that `releases/latest` moved. The
+run's last job then starts `docs.yml`, which publishes that tag's documentation (`docs-site`).
 
 The `agent` job builds eleven ABIs -- Linux gcc for 5.15, 6.5 and 6.7; Windows MSVC 5.15 x86
 and x86_64, 6.5 and 6.7; Windows MinGW 5.15 x86 and x86_64, 6.5 and 6.7 -- and packages every

@@ -280,7 +280,9 @@ liberaqt inspect "C:\Path\app.exe" --depth 3 -- --some-app-flag
 
 ## docs
 
-Serves this documentation for local reading, or builds it:
+This documentation is online at <https://sargis2000.github.io/LiberaQt/>, as of the latest release.
+`liberaqt docs` serves the pages of the version you have installed, with no network, or builds
+them:
 
 ```bash
 liberaqt docs                           # http://127.0.0.1:8000/LiberaQt/

@@ -1,6 +1,6 @@
 ---
 name: docs-site
-description: How LiberaQT's documentation is built, served and shipped - the liberaqt docs command (serve, build, the static fallback), docs/ and mkdocs.yml force-included into the wheel at liberaqt/_docs, why a build must pass an absolute --site-dir, the .liberaqt-docs-build stamp that decides what a build may erase, what counts as a checkout, the install hint for the docs extra, the CI packaging job, and the docs pages that run as tests. Use before editing the docs functions in src/liberaqt/cli.py, the force-include or docs extra in pyproject.toml, or mkdocs.yml; before changing where or how the site is built; when editing docs/getting-started/first-test.md or docstrings that mkdocstrings renders; and whenever a docs build writes somewhere unexpected, deletes files, serves the wrong documentation, or the wheel is missing its docs.
+description: How LiberaQT's documentation is built, served and shipped - the liberaqt docs command (serve, build, the static fallback), docs/ and mkdocs.yml force-included into the wheel at liberaqt/_docs, why a build must pass an absolute --site-dir, the .liberaqt-docs-build stamp that decides what a build may erase, what counts as a checkout, the install hint for the docs extra, the CI packaging job, the published GitHub Pages site and the workflow behind it (docs.yml), and the docs pages that run as tests. Use before editing the docs functions in src/liberaqt/cli.py, the force-include or docs extra in pyproject.toml, or mkdocs.yml; before changing where or how the site is built or published; when editing docs/getting-started/first-test.md or docstrings that mkdocstrings renders; and whenever a docs build writes somewhere unexpected, deletes files, serves the wrong documentation, or the wheel is missing its docs.
 ---
 
 # The documentation site
@@ -68,6 +68,25 @@ python -m build --wheel
 python -c "import zipfile,glob; z=zipfile.ZipFile(sorted(glob.glob('dist/*.whl'))[-1]); print([n for n in z.namelist() if '_docs/' in n][:5])"
 ```
 
+## The published site
+
+<https://sargis2000.github.io/LiberaQt/> is GitHub Pages with its source set to "GitHub Actions",
+deployed by `.github/workflows/docs.yml`. There is no `gh-pages` branch, so `mkdocs gh-deploy`
+publishes nothing and leaves a stray branch behind.
+
+- **A release publishes its own documentation.** The last job of a `v*` tag's CI run (`docs` in
+  `ci.yml`) starts `docs.yml` with that tag. A tag whose CI failed therefore changes nothing, and
+  the site never describes something nobody can install.
+- **The workflow runs on `main` and checks the tag out.** The `github-pages` environment lets only
+  `main` deploy, so a deployment from the tag's own run would be refused. Starting it with
+  `gh workflow run` works because `workflow_dispatch` is one of the two events a workflow's own
+  token may trigger; a `release` event made by that token starts nothing.
+- **To publish a correction between releases**, run the workflow by hand: Actions, Docs, "Run
+  workflow", with a tag, a branch or a commit. A push to `main` that changes `docs.yml` itself
+  publishes `main`, so that a change to it is tried at once.
+- `docs/guide/ci.md` pins the release to install in four places, by hand. Move them in the commit
+  that will be tagged; `verify-release` checks the published page for the tag.
+
 ## Pages that are code
 
 - `tests/e2e/qt/test_docs_examples.py` runs the code in `docs/getting-started/first-test.md` as a
@@ -78,3 +97,6 @@ python -c "import zipfile,glob; z=zipfile.ZipFile(sorted(glob.glob('dist/*.whl')
   an indented sample without an `Example:` header is corrupted on the published page.
 - `python -m mkdocs build --strict` turns a broken link or a missing page into a failure. Run it
   after any change under `docs/`.
+- **`--strict` does not see markup whose extension is off**: it prints as text. The home page
+  showed `:material-download:` and the troubleshooting page `++escape++` until `pymdownx.emoji` and
+  `pymdownx.keys` were enabled. Look at the built page after using a syntax for the first time.

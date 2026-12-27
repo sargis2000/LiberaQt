@@ -1,0 +1,66 @@
+name: Docs
+
+# Publishes the documentation to https://sargis2000.github.io/LiberaQt/ (GitHub Pages, with its
+# source set to "GitHub Actions" in the repository's settings).
+#
+# The site describes a release, not main: the last job of a v* tag's CI run starts this workflow
+# with that tag. So no page describes something nobody can install yet, and a tag whose CI failed
+# changes nothing. It runs on main and checks the tag out, rather than running on the tag, because
+# the github-pages environment lets only main deploy.
+#
+# To publish anything else, such as a corrected page between releases, run it by hand: Actions,
+# Docs, "Run workflow", and name a tag, a branch or a commit.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag, branch or commit to publish"
+        required: true
+        default: main
+  # A change to this file publishes main, so that it is tried when it lands and not for the first
+  # time at the next release.
+  push:
+    branches: [main]
+    paths: [".github/workflows/docs.yml"]
+
+permissions:
+  contents: read
+
+# One deployment at a time. A newer one waits: cancelling one halfway is how a site ends up broken.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # ruff: mkdocstrings wraps long signatures with it, and leaves them on one line without it.
+      - run: pip install -e ".[docs]" ruff
+      # --strict: a broken link or an undocumented parameter fails here, and the site stays as it is.
+      - run: mkdocs build --strict
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

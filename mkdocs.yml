@@ -71,10 +71,15 @@ markdown_extensions:
   - toc:
       permalink: true
   - pymdownx.details
+  # The home page's icons. Without this their codes show up as text, and --strict says nothing.
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
   - pymdownx.highlight:
       anchor_linenums: true
       line_spans: __span
   - pymdownx.inlinehilite
+  - pymdownx.keys
   - pymdownx.snippets
   - pymdownx.superfences
   - pymdownx.tabbed:
