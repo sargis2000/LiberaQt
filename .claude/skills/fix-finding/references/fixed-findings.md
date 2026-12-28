@@ -86,3 +86,11 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
   scrolled away was boxed past the edge of its scroll area; and a row that was gone got a box round
   the whole view. The CLI guide's own `highlight()` example named a dock behind another tab. It now
   raises and says which, and a click refused for a parked dock names that dock too.
+- From following that last one into Assistant, Linguist and Designer: a row was its position, or
+  the whole view once that position was past the end, and no call said so. With row 50 of the Index
+  filtered away, `exists` was `True`, and a click selected whatever was in the middle of the list;
+  `item("QTabBar").click()` after a filter selected `QTabBar::RoundedWest`, and
+  `item("Apple").text` was `Banana` after a sort. `row.screenshot()` was a picture of the whole
+  view, `row.click(position=...)` counted from the view's corner, `row.locator(...)` searched every
+  row, a click on a row whose first column is hidden did nothing, one on a cell wider than its view
+  landed outside the view, and a drag from row 3 to one further down picked up row 54.

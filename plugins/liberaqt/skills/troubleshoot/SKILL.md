@@ -140,8 +140,10 @@ field once for every `QWidget` around it in `QWidget QLineEdit`: `liberaqt agent
 Use `mode="synthetic"` only when you have decided that a target a user cannot reach is still
 acceptable to test, and say why in a comment.
 
-**`StaleObjectError`**: the object was destroyed. This is usually a dialog that closed, or a
-view that rebuilt its rows. Fetch the `Window` or locator again rather than reusing the old one.
+**`StaleObjectError`**: the object was destroyed, usually a dialog that closed. Fetch the `Window`
+or locator again rather than reusing the old one. For a row (`the item is no longer in the view`)
+the view has no such row now: it was removed or filtered out, or it reads something else, and the
+message says which one was asked for.
 A screenshot or `keyboard.type()` through a closed dialog's `Window` raises it too. An older
 agent answered those with the *active* window instead, its picture or its focused field, so if
 a screenshot shows the wrong window or keys land in the wrong field after a dialog closed, run

@@ -301,6 +301,9 @@ checklist for each error type.
   `table.row(has_text="Widget A").context_menu("Delete")`. Chained off a row they work beneath
   it, which is how to walk down a tree: `tree.item("Arithmetic").to_records()` reads that row's
   children. Where names repeat, address by position, `tree.row(index=2).cell(0, "Name")`.
+  A row found by its text can be kept: it is still that row after a sort or a filter, and
+  `expect(row).to_be_hidden()` passes once it has gone. Keys go to the view's current row, so
+  click a row before pressing a key at it.
 - **A window that belongs to a child process** (a configurator or viewer the application starts)
   has its own agent. Reach it with `app.wait_for_child_agent()` and then
   `app.attach_child(endpoint)`. A child process can outlive the application, so terminate it in

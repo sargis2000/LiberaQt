@@ -155,6 +155,20 @@ children = tree.item("Settings").to_records()      # that item's children, as di
   **children**, which is how to walk down a tree. So `table.row(has_text="Widget A").cell(0, 1)`
   is not that row's second column. To read another column of a row you found by its text, read
   `to_records()`, as `status_of` does above, or address the cell by index on the view.
+- A row you keep stays the row you asked for. Found by its text, it is followed when the view is
+  sorted or filtered, for as long as it reads that text; asked for by index, it is whatever is
+  there now. So check that a deletion worked on the row itself, not on the number of rows:
+
+  ```python
+  row = table.row(has_text="Widget A")
+  row.context_menu("Delete")
+  expect(row).to_be_hidden()
+  ```
+
+  With an agent from 0.1.0-dev.8 or older, locate the row again before each use instead
+  (`limitations.md`).
+- Keys go to the view's *current* row, whichever row you aim them at. Click the row first:
+  `row.click()`, then `row.press("Delete")`.
 - Editing a cell in place (double-click, type, Return) is not covered by these measurements.
   Check it against your application before you rely on it.
 

@@ -132,6 +132,10 @@ row.locator("QPushButton[text='Void']").click()
 Chained locators produce nested `SelectorNode`s with `root` set to the parent's resolved handle at
 action time, so intermediate resolution failures are retried too.
 
+Rows and cells are not objects, so what a selector finds in a row is the widgets the view shows
+there: one that the application put in a cell (`setCellWidget()`, `setItemWidget()`,
+`setIndexWidget()`) or an open editor, in that row or in the rows beneath it.
+
 ## 7. Object map
 
 Large suites should not embed selectors inline. `objects.yaml`:

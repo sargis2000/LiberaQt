@@ -1,0 +1,307 @@
+"""Rows and cells of item views: each is what was asked for, wherever that has got to.
+
+A row is not a QObject, so its handle names it through its view. That handle used to be a bare
+position. Once a filter or a sort put another row there, the handle meant that one; once nothing
+was there, it meant the view itself, whose middle then took the click and whose picture came back
+for the row's. None of it raised: a test clicked a row it had not asked for and was told it
+worked. Every test here fails on an agent from before that was fixed.
+
+Three of Qt's own programs, because none has it all: Assistant's index is long and has a filter,
+Linguist's list of contexts has several columns and sorts by any of them, and Designer's widget
+box keeps widgets inside its rows.
+"""
+
+from __future__ import annotations
+
+import struct
+
+import pytest
+
+from liberaqt import LiberaQtError, NotActionableError, StaleObjectError, expect
+from liberaqt.protocol import Cmd
+
+#: Linguist's contexts, in the order the file lists them.
+CONTEXTS = ["Mango", "Apple", "Peach", "Banana", "Cherry"]
+
+
+def _captions(view) -> list[str]:
+    """What each of a view's rows reads in its first column, up to the first 100 rows."""
+    return [str(next(iter(row.values()))) for row in view.to_records(max_rows=100)]
+
+
+def _selected(view, rows: int) -> list[int]:
+    """The rows that are selected. A tree's header has a selection model as well as its view."""
+    models = view.locator("QItemSelectionModel").all()
+    return [i for i in range(rows) if any(m.invoke("isRowSelected", i) for m in models)]
+
+
+def _refusal(call) -> LiberaQtError:
+    """The error a call ends in, without the timeouts wrapped around it."""
+    with pytest.raises(LiberaQtError) as excinfo:
+        call()
+    error = excinfo.value
+    while error.__cause__ is not None:
+        error = error.__cause__
+    return error
+
+
+def _size(png: bytes) -> tuple[int, int]:
+    """Width and height from a PNG's header."""
+    return struct.unpack(">II", png[16:24])
+
+
+# ------------------------------------------------------------------ a list that is filtered
+
+
+@pytest.fixture
+def index(win, assistant):
+    """Assistant's keyword index, and a function that filters it and returns what is left."""
+    from test_actions_live import show_dock
+
+    show_dock(win, "Index")
+    dock = win.locator("QDockWidget#IndexWindow")
+    view, field = dock.locator("QHelpIndexWidget"), dock.locator("QLineEdit")
+    view.row(index=50)                       # the index is read in the background
+
+    def narrow(text: str) -> list[str]:
+        field.fill(text)
+        assistant.wait_for_idle()
+        return _captions(view)
+
+    if "QTabBar" not in narrow("qtabbar"):
+        pytest.skip("this Assistant has no Qt Widgets documentation to look things up in")
+    yield view, narrow
+    field.fill("")
+
+
+def test_a_row_that_has_gone_is_refused(index):
+    """Row 50 of a list with 16 rows is no row, whatever is asked of it."""
+    view, narrow = index
+    narrow("")
+    row = view.row(index=50)
+    assert row.exists and row.count == 1 and row.text
+
+    left = len(narrow("qtabbar::"))
+    assert 0 < left <= 50, "control: the filter leaves no row 50"
+    view.row(index=0).click()
+
+    assert not row.exists
+    assert row.count == 0
+    expect(row).to_be_hidden(timeout=1.0)
+    for use in (lambda: row.click(timeout=0), lambda: row.hover(timeout=0),
+                lambda: row.press("Down", timeout=0), lambda: row.wheel(dy=-1, timeout=0),
+                lambda: row.text, lambda: row.to_records(), lambda: row.locator("*").count,
+                row.screenshot):
+        why = _refusal(use)
+        assert isinstance(why, StaleObjectError), repr(why)
+        assert f"row 50 is out of range; the view has {left}" in str(why)
+    assert _selected(view, left) == [0], "a call that was refused still selected something"
+
+
+def test_a_row_found_by_its_text_is_that_row(index):
+    """The one that took its place is another row, and it is itself again wherever it turns up."""
+    view, narrow = index
+    left = narrow("qtabbar")
+    found, first = view.item("QTabBar"), view.row(index=left.index("QTabBar"))
+    assert found.text == first.text == "QTabBar"
+
+    left = narrow("qtabbar::")
+    assert "QTabBar" not in left, "control: the filter takes the row out"
+    assert first.text == left[0], "a row asked for by position is whichever is there now"
+    assert not found.exists
+    view.row(index=3).click()
+    why = _refusal(lambda: found.click(timeout=0))
+    assert isinstance(why, StaleObjectError) and "'QTabBar'" in str(why), repr(why)
+    assert _selected(view, len(left)) == [3], "the refused click selected something"
+
+    left = narrow("tabbar")
+    at = left.index("QTabBar")
+    assert at > 0, "control: the row has moved"
+    assert found.exists and found.text == "QTabBar"
+    found.click()
+    assert _selected(view, len(left)) == [at]
+
+
+def test_a_click_position_is_counted_from_the_row(index):
+    """It was counted from the view, so (10, 5) in row 6 was a click on row 0."""
+    view, narrow = index
+    left = len(narrow("qtabbar"))
+    row = view.row(index=6)
+    row.click(position=(10, 5))
+    assert _selected(view, left) == [6]
+
+    below = row.geometry[3] + 5
+    why = _refusal(lambda: row.click(position=(10, below), timeout=0))
+    assert isinstance(why, NotActionableError), repr(why)
+    assert _selected(view, left) == [6]
+
+
+# ------------------------------------------------------------------ a tree longer than its view
+
+
+def test_a_drag_starts_on_the_row_it_was_given(win):
+    """Scrolling down to the drop target moved another row under the pointer before the press."""
+    from test_actions_live import show_dock
+
+    show_dock(win, "Contents")
+    tree = win.locator("QHelpContentWidget")
+    rows = len(_captions(tree))
+    fitting = tree.geometry[3] // tree.row(index=0).geometry[3]
+    if rows < 2 * fitting:
+        pytest.skip(f"{rows} rows are too few to scroll through, with {fitting} in view at once")
+
+    expected = {"from": fitting - 3, "to": fitting + 3}
+    dragged, target = (tree.row(index=row) for row in expected.values())
+    tree.row(index=0).click()                # back to the top, where the target is out of view
+    ends = win._session.call(Cmd.DRAG, {"handle": dragged.resolve(),
+                                        "to_handle": target.resolve()})
+    left, top = win.geometry[:2]
+    for end, row in expected.items():
+        # The view has not scrolled since, so a click there shows which row the pointer was on.
+        win.mouse.click(ends[end][0] - left, ends[end][1] - top)
+        assert _selected(tree, rows) == [row], f"the drag's {end!r} end was on another row"
+
+    why = _refusal(lambda: tree.row(index=0).drag_to(tree.row(index=rows - 1), timeout=0))
+    assert isinstance(why, NotActionableError), repr(why)
+    assert "do not fit in the view together" in str(why)
+
+
+# ------------------------------------------------------------------ several columns, any order
+
+
+@pytest.fixture
+def contexts(driver, qt_tool, tmp_path):
+    """Linguist's list of the contexts in a file: four columns, one of them the name."""
+    source = tmp_path / "fruit.ts"
+    source.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n'
+        '<TS version="2.1" language="fr_FR">\n' + "".join(
+            f"<context><name>{name}</name><message><source>{name}</source>"
+            f'<translation type="unfinished"></translation></message></context>\n'
+            for name in CONTEXTS) + "</TS>\n", encoding="utf-8")
+    app = driver.launch(str(qt_tool("linguist")), args=[str(source)], timeout=90.0)
+    app.wait_for_idle(timeout=30.0)
+    main = next(w for w in app.windows if "Linguist" in w.title)
+    view = main.locator("QTreeView").first
+    assert "Context" in view.headers(), view.headers()
+    yield view
+    app.kill()      # close() would have it save this layout and this file for its next start
+
+
+def _order(contexts) -> list[str]:
+    return [row["Context"] for row in contexts.to_records()]
+
+
+def _picked(contexts) -> list[str]:
+    order = _order(contexts)
+    return [order[row] for row in _selected(contexts, len(order))]
+
+
+def test_a_row_is_followed_through_a_sort(contexts):
+    """Found by its text it is the same row in either order; by position, whichever is there."""
+    apple, second = contexts.item("Apple"), contexts.cell(1, "Context")
+    header = contexts.locator("QHeaderView").first
+    orders = []
+    for _ in range(2):
+        x, _, width, _ = contexts.cell(0, "Context").geometry
+        header.click(position=(x + width // 2, 5))
+        orders.append(_order(contexts))
+        assert apple.text == "Apple"
+        apple.click()
+        assert _picked(contexts) == ["Apple"]
+        assert second.text == orders[-1][1]
+    assert orders == [sorted(CONTEXTS), sorted(CONTEXTS, reverse=True)] or \
+        orders == [sorted(CONTEXTS, reverse=True), sorted(CONTEXTS)], orders
+
+
+def test_a_row_found_by_its_text_goes_on_reading_it(contexts):
+    """An application may write other text into a row it has, rather than replace the row.
+
+    Linguist counts what is translated in the row itself, so the first context found by "0/1" is
+    not that one any more once its message is done: it is the next one that still reads it.
+    """
+    order = _order(contexts)
+    untouched = contexts.item("0/1")
+    untouched.click()
+    assert _picked(contexts) == [order[0]]
+    contexts.press("Ctrl+Return")                      # its message is done
+    assert contexts.cell(0, "Items").text == "1/1", "control: the row reads something else now"
+
+    contexts.item(order[-1]).click()
+    untouched.click()
+    assert _picked(contexts) == [order[1]]
+
+
+def test_a_row_is_all_of_its_cells_and_pictured_alone(contexts):
+    """A row's geometry and picture take in every column, a cell's one, and neither the view."""
+    at = _order(contexts).index("Mango")
+    row = contexts.item("Mango")
+    cells = [contexts.cell(at, column) for column in range(len(contexts.headers()))]
+    widths = [cell.geometry[2] for cell in cells]
+    assert row.geometry[2] == sum(widths) > max(widths), (row.geometry, widths)
+
+    scale = _size(contexts.screenshot())[0] / contexts.geometry[2]
+    for item in (row, contexts.cell(at, "Context")):
+        expected = tuple(side * scale for side in item.geometry[2:])
+        assert _size(item.screenshot()) == pytest.approx(expected, abs=1)
+    assert row.screenshot() != contexts.item("Apple").screenshot()
+
+
+def test_a_row_is_reached_through_a_column_that_shows(contexts):
+    """Linguist hides the column its rows start with, and a click on a row went nowhere."""
+    assert contexts.cell(2, 0).geometry[2] == 0, "control: the first column is hidden"
+    contexts.row(index=2).click()
+    assert _picked(contexts) == [_order(contexts)[2]]
+
+    apple = contexts.item("Apple")
+    contexts.invoke("hideColumn", contexts.headers().index("Context"))
+    apple.click()
+    assert _picked(contexts) == ["Apple"], "the column it was found in is hidden, the row is not"
+
+    why = _refusal(lambda: contexts.cell(3, 0).click(timeout=0))
+    assert isinstance(why, NotActionableError) and "hidden" in str(why), repr(why)
+    assert _picked(contexts) == ["Apple"]
+
+
+# ------------------------------------------------------------------ a cell wider than its view
+
+
+@pytest.fixture
+def inspector(driver, qt_tool):
+    """Designer's object inspector, showing a new dialog: one row, with columns to resize."""
+    app = driver.launch(str(qt_tool("designer")), timeout=90.0)
+    form = app.wait_for_window(title="New Form", timeout=60.0)
+    form.locator("QPushButton[text='Create']").click()
+    app.wait_for_idle(timeout=30.0)
+    main = next(w for w in app.windows if w.title.startswith("Qt Designer"))
+    yield main.locator("QDockWidget[windowTitle='Object Inspector'] QTreeView").first
+    app.kill()      # as above: the next start should not find the column this wide
+
+
+def test_a_click_lands_on_the_part_of_a_cell_that_shows(inspector):
+    """The middle of a cell wider than its view is outside the view, on whatever is beside it."""
+    header, cell = inspector.locator("QHeaderView").first, inspector.cell(0, 0)
+    x, _, width, _ = cell.geometry
+    edge, view_width = x + width - 1, inspector.geometry[2]
+    call = inspector._session.call
+    call(Cmd.DRAG, {"handle": header.resolve(), "from_pos": [edge, 5],
+                    "to_pos": [edge + 3 * view_width, 5]})
+    assert cell.geometry[2] > 2 * view_width, "control: the column has not become wider"
+    for item in (cell, inspector.row(index=0)):
+        clicked, _ = call(Cmd.CLICK, {"handle": item.resolve(), "button": "left"})["pos"]
+        assert 0 <= clicked < view_width, f"clicked at x={clicked} in a view {view_width} wide"
+
+
+# ------------------------------------------------------------------ widgets inside rows
+
+
+def test_a_row_is_searched_for_the_widgets_in_it(widget_box):
+    """A search chained off a row used to find what every other row holds as well."""
+    lists = "qdesigner_internal::WidgetBoxCategoryListView"
+    every = {found.resolve() for found in widget_box.locator(lists).all()}
+    assert len(every) > 1, "control: other categories have a list of their own"
+
+    first, second = (widget_box.row(index=i).locator(lists) for i in range(2))
+    assert first.count == second.count == 1
+    assert first.resolve() != second.resolve()
+    assert {first.resolve(), second.resolve()} <= every

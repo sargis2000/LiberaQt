@@ -3,12 +3,15 @@
 #include "screenshot.h"
 
 #include "dispatcher.h"
+#include "item_handles.h"
 #include "object_registry.h"
+#include "widget_backend.h"
 
 #ifdef LIBERAQT_HAVE_QUICK
 #  include "quick_backend.h"
 #endif
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QBuffer>
 #include <QGuiApplication>
@@ -66,6 +69,14 @@ QImage grabImage(QObject *object)
                            .arg(className(object), quickNote(object)));
 }
 
+// A row or a cell is cut out of its view: the same part of it that highlight() marks. Its handle
+// resolves to the view, so grabbing what it resolved to gave a picture of the whole list.
+QImage grabItem(QObject *view, const QString &handle, const ObjectRegistry &registry)
+{
+    const QRect shown = WidgetBackend::shownItem(view, handle, registry);
+    return qobject_cast<QAbstractItemView *>(view)->viewport()->grab(shown).toImage();
+}
+
 } // namespace
 
 QVariantMap Screenshot::grab(ObjectRegistry &registry, const QVariantMap &params)
@@ -73,7 +84,8 @@ QVariantMap Screenshot::grab(ObjectRegistry &registry, const QVariantMap &params
     // Only "no handle" means the active window. resolveOrNull answered nullptr for a handle that
     // had died as well, so a Window reused after its dialog closed came back with the main
     // window's picture -- measured on Qt Linguist, byte for byte -- and no error.
-    QObject *object = registry.resolveRoot(params.value(QStringLiteral("handle")).toString());
+    const QString handle = params.value(QStringLiteral("handle")).toString();
+    QObject *object = registry.resolveRoot(handle);
     if (!object) {
         // QApplication knows only widget windows, so a Qt Quick window in front is the focus
         // window instead: with qmleasing's Quick window active, this said no window was.
@@ -87,7 +99,8 @@ QVariantMap Screenshot::grab(ObjectRegistry &registry, const QVariantMap &params
         }
     }
 
-    const QImage image = grabImage(object);
+    const QImage image = ItemHandles::isItem(handle) ? grabItem(object, handle, registry)
+                                                     : grabImage(object);
     if (image.isNull()) {
         throw CommandError(ErrorCode::Unsupported,
                            QStringLiteral("nothing to grab: the image came back empty"));

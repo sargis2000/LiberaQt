@@ -277,7 +277,10 @@ def test_chaining_off_a_row_reads_its_children(win):
     assert first_child.resolve() != top.resolve()
     caption = next(str(v).strip() for v in children[0].values() if str(v).strip())
     assert first_child.text == caption
-    assert top.item(caption).resolve() == first_child.resolve()
+    # Not by handle: the row at a position and the row that reads something are two things to
+    # ask for, and part ways as soon as the rows move.
+    by_text = top.item(caption)
+    assert (by_text.text, by_text.geometry) == (caption, first_child.geometry)
 
 
 def test_a_row_from_all_is_one_object(win):
@@ -493,17 +496,6 @@ def test_nothing_is_marked_in_a_minimized_window(win):
     assert isinstance(why, NotActionableError)
     assert "minimized" in str(why)
     win.locator("QMenuBar").highlight(duration=0.3)
-
-
-@pytest.fixture
-def widget_box(driver, qt_tool):
-    """Designer's widget box: a tree longer than its dock, each category a widget inside it."""
-    app = driver.launch(str(qt_tool("designer")), timeout=90.0)
-    app.wait_for_window(title="New Form", timeout=60.0)
-    app.wait_for_idle(timeout=30.0)
-    main = next(w for w in app.windows if w.title.startswith("Qt Designer"))
-    yield main.locator("qdesigner_internal::WidgetBoxTreeWidget")
-    app.close()
 
 
 def test_a_marker_stays_inside_the_scroll_area(widget_box):

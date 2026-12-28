@@ -108,15 +108,12 @@ QStringList menuPathOf(const QVariantMap &params)
 // Where to right-click: `pos`, when the caller names a point inside the target -- a canvas that
 // paints its own contents has nothing in its object tree to aim at -- else the target's own
 // interaction point.
-QPoint contextPoint(QWidget *widget, const QString &handle, const QVariantMap &params)
+QPoint contextPoint(QWidget *widget, const QString &handle, const ObjectRegistry &registry,
+                    const QVariantMap &params)
 {
-    const QVariant pos = params.value(QStringLiteral("pos"));
-    if (pos.isValid() && !pos.isNull()) {
-        const QVariantList xy = pos.toList();
-        return QPoint(xy.value(0).toInt(), xy.value(1).toInt());
-    }
     QPoint point;
-    if (!WidgetBackend::interactionPointFor(widget, handle, &point)) {
+    if (!WidgetBackend::interactionPointFor(widget, handle, registry,
+                                            params.value(QStringLiteral("pos")), &point)) {
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("cannot compute a point to right-click"));
     }
@@ -233,10 +230,12 @@ void Dispatcher::registerBuiltins()
     registerCommand(QStringLiteral("object.find"), [this](const QVariantMap &params) -> QVariant {
         const Selector selector = Selector::fromJson(
             params.value(QStringLiteral("selector")).toMap());
-        QObject *root = m_registry.resolveRoot(
-            params.value(QStringLiteral("root")).toString());
+        const QString rootHandle = params.value(QStringLiteral("root")).toString();
+        QObject *root = m_registry.resolveRoot(rootHandle);
 
         SelectorEngine engine(m_registry);
+        if (ItemHandles::isItem(rootHandle))
+            engine.searchItem(root, WidgetBackend::itemWidgets(root, rootHandle, m_registry));
         const auto matches = engine.find(selector, root,
                                          params.value(QStringLiteral("limit")).toInt());
 
@@ -256,14 +255,15 @@ void Dispatcher::registerBuiltins()
     registerCommand(QStringLiteral("object.info"), [this](const QVariantMap &params) -> QVariant {
         const QString handle = params.value(QStringLiteral("handle")).toString();
         QObject *object = m_registry.resolve(handle);
-        // A composite handle names a cell inside the view, so describe the cell, not the view.
+        // The handle of a row or a cell describes that item, not the view it resolves to.
         const QVariantMap info = WidgetBackend::describeItem(object, handle, m_registry);
         if (params.value(QStringLiteral("require_actionable")).toBool()) {
             // Reachability (modal in front, covered, parked off-window) is only demanded of
             // native input; the client forwards the action's mode here so the check matches
             // the delivery the action will actually use.
             const bool native = InputSynth::modeOf(params) == InputSynth::Mode::Native;
-            const QString why = WidgetBackend::actionabilityProblem(object, native);
+            const QString why =
+                WidgetBackend::actionabilityProblem(object, handle, m_registry, native);
             if (!why.isEmpty())
                 throw CommandError(ErrorCode::NotActionable, why, info);
         }
@@ -318,7 +318,7 @@ void Dispatcher::registerBuiltins()
         QObject *object = m_registry.resolve(handle);
 
         QWidget *top = nullptr;
-        const QRect rect = WidgetBackend::highlightTarget(object, handle, &top);
+        const QRect rect = WidgetBackend::highlightTarget(object, handle, m_registry, &top);
 
         const int duration = qMax(1, params.value(QStringLiteral("duration_ms"), 1000).toInt());
         const int width = qMax(1, params.value(QStringLiteral("width"), 3).toInt());
@@ -357,8 +357,8 @@ void Dispatcher::registerBuiltins()
     });
 
     registerCommand(QStringLiteral("object.tree"), [this](const QVariantMap &params) -> QVariant {
-        QObject *root = m_registry.resolveRoot(params.value(QStringLiteral("root")).toString());
-        return WidgetBackend::dumpTree(root, m_registry,
+        const QString handle = params.value(QStringLiteral("root")).toString();
+        return WidgetBackend::dumpTree(m_registry.resolveRoot(handle), handle, m_registry,
                                        params.value(QStringLiteral("depth"), -1).toInt(),
                                        params.value(QStringLiteral("visual_only"), true).toBool());
     });
@@ -496,7 +496,7 @@ void Dispatcher::registerBuiltins()
                 combo, entry, [resolve, out](const QVariant &) { resolve(out); }, reject);
             return;
         }
-        const QVariant result = WidgetBackend::selectItem(object, params);
+        const QVariant result = WidgetBackend::selectItem(object, params, m_registry);
         QTimer::singleShot(0, qApp, [resolve, result] {
             QTimer::singleShot(0, qApp, [resolve, result] { resolve(result); });
         });
@@ -521,7 +521,7 @@ void Dispatcher::registerBuiltins()
         const QStringList path = menuPathOf(params);
         if (path.isEmpty())
             throw CommandError(ErrorCode::InvalidParams, QStringLiteral("'path' is required"));
-        const QPoint point = contextPoint(widget, handle, params);
+        const QPoint point = contextPoint(widget, handle, m_registry, params);
         menu_walker::walkContextMenu(widget, point, path, resolve, reject);
     });
 
@@ -575,7 +575,7 @@ void Dispatcher::registerBuiltins()
             throw CommandError(ErrorCode::Unsupported,
                                QStringLiteral("context menus need a widget target"));
         }
-        const QPoint point = contextPoint(widget, handle, params);
+        const QPoint point = contextPoint(widget, handle, m_registry, params);
         menu_walker::listContextMenu(widget, point, menuPathOf(params), resolve, reject);
     });
 
@@ -630,7 +630,7 @@ void Dispatcher::registerBuiltins()
                     [this](const QVariantMap &params) -> QVariant {
         const QString handle = params.value(QStringLiteral("handle")).toString();
         QObject *object = m_registry.resolve(handle);
-        return WidgetBackend::modelData(object, handle,
+        return WidgetBackend::modelData(object, handle, m_registry,
                                         params.value(QStringLiteral("max_rows"), -1).toInt());
     });
 

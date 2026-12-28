@@ -138,10 +138,7 @@ QWidget *targetWidget(ObjectRegistry &registry, const QVariantMap &params, QPoin
     }
     const QVariant pos = params.value(QStringLiteral("pos"));
     const QString part = params.value(QStringLiteral("part")).toString();
-    if (pos.isValid() && !pos.isNull()) {
-        const QVariantList xy = pos.toList();
-        *point = QPoint(xy.value(0).toInt(), xy.value(1).toInt());
-    } else if (!part.isEmpty()) {
+    if (!part.isEmpty() && (!pos.isValid() || pos.isNull())) {
         // A named sub-part -- a spin box arrow -- located through the widget's style.
         if (!WidgetBackend::partPoint(widget, part, point)) {
             throw CommandError(ErrorCode::Unsupported,
@@ -150,7 +147,8 @@ QWidget *targetWidget(ObjectRegistry &registry, const QVariantMap &params, QPoin
                                         part));
         }
     } else if (!WidgetBackend::interactionPointFor(
-                   widget, params.value(QStringLiteral("handle")).toString(), point)) {
+                   widget, params.value(QStringLiteral("handle")).toString(), registry, pos,
+                   point)) {
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("cannot compute an interaction point"));
     }
@@ -921,12 +919,6 @@ QVariantMap InputSynth::drag(ObjectRegistry &registry, const QVariantMap &params
 
     // Two callers, two shapes: Locator.drag_to names another object, while Mouse.drag gives raw
     // coordinates inside the window it is bound to.
-    const QVariant fromPos = params.value(QStringLiteral("from_pos"));
-    if (fromPos.isValid() && !fromPos.isNull()) {
-        const QVariantList xy = fromPos.toList();
-        from = QPoint(xy.value(0).toInt(), xy.value(1).toInt());
-    }
-
     QWidget *target = source;
     QPoint to;
     const QVariant toPos = params.value(QStringLiteral("to_pos"));
@@ -944,10 +936,26 @@ QVariantMap InputSynth::drag(ObjectRegistry &registry, const QVariantMap &params
             throw CommandError(ErrorCode::Unsupported,
                                QStringLiteral("the drop target is not a widget"));
         }
-        if (!WidgetBackend::interactionPointFor(target, toHandle, &to)) {
+        if (!WidgetBackend::interactionPointFor(target, toHandle, registry, {}, &to)) {
             throw CommandError(ErrorCode::NotActionable,
                                QStringLiteral("cannot compute a point on the drop target"));
         }
+        if (target == source) {
+            // Both ends are in one view, and showing the second may have scrolled the first away
+            // from the point worked out for it: a drag from row 3 of 72 to the last one picked up
+            // row 54. So the first is shown again, and the second has to show along with it.
+            targetWidget(registry, params, &from);
+            if (!WidgetBackend::pointWithoutScrolling(target, toHandle, registry, &to)) {
+                throw CommandError(ErrorCode::NotActionable,
+                                   QStringLiteral("the two items do not fit in the view together, "
+                                                  "so one cannot be dragged to the other"));
+            }
+        }
+    }
+    const QVariant fromPos = params.value(QStringLiteral("from_pos"));
+    if (fromPos.isValid() && !fromPos.isNull()) {
+        const QVariantList xy = fromPos.toList();
+        from = QPoint(xy.value(0).toInt(), xy.value(1).toInt());
     }
 
     const int steps = qMax(1, params.value(QStringLiteral("steps"), 10).toInt());

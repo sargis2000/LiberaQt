@@ -71,6 +71,24 @@ session default comes from `set_input_mode` / `--liberaqt-input-mode`. `Locator.
 `Keyboard.type` accept embedded key chords (`"abc<Ctrl+A>xyz"`) through one shared splitter in
 `keyboard.py`, so the same string means the same thing whichever is handed it.
 
+## Rows and cells
+
+A row is not a `QObject`. `item_handles.h` has the handles and what each goes on meaning: a
+position is whichever row is there now, a row found by its text is followed for as long as it reads
+that, and one the view no longer has is `stale`. Input to one follows three rules, each of which
+was a click that landed elsewhere and reported success:
+
+* **Aim at the part of the row's own cell that shows** (`WidgetBackend::interactionPointFor`): the
+  cell whose text matched, or column 0, or the first that shows when that column is hidden, as
+  Linguist hides its first. The middle of a cell wider than its view is outside the view.
+* **A `pos` is counted from the row's corner**, never the view's, and refused outside the row.
+* **Scrolling to one item moves the others.** Both ends of a drag have to show at once: the second
+  used to scroll the first out from under the point worked out for it, and row 54 was picked up
+  for row 3. Work out every point after the last scroll.
+
+Keys are the exception, and open: a view gives them to its *current* row, whichever row the handle
+names (`press("Down")` at row 6 moved from row 0 to row 1).
+
 ## Listing is opening, for menus
 
 `options()` and `tabs()` read a combo box or tab bar (`widget.entries`); `menu(path).entries()`
@@ -143,7 +161,7 @@ which only that view's text can tell.
 ## Where it is pinned
 
 `tests/e2e/qt/test_actions_live.py` (text, chords, held keys native and synthetic, pointer drags,
-unknown keys, item views, wheel), `test_help_live.py` (window events, URL capture released on
+unknown keys, item views, wheel), `test_rows_live.py` (rows and cells), `test_help_live.py` (window events, URL capture released on
 disconnect), `test_qml_live.py` (keys at Qt Quick, and the mouse refused there), and on the other
 ABI `tests/e2e/libero/test_libero_widgets.py` and
 `test_libero_app.py`. A change here is only proven by passing on both ABIs (`libero-testing`).

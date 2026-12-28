@@ -179,3 +179,14 @@ def assistant(driver: LiberaQt, qt_bin: Path):
 def win(assistant):
     """Assistant's main window."""
     return assistant.window(title="Qt Assistant")
+
+
+@pytest.fixture
+def widget_box(driver, qt_tool):
+    """Designer's widget box: a tree longer than its dock, each category a widget inside it."""
+    app = driver.launch(str(qt_tool("designer")), timeout=90.0)
+    app.wait_for_window(title="New Form", timeout=60.0)
+    app.wait_for_idle(timeout=30.0)
+    main = next(w for w in app.windows if w.title.startswith("Qt Designer"))
+    yield main.locator("qdesigner_internal::WidgetBoxTreeWidget")
+    app.close()

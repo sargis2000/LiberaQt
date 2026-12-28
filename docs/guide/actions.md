@@ -153,7 +153,8 @@ loc.methods()                       # everything the meta-object can call
 
 ## Item views, tables and trees
 
-A cell is addressed by a composite handle rather than a selector, because cells are not objects:
+Rows and cells are not objects, so no selector finds them. Ask the view for one, by what it reads
+or by where it is:
 
 ```python
 table = win.locator("QTableView")
@@ -164,6 +165,32 @@ table.row(has_text="Widget A").context_menu("Delete")
 
 `row()` and `cell()` scroll their own view as part of addressing a cell, so you do not need
 `scroll_into_view()` for them.
+
+You can keep a row and use it again. It goes on meaning what you asked for:
+
+| You ask with | It is |
+|---|---|
+| `row(has_text=...)`, `item(text)` | the row that reads that, wherever sorting or filtering has moved it |
+| `row(index=...)`, `cell(row, column)` | whatever is at that position when you use it |
+
+When the view has no such row any more, it no longer exists. Nothing is ever done to another row
+in its place:
+
+```python
+row = table.row(has_text="Widget A")
+row.context_menu("Delete")
+expect(row).to_be_hidden()                # gone, not just moved
+```
+
+An action on a row that is gone waits for it to come back, as for any other object, and then fails
+with `StaleObjectError` as the reason.
+
+A row is all of its columns: `.geometry`, `.screenshot()` and `.highlight()` take in every one that
+shows, and a `cell()` is one of them. A click on a row lands on the cell whose text matched, or on
+the first one, and `click(position=(x, y))` is counted from the row's own corner.
+
+Keys are different: they go to the view, which gives them to its *current* row. Click a row before
+you press a key meant for it.
 
 Chained off a row, the same calls work **beneath that row** -- the way down a tree:
 

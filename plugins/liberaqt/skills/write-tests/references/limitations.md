@@ -109,6 +109,22 @@ raise there too). To assert that a window has gone, wait on `dlg.exists` as show
 - **`scroll_into_view()` only scrolls a `QScrollArea` ancestor.** If there is none, it silently
   does nothing. `row()`, `cell()` and `item()` scroll their own view.
 
+## Rows: keys go to the current one, and an older agent loses track of them
+
+**Keys aimed at a row go to whichever row is current.** A view gives keys to its current row, so
+`view.row(index=6).press("Down")` with row 0 current moves to row 1, without an error (measured on
+Qt Assistant's index). Click the row first. **Fixed yet?** `press("Down")` at a row that is not the
+current one selects the row below *that* row.
+
+**With an agent from 0.1.0-dev.8 or older, a row is only its position.** After a filter or a sort,
+a row located by its text is whichever row has taken its place, and once that position is past the
+end of the list it is the view itself. Nothing raises. Measured on Qt Assistant: a click on the
+row "QTabBar" selected `QTabBar::RoundedWest`; with the row filtered away, `.exists` was still
+True and the click selected a row in the middle of the list; `row.screenshot()` was a picture of
+the whole list, and `row.click(position=...)` counted from the list's corner. There, locate the
+row again before every use, and check that a row is gone with `to_records()`. `liberaqt agents
+list` shows the agent's revision, and `liberaqt agents update` replaces it.
+
 ## The recorder does not work yet
 
 `liberaqt record` fails immediately with `UnsupportedOperationError`, because the agent does not

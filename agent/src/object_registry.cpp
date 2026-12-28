@@ -4,6 +4,8 @@
 
 #include "dispatcher.h"
 
+#include <QAbstractItemView>
+
 namespace liberaqt {
 
 ObjectRegistry::ObjectRegistry() = default;
@@ -24,23 +26,42 @@ QString ObjectRegistry::handleFor(QObject *object)
     connect(object, &QObject::destroyed, this, [this, handle](QObject *dead) {
         m_byHandle.remove(handle);
         m_byObject.remove(dead);
+        m_items.forgetView(handle);
         emit objectDestroyed(handle);
     });
 
     return handle;
 }
 
+QObject *ObjectRegistry::lookUp(const QString &handle, QModelIndex *item, QString *why) const
+{
+    QObject *object = m_byHandle.value(ItemHandles::viewPart(handle));
+    if (!object) {
+        *why = QStringLiteral("handle '%1' no longer refers to a live object").arg(handle);
+        return nullptr;
+    }
+    if (!ItemHandles::isItem(handle))
+        return object;
+
+    // A row lives and dies apart from its view. Resolving to the view whether or not the row was
+    // still there is what let a click on a row that had been filtered away land on another one.
+    QString missing = QStringLiteral("it has no items");
+    if (auto *view = qobject_cast<QAbstractItemView *>(object))
+        *item = m_items.find(view, handle, &missing);
+    if (!item->isValid()) {
+        *why = QStringLiteral("the item is no longer in the view (%1)").arg(missing);
+        return nullptr;
+    }
+    return object;
+}
+
 QObject *ObjectRegistry::resolveOrNull(const QString &handle) const
 {
     if (handle.isEmpty())
         return nullptr;
-    // A cell inside an item view is not a QObject, so widget.item_rect hands out a composite
-    // handle, "<view>~<row>~<column>". Everything resolves to the view; only the commands that
-    // care about position look at the suffix, which keeps every other command working unchanged.
-    const int separator = handle.indexOf(QLatin1Char('~'));
-    const QString base = separator < 0 ? handle : handle.left(separator);
-    const auto it = m_byHandle.constFind(base);
-    return it == m_byHandle.constEnd() ? nullptr : it->data();
+    QModelIndex item;
+    QString why;
+    return lookUp(handle, &item, &why);
 }
 
 QObject *ObjectRegistry::resolveRoot(const QString &handle) const
@@ -57,13 +78,23 @@ QObject *ObjectRegistry::resolveRoot(const QString &handle) const
 
 QObject *ObjectRegistry::resolve(const QString &handle) const
 {
-    QObject *object = resolveOrNull(handle);
-    if (!object) {
-        throw CommandError(ErrorCode::Stale,
-                           QStringLiteral("handle '%1' no longer refers to a live object")
-                               .arg(handle));
-    }
+    QModelIndex item;
+    QString why;
+    QObject *object = lookUp(handle, &item, &why);
+    if (!object)
+        throw CommandError(ErrorCode::Stale, why);
     return object;
+}
+
+QModelIndex ObjectRegistry::item(const QString &handle) const
+{
+    if (!ItemHandles::isItem(handle))
+        return {};
+    QModelIndex item;
+    QString why;
+    if (!lookUp(handle, &item, &why))
+        throw CommandError(ErrorCode::Stale, why);
+    return item;
 }
 
 void ObjectRegistry::forget(QObject *object)

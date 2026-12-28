@@ -280,6 +280,12 @@ bool SelectorEngine::matchesSelector(QObject *object, const Selector &want)
     return matchesParentChain(object, want, want.steps.size() - 2);
 }
 
+void SelectorEngine::searchItem(QObject *view, const QList<QObject *> &widgets)
+{
+    m_itemView = view;
+    m_itemWidgets = widgets;
+}
+
 QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, int limit)
 {
     QList<QObject *> current = root ? QList<QObject *>{root} : rootObjects();
@@ -301,7 +307,8 @@ QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, i
 
         for (QObject *scope : current) {
             // Depth-first, insertion-ordered walk. Deterministic by construction.
-            QList<QObject *> stack = visualChildren(scope);
+            QList<QObject *> stack =
+                scope == m_itemView ? m_itemWidgets : visualChildren(scope);
             while (!stack.isEmpty()) {
                 QObject *candidate = stack.takeFirst();
                 if (seen.contains(candidate))

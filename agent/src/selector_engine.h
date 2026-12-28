@@ -75,6 +75,11 @@ public:
 
     QList<QObject *> find(const Selector &selector, QObject *root, int limit = 0);
 
+    // Makes a search rooted at `view` one beneath a row of it: `widgets`, those shown in the row,
+    // take the place of the view's children. A row's handle resolves to its view, so without this
+    // `row.locator("QPushButton")` found the buttons of every row.
+    void searchItem(QObject *view, const QList<QObject *> &widgets);
+
     // Objects that matched some but not all predicates. Attached to `not_found` errors so a
     // failure explains itself: "found 3 QPushButton, none with text 'OK'; closest was 'Ok'".
     // Closest first: fewest failed predicates, then the nearest values, then tree order.
@@ -124,6 +129,8 @@ private:
     QList<QObject *> rootObjects() const;
 
     ObjectRegistry &m_registry;
+    QObject *m_itemView = nullptr;
+    QList<QObject *> m_itemWidgets;
 };
 
 } // namespace liberaqt

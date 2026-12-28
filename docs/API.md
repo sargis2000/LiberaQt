@@ -105,7 +105,7 @@ Convenience wrappers where the raw property model is too fiddly:
 
 ```python
 table = win.locator("QTableView#orders")
-table.row(has_text="INV-1042")
+table.row(has_text="INV-1042")   # that row, wherever sorting or filtering moves it
 table.cell(row=3, column="Total").text
 table.to_records()               # whole model as list[dict], for data assertions
 

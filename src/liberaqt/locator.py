@@ -264,7 +264,7 @@ class Locator:
         """How many objects currently match. Zero is a valid answer, not an error.
 
         For a locator that is already one object, 1 while that object exists and 0 once it has
-        gone. A row or cell counts as existing while its view does.
+        gone. A row or a cell has gone when its view has no such row any more.
         """
         if self._bound is not None:
             found = self._session.call(Cmd.EXISTS, {"handle": self._bound})
@@ -396,7 +396,8 @@ class Locator:
         Args:
             button: ``"left"``, ``"right"`` or ``"middle"``.
             modifiers: Held modifiers, e.g. ``["Ctrl", "Shift"]``.
-            position: ``(x, y)`` within the object. Defaults to its centre.
+            position: ``(x, y)`` from the top left corner of the object, row or cell. Defaults to
+                its centre.
             count: Number of clicks; ``2`` is a double click.
             timeout: Seconds to wait for the object to become clickable.
             mode: ``"native"`` or ``"synthetic"``, overriding the session's input mode for this
@@ -821,6 +822,10 @@ class Locator:
                 mode: str | None = None) -> None:
         """Drag this object onto another.
 
+        From one row of a view to another, both are scrolled into view first. Two that are too
+        far apart to be in view together are refused, since the view would have to scroll halfway
+        through the drag.
+
         Args:
             target: Where to drop. Resolved before the drag begins.
             steps: Intermediate move events. More steps look more human, which matters for
@@ -878,7 +883,8 @@ class Locator:
         """Grab just this object as a PNG.
 
         A Qt Quick item is cut from its window's picture, so whatever is drawn over it is in the
-        image too, as it is on the screen.
+        image too, as it is on the screen. A row or a cell is scrolled into view, and the image is
+        the part of it that shows: for a row, every column of it.
 
         Args:
             path: Where to write the image. When omitted, the bytes are only returned.
@@ -889,6 +895,8 @@ class Locator:
         Raises:
             UnsupportedOperationError: The object is neither a widget, a window nor a Qt Quick
                 item, or it is a Qt Quick item that is not visible or not in a window.
+            NotActionableError: The row or cell shows nowhere in its view, because its row or its
+                column is hidden.
         """
         return self._session.grab(handle=self.resolve(), path=path)
 
@@ -954,7 +962,10 @@ class Locator:
 
     @property
     def geometry(self) -> tuple:
-        """Geometry as ``(x, y, width, height)``, relative to the parent."""
+        """Geometry as ``(x, y, width, height)``, relative to the parent.
+
+        For a row or a cell, relative to its view's viewport, and scrolled into view first.
+        """
         return tuple(self._info().get("geometry", ()))
 
     @property
@@ -1351,6 +1362,16 @@ class Locator:
             timeout: float | None = None) -> Locator:
         """Locate a row in an item view.
 
+        A row found by its text goes on being that row, wherever sorting or filtering the view
+        moves it. A row asked for by ``index`` is whichever one is at that position each time it
+        is used. When the view has no such row any more, :attr:`exists` is False and an action
+        waits for it to come back, then fails with ``StaleObjectError`` as the reason; it is
+        never done to another row instead.
+
+        The row is all of its columns, so :attr:`geometry`, :meth:`screenshot` and
+        :meth:`highlight` cover every one that shows. :attr:`text` is one cell's, and that is
+        where a click lands: the cell that contains ``has_text``, or the first one.
+
         Args:
             has_text: Match the row containing this text in any cell.
             index: Zero-based row index, as an alternative to ``has_text``.
@@ -1375,7 +1396,8 @@ class Locator:
         for "Synthesize" with ``row()`` finds "Verify Pre-Synthesized Design" first.
 
         The search descends the whole tree and fetches lazily populated branches on the way, so
-        a node the view has never expanded is still found.
+        a node the view has never expanded is still found. What it finds is a whole row, and goes
+        on being that row wherever it moves, as for :meth:`row`.
 
         Args:
             text: The item's text, matched exactly.
@@ -1391,6 +1413,9 @@ class Locator:
 
     def cell(self, row: int, column: int | str, timeout: float | None = None) -> Locator:
         """Locate a single cell in an item view.
+
+        It is whichever cell is at that position each time it is used, so sorting the view changes
+        what it reads. Once the view has no such row, it is gone, as for :meth:`row`.
 
         Args:
             row: Zero-based row index.
@@ -1420,8 +1445,9 @@ def _with_position(params: dict, position: tuple | None) -> dict:
 class _HandleLocator(Locator):
     """A locator already bound to a resolved handle (result of .all(), .row(), ...).
 
-    Deliberately does not re-resolve: it will raise ``StaleObjectError`` if the object goes away,
-    which is the honest behaviour for a snapshot.
+    Deliberately does not search again: it will raise ``StaleObjectError`` if the object goes
+    away, which is the honest behaviour for a snapshot. The handle of a row or a cell says which
+    one was asked for, and the agent works out where that is each time it is used.
 
     Args:
         session: The wire session used for every command.

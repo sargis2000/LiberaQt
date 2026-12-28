@@ -117,6 +117,10 @@ summary names it. Qt's own parts (scroll bars, a line edit's clear button) are l
   strict selector raises `AmbiguousSelectorError` listing identical matches, and `.count`
   overcounts. Check the revision in `liberaqt agents list` before trusting a count, and report
   distinct handles when it is old.
+- **On an agent from 0.1.0-dev.8 or older, a row is not the row you located.** `row()`, `item()`
+  and `cell()` keep its position, so after a filter or a sort they mean another row, and past the
+  end of the list they mean the view itself: `exists` stays `True`, clicks land in its middle and
+  the picture is of all of it. Locate it again before each use, or probe with a newer agent.
 - **A Qt Quick scene inside a `QQuickWidget` is not in the tree at all.** `QQuickWidget
   QQuickItem` matches nothing and its window is not in `app.windows`, so "the item does not
   exist" is the wrong conclusion there. The `QQuickWidget` itself resolves, and its screenshot

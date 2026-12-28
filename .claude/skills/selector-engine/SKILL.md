@@ -84,6 +84,11 @@ subclass: `ancestor("QDockWidget")` returns a plain `QDockWidget` in Assistant a
   from (which once made `buttons[2].first` a different button and `.count` 30). Chaining an
   item-view call off a row works beneath that row. Pinned by `test_bound_locators.py` and
   `test_chaining_off_a_row_reads_its_children`.
+* **A selector chained off a row searches the widgets the view shows in it**, or in the rows
+  beneath it (`WidgetBackend::itemWidgets`, `SelectorEngine::searchItem`): the view's own children
+  used to be searched, so Designer's first category "held" the lists of all eight.
+* **Two handles can name one row**, asked for in two ways (`row(index=0)` and `item("Mango")`), and
+  part ways once the rows move. "Compare handles" is for objects; compare what rows read.
 * **`exists` is `False`, not an error, inside a closed window**: a `StaleObjectError` from the
   root means the object is not there.
 * **Strictness**: an action needs exactly one match. `AmbiguousSelectorError` is retryable, so an

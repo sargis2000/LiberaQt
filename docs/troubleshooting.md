@@ -122,6 +122,21 @@ Then check, in this order:
   action right after one that starts a slide or an expansion can land mid-animation. Assert the
   end state with `expect(...)` before acting on what the animation revealed.
 
+## A row is the wrong row, or is no longer in the view
+
+- **`StaleObjectError: the item is no longer in the view`.** The row you kept has been removed or
+  filtered out, or it reads something else now. The message says which row was asked for. If the
+  row's text changed, ask for it by the new text; if a filter hides it, clear the filter.
+- **A click on a row selects another one, or `row.screenshot()` is the whole list.** The agent is
+  0.1.0-dev.8 or older. It keeps the position a row was found at, so sorting or filtering puts
+  another row there, and a position past the end stands for the view itself -- all of it with no
+  error. `liberaqt agents update` replaces it. Until then, ask for the row again after anything
+  that reorders the view, rather than keeping it.
+- **A key goes to another row.** Keys go to the view, which gives them to its current row: click
+  the row first.
+- **`the two items do not fit in the view together`.** `drag_to` cannot scroll halfway through a
+  drag. Make the window taller, or collapse what lies between the two rows.
+
 ## A regular expression in a selector matches nothing
 
 Releases up to 0.1.0-dev.4 unescaped *every* backslash inside a quoted value, so

@@ -27,6 +27,7 @@ set(LIBERAQT_SOURCES
   src/agent.cpp
   src/server.cpp
   src/dispatcher.cpp
+  src/item_handles.cpp
   src/object_registry.cpp
   src/meta_invoke.cpp
   src/selector_engine.cpp

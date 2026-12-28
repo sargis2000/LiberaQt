@@ -160,6 +160,11 @@ in your report: this list is only useful while it is true.
   `QQuickWidget` itself can be found, and its screenshot shows the scene. Measured on Qt's own
   `quickwidget` example (6.7.3), which no installed Qt tool provides: it was built from the
   installation's examples into a scratch directory.
+- **Keys aimed at a row go to the view's current row.** `view.row(index=6).press("Down")` with row
+  0 current moves to row 1, and nothing says so. `docs/guide/actions.md` tells the reader to click
+  the row first.
+- **`row.parent()` is the parent of the row's view**, not the view or the row above it, though
+  `docs/guide/selectors.md` calls it "one level up".
 - **`expect(win)` has a different, much smaller set of assertions.** `WindowAssertions` has only
   `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).not_.to_be_visible()` is an
   `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read

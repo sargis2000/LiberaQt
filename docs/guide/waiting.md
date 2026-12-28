@@ -126,7 +126,7 @@ there was one, near-miss suggestions, and a one-line remediation hint.
 | `ObjectNotFoundError` | yes | nothing matched |
 | `AmbiguousSelectorError` | yes | several matched a strict locator |
 | `NotActionableError` | yes | found, but not clickable yet |
-| `StaleObjectError` | yes | the object was destroyed |
+| `StaleObjectError` | yes | the object was destroyed, or the row is no longer in its view |
 | `UnsupportedOperationError` | **no** | the agent does not implement it |
 | `InvalidSelectorError` | **no** | the selector does not parse |
 | `IdleTimeoutError` | **no** | the action **was performed**, and the application was still busy afterwards |

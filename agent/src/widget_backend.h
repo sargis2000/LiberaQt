@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QList>
+#include <QRect>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -23,8 +24,9 @@ class WidgetBackend
 public:
     static QVariantList listWindows(ObjectRegistry &registry);
     static QVariantMap describe(QObject *object, ObjectRegistry &registry);
-    static QVariantMap dumpTree(QObject *root, ObjectRegistry &registry, int depth,
-                                bool visualOnly);
+    // `handle` is the one `root` came from: beneath a row there are only the widgets in it.
+    static QVariantMap dumpTree(QObject *root, const QString &handle, ObjectRegistry &registry,
+                                int depth, bool visualOnly);
 
     // The accessibility tree beneath an object: what a screen reader would see.
     //
@@ -43,15 +45,18 @@ public:
     // the object be *reachable* -- not behind a modal dialog, not covered by another widget,
     // not parked outside its window -- naming what is in the way, because that is usually the
     // actual bug the test found. Synthetic delivery skips those, deliberately: bypassing them
-    // is what it is for.
-    static QString actionabilityProblem(QObject *object, bool nativeInput = false);
+    // is what it is for. `handle` is the one the object came from, since for a row or a cell the
+    // point to reach is on the item.
+    static QString actionabilityProblem(QObject *object, const QString &handle,
+                                        const ObjectRegistry &registry, bool nativeInput = false);
 
     // Centre of the object in window coordinates, adjusted if the centre is obscured.
     static bool interactionPoint(QObject *object, QPoint *out);
 
-    // Read a model-backed view's contents: {"rows": [{header: value, ...}, ...]}. Given a
-    // composite handle -- the call was chained off a row -- the rows are that row's children.
-    static QVariantMap modelData(QObject *object, const QString &handle, int maxRows = -1);
+    // Read a model-backed view's contents: {"rows": [{header: value, ...}, ...]}. Given a row's
+    // handle -- the call was chained off a row -- the rows are that row's children.
+    static QVariantMap modelData(QObject *object, const QString &handle,
+                                 const ObjectRegistry &registry, int maxRows = -1);
 
     // Synthetic invoke targets, named with a "__" prefix by convention.
     //
@@ -62,13 +67,13 @@ public:
 
     // ---------------------------------------------------------------- item views
     //
-    // A cell is not a QObject, so it cannot have a handle of its own. Instead a cell is addressed
-    // by a *composite* handle, "<view>~<row>~<column>", which ObjectRegistry resolves to the view
-    // while the suffix says where inside it. That keeps every existing command working on such a
-    // handle -- clicking one clicks the cell, describing one describes the cell.
+    // Rows and cells are not QObjects, so they are named by handles that ObjectRegistry resolves
+    // to their view (see ItemHandles). Every command takes one: clicking it clicks the item,
+    // describing it describes the item, and one whose item has gone is `stale`.
     static QVariantMap itemRect(QObject *object, const QVariantMap &params,
                                 ObjectRegistry &registry);
-    static QVariantMap selectItem(QObject *object, const QVariantMap &params);
+    static QVariantMap selectItem(QObject *object, const QVariantMap &params,
+                                  const ObjectRegistry &registry);
     static QVariantMap tabSelect(QObject *object, const QVariantMap &params);
 
     // What a combo box offers (kind "options") or a tab bar's tabs (kind "tabs"), read rather
@@ -84,27 +89,42 @@ public:
     // a user would scroll to it; the coordinates returned are the ones after scrolling.
     static QVariantMap links(QObject *object, int reveal);
 
-    // Splits "o17~0/4~2" into its parts: the view, the chain of rows from the root down to the
-    // item, and the column. A chain rather than a single row because a tree keeps children under
-    // their parent, so "row 4" is meaningless without knowing whose row 4 it is.
-    // False when the handle names a plain object.
-    static bool splitItemHandle(const QString &handle, QString *base, QList<int> *rows,
-                                int *column);
+    // Where input meant for a handle goes, in its object's coordinates: the middle of it, or the
+    // point `pos` when the caller names one. A row or a cell is scrolled into view, and is itself
+    // what both are measured in -- never the view, where the same point is on another row.
+    // Throws `not_actionable` when the item does not show there.
+    static bool interactionPointFor(QObject *object, const QString &handle,
+                                    const ObjectRegistry &registry, const QVariant &pos,
+                                    QPoint *out);
 
-    // Interaction point for a handle, which is the cell centre when the handle names one.
-    static bool interactionPointFor(QObject *object, const QString &handle, QPoint *out);
+    // The middle of a handle's object, row or cell as the view stands: false when it does not show
+    // there. For the second of two items that have to be in view together.
+    static bool pointWithoutScrolling(QObject *object, const QString &handle,
+                                      const ObjectRegistry &registry, QPoint *out);
+
+    // The part of its view's viewport that a row or a cell takes up, once scrolled into view: a
+    // row is every cell of it, not only the one it was found by. Throws `not_actionable` when it
+    // has no place there.
+    static QRect shownItem(QObject *object, const QString &handle,
+                           const ObjectRegistry &registry);
+
+    // The widgets a view shows inside a row, or in the rows beneath it: what setCellWidget(),
+    // setItemWidget() or an open editor put there. A search chained off a row looks in these.
+    static QList<QObject *> itemWidgets(QObject *object, const QString &handle,
+                                        const ObjectRegistry &registry);
 
     // Where to draw a highlight for a handle: the window to parent the overlay to, and the part
-    // of the object that shows, in that window's coordinates. A composite handle resolves to the
-    // cell rather than to the whole view.
+    // of the object that shows, in that window's coordinates. For a row or a cell that is the
+    // item rather than the whole view.
     //
     // Throws `not_actionable`, saying why, when no part of the object shows: it is hidden, behind
     // another dock's tab, scrolled out of view, or in a minimized window. A box drawn all the same
     // lands outside the window or around whatever else is in that place. Being disabled, or
     // covered by another widget, is no obstacle: the overlay goes on top of both.
-    static QRect highlightTarget(QObject *object, const QString &handle, QWidget **topLevel);
+    static QRect highlightTarget(QObject *object, const QString &handle,
+                                 const ObjectRegistry &registry, QWidget **topLevel);
 
-    // Describes the cell a composite handle names, rather than the view it lives in.
+    // Describes the row or the cell a handle names, rather than the view it lives in.
     static QVariantMap describeItem(QObject *object, const QString &handle,
                                     ObjectRegistry &registry);
 

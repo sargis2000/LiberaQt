@@ -71,7 +71,8 @@ Known gaps, in the order they unblock the most client surface:
   the target
 
 Item views, menus, tabs, the remaining input events, property enumeration and `sync.wait_signal`
-are all implemented; a cell is addressed by the composite handle described in `docs/PROTOCOL.md`.
+are all implemented; a row or a cell, which is no object, is addressed by a handle of its own
+kind, described in `docs/PROTOCOL.md`.
 
 **QML discovery, keys and screenshots work; QML *mouse* input does not.** Measured on qmleasing
 and on Qt's own `quick/layouts` example under `qml` (Qt 6.7.3, 6.5.3 and 5.15.0 MSVC x86), and
@@ -106,7 +107,7 @@ checks what is in it (`.github/scripts/check_dist.py`). That proves an agent *lo
 `tests/e2e/` proves input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 255, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 265, and says which command asks
 for each part. A marker is never consent, and neither is an option's value (`--ignore
 tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this and
 `tests/unit/test_live_gate.py` pins it; load `pytest-internals` before touching either.
@@ -117,6 +118,7 @@ is absent, and is where every agent bug this project has had was found.
 | File | Target | What it is for |
 |------|--------|----------------|
 | `tests/e2e/qt/test_actions_live.py` | Qt Assistant, Qt Designer | Text input, chords, held keys, drags, checkboxes, item views, wheel, highlighting |
+| `tests/e2e/qt/test_rows_live.py` | Qt Assistant, Linguist, Designer | Rows and cells: gone, moved by a filter or a sort, rewritten in place, hidden columns, a cell wider than its view, pictures, widgets in a row, a drag from one row to another |
 | `tests/e2e/qt/test_selectors_live.py` | Qt Assistant | Every selector rule, operator, pseudo-class, strictness, scoped chaining |
 | `tests/e2e/qt/test_qml_live.py` | qmleasing | The Quick tree, `Window.kind`, rootless searches across both trees, keys and screenshots at Quick items, the mouse refused there |
 | `tests/e2e/qt/test_qml_controls_live.py` | Qt's `quick/layouts` example under `qml` | Qt Quick Controls: each item matched and listed once, strict selectors and `:nth()`, typing into a field |
@@ -153,7 +155,7 @@ handles, not class names.**
 
 The Qt suites are green against 6.5 and 6.7. Qt 5.15's Assistant is not a drop-in target:
 `test_wheel_scrolls_the_help_viewer` fails there through every target tried, deliberately left
-red (129 of 130 pass). A deleted older suite (Designer, Linguist, qdbusviewer, qmleasing) is at
+red (139 of 140 pass). A deleted older suite (Designer, Linguist, qdbusviewer, qmleasing) is at
 `b51cfa0:integration/`; take from it rather than rewriting.
 
 ## Commands
@@ -186,11 +188,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~75s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 255   everything live
-pytest tests/e2e/qt          # 130   Qt's own tools
+pytest tests/e2e             # 265   everything live
+pytest tests/e2e/qt          # 140   Qt's own tools
 pytest tests/e2e/libero      # 125   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 253, all but the synthesis and cores runs
+pytest tests/e2e -m "live and not slow"            # 263, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -266,6 +268,7 @@ the client** (that is what keeps `pytest tests/unit` runnable with no Qt at all)
 | `server` | `QTcpServer` on 127.0.0.1, NDJSON, token auth, single client |
 | `dispatcher` | Command table, param validation, GUI-thread dispatch, error mapping |
 | `object_registry` | Stable string handles for `QObject*`, invalidated on `destroyed()` |
+| `item_handles` | Handles for rows and cells: which one each names, worked out at every use |
 | `value_codec` | QVariant ⇄ JSON, tagged encoding for enums and opaque types |
 | `meta_invoke` | Calls slots / `Q_INVOKABLE` by name; diagnoses methods moc cannot reach |
 | `selector_engine` | Tree walk, predicate evaluation, deterministic ordering |
@@ -300,7 +303,7 @@ error:
 `agent/CMakeLists.txt` compiles a fixed source list, so **a new `.cpp` has to be added to
 `LIBERAQT_SOURCES`** — there is no glob.
 
-Four rules for agent C++, each of which closed a bug that produced a wrong answer, not an error:
+Five rules for agent C++, each of which closed a bug that produced a wrong answer, not an error:
 
 * **A dead handle must never become `nullptr`**, because `nullptr` where a handle is optional
   means "the whole application" or "whatever is active". `ObjectRegistry::resolveOrNull` answers
@@ -309,6 +312,10 @@ Four rules for agent C++, each of which closed a bug that produced a wrong answe
   used to search the main window instead, resolving real foreign objects and offering their near
   misses; its screenshot returned the main window's picture, and typing through it typed into the
   main window's focused field. `exists` is the one caller where `resolveOrNull` is right.
+* **A row's handle resolves to its view, and a handler that stops there acts on the view.** Ask
+  `ObjectRegistry::item(handle)` which row it names *now* (it throws `Stale` when there is none),
+  and `WidgetBackend` where that is; never keep a position. A row used to be its position, or the
+  whole view once that was past the end, so clicks landed on other rows and reported success.
 * **Two commands own preconditions the generic actionability probe gets wrong.** `fill()` skips
   the visibility probe (a field on a page not shown can be filled) and `InputSynth::setText`
   enforces only not-read-only and not-disabled; `keyTarget` refuses a non-window widget that

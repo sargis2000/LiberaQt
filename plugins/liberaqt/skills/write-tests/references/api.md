@@ -79,13 +79,13 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.filter(has=..., has_text=...)` | `has_not=` keeps objects with no match beneath them; an agent too old to evaluate it makes the client raise `UnsupportedOperationError`. On a located object -- an `.all()` element, a row -- it raises `TypeError`: filter before resolving |
 | `loc.child(selector)` | a direct child |
 | `loc.parent()`, `loc.ancestor(selector)` | move up the tree. Resolve immediately |
-| `loc.resolve(timeout=None)` | the handle string. Compare handles, not class names |
+| `loc.resolve(timeout=None)` | the handle string. Compare handles, not class names -- but not for rows and cells, where one row asked for in two ways has two handles |
 
 **Actions** (each one resolves, checks actionability, acts and then waits for idle)
 
 | Call | Notes |
 |---|---|
-| `loc.click(button="left", modifiers=None, position=None, count=1, timeout=None, mode=None)` | `modifiers=["ctrl", "shift"]`. Raises `UnsupportedOperationError` at a Qt Quick item |
+| `loc.click(button="left", modifiers=None, position=None, count=1, timeout=None, mode=None)` | `modifiers=["ctrl", "shift"]`. `position=(x, y)` is counted from the corner of the object, row or cell. Raises `UnsupportedOperationError` at a Qt Quick item |
 | `loc.double_click()`, `loc.right_click()`, `loc.hover()` | |
 | `loc.type(text, delay=0.0)` | key events, and accepts chords inline: `"abc<Ctrl+A>xyz"` |
 | `loc.press(key, count=1)` | `"Return"`, `"Ctrl+A"`, `"Escape"` |
@@ -97,7 +97,7 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | `loc.select_item(text=None, row=None, column=None)` | item view row |
 | `loc.spin(steps)` | clicks a spin box's arrows |
 | `loc.wheel(dx=0, dy=0)` | a positive `dy` scrolls down |
-| `loc.drag_to(target, steps=10)` | |
+| `loc.drag_to(target, steps=10)` | from one row to another, both have to fit in the view at once |
 | `loc.context_menu("Delete", position=None)` | right-click, then choose the entry. `position=(x, y)` right-clicks that point instead of the centre, for a self-painted canvas |
 | `loc.context_menu_entries(path="", position=None)` | right-click, read the menu (or the submenu `path` names), close it unchosen |
 | `loc.options()`, `loc.tabs()` | a combo box's entries, a tab bar's or tab widget's captions, in index order. Read, not clicked |
@@ -127,7 +127,15 @@ for one part of a window: each selector is for a locator chained off `loc`.
 Chained off a row (from `row()`, `item()` or `cell()`), `row()`, `cell()`, `item()` and
 `to_records()` work beneath that row: its children are the rows they count, search and read. `tree.item("Arithmetic").to_records()` is that
 row's children, and `tree.row(index=2).cell(0, "Name")` addresses a child by position where names
-repeat. A row is one object: its `.first`, `.last` and `.count` answer about itself.
+repeat. A row is one object: its `.first`, `.last` and `.count` answer about itself, and
+`loc.locator(...)` off a row finds the widgets shown in it.
+
+A row that you keep goes on meaning what you asked for: from `row(has_text=...)` or `item()`, the
+row that reads that, wherever sorting or filtering has moved it; from an index, whatever is there
+when you use it. Once the view has no such row, `.exists` is False and using it raises
+`StaleObjectError`. `.geometry`, `.screenshot()` and `.highlight()` of a row cover every column
+that shows; a cell is one of them. An agent from 0.1.0-dev.8 or older does none of this: see
+`limitations.md`.
 
 **Meta-object** (for widgets that draw their own contents)
 
@@ -185,7 +193,7 @@ A fetch runs no JavaScript, so assert `page.title` rather than only `page.ok` (s
 | `ObjectNotFoundError` | yes | nothing matched |
 | `AmbiguousSelectorError` | yes | a strict locator matched several objects |
 | `NotActionableError` | yes | found, but hidden, disabled, covered or without geometry |
-| `StaleObjectError` | yes | the object was destroyed, for example a dialog that closed |
+| `StaleObjectError` | yes | the object was destroyed, for example a dialog that closed, or the row is no longer in its view |
 | `UnsupportedOperationError` | no | the loaded agent does not implement the command |
 | `InvalidSelectorError` | no | the selector does not parse |
 | `LiberaQtTimeoutError` | | what a retried error turns into. The real error is on `__cause__` |

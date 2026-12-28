@@ -108,7 +108,7 @@ Nothing else may block.
 | --- | --- |
 | `not_found` | Selector matched zero objects. |
 | `ambiguous` | Selector matched more than one and no index was given. |
-| `stale` | Handle refers to a destroyed object. |
+| `stale` | Handle refers to a destroyed object, or to a row or cell its view no longer has. |
 | `not_actionable` | Object exists but is hidden/disabled/zero-sized/obscured. |
 | `unsupported` | Command not valid for this object type or Qt version. |
 | `invalid_params` | Malformed request. |
@@ -348,15 +348,18 @@ refuses a read-only widget, because writing where a user could not type is a fal
 `input.press` and `input.release` carry both halves of the API deliberately: `Keyboard.down/up`
 sends `key`, `Mouse.down/up` sends `button`, and to the caller they are one idea — hold something
 down. The agent picks by which parameter is present. `input.drag` likewise accepts a target object
-(`Locator.drag_to`) or raw coordinates (`Mouse.drag`).
+(`Locator.drag_to`) or raw coordinates (`Mouse.drag`). Between two items of one view, both have to
+show at once, since the view is not scrolled between the press and the release: they are scrolled
+into view together, or the answer is `not_actionable`.
 
 Default click position is the widget's visual centre, mapped to window coordinates via
 `QWidget::mapTo` (a Qt Quick item takes no mouse input yet; see Quick below). When the handle
-names a cell (see below), the centre is the cell's, and the view is scrolled to bring it on
-screen first. `part` aims at a named
+names a row or a cell (see below), the view is scrolled to bring it on screen first, and the
+centre is that of the part of the cell that shows. `part` aims at a named
 sub-part instead — `"spin_up"` / `"spin_down"` for a spin box's arrows — located through the
 widget's `QStyle`, so the point is right for whatever style the application uses. An explicit
-`pos` wins over both.
+`pos` wins over both, and is counted from the top left corner of whatever the handle names: a
+row's own for a row, never its view's.
 
 On the synthetic path `input.wheel` and mouse events are redirected to a scroll area's viewport,
 because `QAbstractScrollArea` ignores events sent to the frame. The native path needs no such
@@ -414,8 +417,8 @@ selection, a queued `QAction::trigger`. That still reaches what a user cannot �
 out of an overlong menu, a tab past the bar's edge. `probe: true` on `menu_trigger` reports
 whether an entry is enabled without activating anything in either mode.
 
-`widget.context_menu` right-clicks the handle — a widget, or a cell when the handle is composite
-— and walks `path` inside the menu that appears, clicking all the way. It has no synthetic mode:
+`widget.context_menu` right-clicks the handle — a widget, or the row or cell it names —
+and walks `path` inside the menu that appears, clicking all the way. It has no synthetic mode:
 a context menu is built inside `contextMenuEvent`, so there is nothing to trigger without
 genuinely opening it. `pos` right-clicks that point inside the target instead of its centre --
 the way to reach a canvas that paints its own contents, such as Libero's SmartDesign.
@@ -454,27 +457,46 @@ into view, as a user would, and the coordinates returned are the ones after scro
 client then sends an ordinary `input.click` there. Anything else is `unsupported`; a `QLabel`'s
 links are not reachable this way.
 
-#### Addressing a cell
+#### Addressing a row or a cell
 
-A cell is not a `QObject`, so it cannot hold a handle of its own. `widget.item_rect` returns a
-**composite** handle:
+Neither is a `QObject`, so it cannot hold a handle of its own. `widget.item_rect` returns the
+view's, followed by what was asked for:
 
 ```
-o17~0/4~2        view o17, root row 0 -> child row 4, column 2
+o17~4            view o17, the row at position 4
+o17~0/4~2        column 2 of row 4 beneath root row 0
+o17~t3           the row that a search by text found (the agent remembers which text)
+o17~t3/0~2       column 2 of the first row beneath that one
 ```
 
-`ObjectRegistry` resolves any such handle to the view, so every existing command keeps working on
-it; only the commands that care about position read the suffix. `object.info` on one describes the
-cell rather than the view, and `input.click` clicks the cell's centre.
+A client treats it as opaque, like any handle. With a column it is one cell, and without one the
+whole row: `rect` and `geometry` then take in every column that shows, and so do `object.highlight`
+and `screen.grab`. Input aims at one cell of a row: the one whose text matched, or column 0, or the
+first that shows when that column is hidden.
 
 The row part is a **path**, not a single number, because a tree keeps its children under their
 parent — "row 4" is meaningless without knowing whose row 4 it is. A flat encoding silently
 resolved nested items to the wrong top-level row.
 
-Given a composite handle as `handle`, `widget.item_rect`, `widget.select_item` and
-`widget.model_data` work **beneath that row**: its children are the rows they count, search and
-read. That is how a client walks down a tree. A row that has gone since its handle was issued is
-`stale`.
+What it names is worked out by the agent **each time it is used**:
+
+* A **position** is whichever row is there now.
+* A row found by **text** is followed as the model inserts, removes and sorts rows, for as long as
+  it reads that text. When it does not, or the model has dropped it — removed or filtered out, or
+  the model was reset — it is looked for again, the way it was found.
+* When there is no such row, the handle is `stale` and `object.exists` answers `false`. It is never
+  taken for the view. Agents up to 0.1.0-dev.8 used the position a row was found at from then on,
+  and the view itself once that was past the end, so a click landed on another row and succeeded.
+* A row or cell that is there but hidden has no place: `rect` is empty, and input to it is
+  `not_actionable`.
+
+So two handles can name one row, if it was asked for in two ways.
+
+Given such a handle as `handle`, `widget.item_rect`, `widget.select_item` and `widget.model_data`
+work **beneath that row**: its children are the rows they count, search and read. That is how a
+client walks down a tree. As the `root` of `object.find` or `object.tree` it stands for the widgets
+the view shows in that row and in the rows beneath it. Keys are the exception: a view gives them to
+its current row, so `input.key` and `input.type_text` go there, whichever row the handle names.
 
 ### Desktop
 
@@ -557,7 +579,7 @@ A handle that has died is `stale`, never "no handle": that fallback once answere
 a closed dialog with the main window's picture. A widget or a widget's window is grabbed with
 `QWidget::grab`, and a Qt Quick window with `QQuickWindow::grabWindow()`. A Qt Quick item is the
 part of its window's picture it covers, so whatever is drawn over it is in the picture, as on the
-screen. The picture is in device pixels, and `size` is its size. An item in a scene drawn inside
+screen. A row or a cell is the part of its view's viewport it takes up, scrolled into view first. The picture is in device pixels, and `size` is its size. An item in a scene drawn inside
 a `QQuickWidget` is `unsupported`, since that scene's window is never shown; the `QQuickWidget`
 is a widget, and its picture shows the scene. Anything else given is `unsupported`, with its
 class in the message.
@@ -581,7 +603,7 @@ Three properties it has to have, each of which is a way this feature is normally
   nothing, so a stylesheet border on one is silently ignored. This is the easy way to ship a
   highlight that passes every behavioural test and shows nothing at all — assert on pixels.
 
-A composite handle highlights the **cell**, not the whole view, via `visualRect()` mapped out of
+The handle of a row or a cell highlights that, not the whole view, via `visualRect()` mapped out of
 the viewport, once the view has been scrolled to it; when the view no longer has that row the
 answer is `stale`, never a box around the view. Quick items are not supported and raise
 `unsupported`.

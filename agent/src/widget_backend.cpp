@@ -4,6 +4,7 @@
 
 #include "dispatcher.h"
 #include "input_synth.h"
+#include "item_handles.h"
 #include "object_registry.h"
 #include "selector_engine.h"
 
@@ -48,6 +49,8 @@
 #include <QTextBlock>
 #include <QScrollBar>
 #include <QWindow>
+
+#include <algorithm>
 
 namespace liberaqt {
 
@@ -150,10 +153,11 @@ QVariant WidgetBackend::synthetic(QObject *object, const QString &name, const QV
 
 namespace {
 // Defined with the other item-view helpers, below.
-QModelIndex scopeOf(QAbstractItemView *view, const QString &handle);
+QModelIndex scopeOf(const ObjectRegistry &registry, const QString &handle);
 } // namespace
 
-QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle, int maxRows)
+QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle,
+                                     const ObjectRegistry &registry, int maxRows)
 {
     auto *view = qobject_cast<QAbstractItemView *>(object);
     if (!view) {
@@ -183,7 +187,7 @@ QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle, int
         headers.append(header);
     }
 
-    const QModelIndex parent = scopeOf(view, handle);
+    const QModelIndex parent = scopeOf(registry, handle);
     if (parent.isValid() && model->canFetchMore(parent))
         model->fetchMore(parent);
     int rowCount = model->rowCount(parent);
@@ -285,7 +289,8 @@ QString outsideWindowProblem(QWidget *widget)
 
 } // namespace
 
-QString WidgetBackend::actionabilityProblem(QObject *object, bool nativeInput)
+QString WidgetBackend::actionabilityProblem(QObject *object, const QString &handle,
+                                            const ObjectRegistry &registry, bool nativeInput)
 {
     auto *widget = qobject_cast<QWidget *>(object);
     if (!widget) {
@@ -333,8 +338,9 @@ QString WidgetBackend::actionabilityProblem(QObject *object, bool nativeInput)
         }
     }
 
+    // Where the click will go: for a row or a cell that is on the item, not on the view's centre.
     QPoint point;
-    if (!interactionPoint(object, &point))
+    if (!interactionPointFor(object, handle, registry, {}, &point))
         return {};
     QWidget *top = widget->window();
     const QPoint inWindow = widget->mapTo(top, point);
@@ -446,16 +452,16 @@ void describeNode(QObject *object, ObjectRegistry &registry, QVariantMap &node)
         node.insert(QStringLiteral("visible"), false);
 }
 
-// The subtree beneath `object`, into `children` while `depth` allows. With `children` null the
-// walk is past the depth limit: it reports nothing, but what it reaches still counts as seen.
-void dumpChildren(QObject *object, ObjectRegistry &registry, int depth, bool visualOnly,
-                  QSet<QObject *> &seen, QVariantList *children)
+// The subtrees of `kids`, into `children` while `depth` allows. With `children` null the walk is
+// past the depth limit: it reports nothing, but what it reaches still counts as seen.
+//
+// `kids` come from the same enumeration object.find uses, which is the whole fix for QML: this
+// walked raw children() and so never stepped from a QQuickWindow into its contentItem, while
+// find() -- going through visualChildren() -- always did. That is why `liberaqt inspect` reported
+// "no objects found" for a Quick window that object.find could see 40 objects inside.
+void dumpChildren(const QList<QObject *> &kids, ObjectRegistry &registry, int depth,
+                  bool visualOnly, QSet<QObject *> &seen, QVariantList *children)
 {
-    // The same enumeration object.find uses, which is the whole fix for QML: this walked raw
-    // children() and so never stepped from a QQuickWindow into its contentItem, while find()
-    // -- going through visualChildren() -- always did. That is why `liberaqt inspect` reported
-    // "no objects found" for a Quick window that object.find could see 40 objects inside.
-    const auto kids = SelectorEngine::visualChildren(object);
     for (QObject *child : kids) {
         // dumpTree does not go through matchesStep, so it repeats the exclusion itself.
         if (child->property(LIBERAQT_INTERNAL_PROPERTY).toBool())
@@ -470,18 +476,19 @@ void dumpChildren(QObject *object, ObjectRegistry &registry, int depth, bool vis
         if (seen.contains(child))
             continue;
         seen.insert(child);
+        const auto grandKids = SelectorEngine::visualChildren(child);
         if (!children) {
-            dumpChildren(child, registry, -1, visualOnly, seen, nullptr);
+            dumpChildren(grandKids, registry, -1, visualOnly, seen, nullptr);
             continue;
         }
         QVariantMap node;
         describeNode(child, registry, node);
         const int below = depth > 0 ? depth - 1 : -1;
         if (below == 0) {
-            dumpChildren(child, registry, -1, visualOnly, seen, nullptr);
+            dumpChildren(grandKids, registry, -1, visualOnly, seen, nullptr);
         } else {
             QVariantList grandChildren;
-            dumpChildren(child, registry, below, visualOnly, seen, &grandChildren);
+            dumpChildren(grandKids, registry, below, visualOnly, seen, &grandChildren);
             node.insert(QStringLiteral("children"), grandChildren);
         }
         children->append(node);
@@ -490,13 +497,18 @@ void dumpChildren(QObject *object, ObjectRegistry &registry, int depth, bool vis
 
 } // namespace
 
-QVariantMap WidgetBackend::dumpTree(QObject *root, ObjectRegistry &registry, int depth,
-                                    bool visualOnly)
+QVariantMap WidgetBackend::dumpTree(QObject *root, const QString &handle,
+                                    ObjectRegistry &registry, int depth, bool visualOnly)
 {
     QVariantMap node;
     if (!root)
         return node;
     describeNode(root, registry, node);
+    const bool item = ItemHandles::isItem(handle);
+    if (item) {
+        node.insert(QStringLiteral("handle"), handle);
+        node.insert(QStringLiteral("text"), registry.item(handle).data().toString());
+    }
     if (depth == 0)
         return node;
 
@@ -506,7 +518,9 @@ QVariantMap WidgetBackend::dumpTree(QObject *root, ObjectRegistry &registry, int
     // on, and a limited dump would no longer be the top of the full one.
     QSet<QObject *> seen{root};
     QVariantList children;
-    dumpChildren(root, registry, depth, visualOnly, seen, &children);
+    dumpChildren(item ? itemWidgets(root, handle, registry)
+                      : SelectorEngine::visualChildren(root),
+                 registry, depth, visualOnly, seen, &children);
     node.insert(QStringLiteral("children"), children);
     return node;
 }
@@ -514,9 +528,6 @@ QVariantMap WidgetBackend::dumpTree(QObject *root, ObjectRegistry &registry, int
 // ---------------------------------------------------------------- item views
 
 namespace {
-
-//: Separates a view handle from the cell coordinates appended to it.
-const QChar ItemSeparator = QLatin1Char('~');
 
 QAbstractItemView *asView(QObject *object)
 {
@@ -556,42 +567,14 @@ int columnFor(QAbstractItemModel *model, const QVariant &column)
     throw CommandError(ErrorCode::NotFound, QStringLiteral("no column headed '%1'").arg(caption));
 }
 
-// Depth-first search of the whole model for a cell whose display text matches.
-//
-// Recursive because a tree keeps its children under their parent index rather than in the root's
-// row count, so a flat scan sees only the top level -- which is almost never where the interesting
-// rows are. Every column is searched too: callers name a cell by what they can see, and which
-// column it happens to live in is a detail they should not have to know.
-QModelIndex searchByText(QAbstractItemModel *model, const QModelIndex &parent,
-                         const QString &wanted, bool contains)
+// row(has_text=) means containing; item(text) and select_item(text=) mean exactly.
+bool wantsContaining(const QVariantMap &params)
 {
-    const int rows = model->rowCount(parent);
-    const int columns = model->columnCount(parent);
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < columns; ++c) {
-            const QModelIndex index = model->index(r, c, parent);
-            const QString text = model->data(index, Qt::DisplayRole).toString();
-            if (contains ? text.contains(wanted) : text == wanted)
-                return index;
-        }
-        // Children hang off column 0, whatever the matching column turns out to be.
-        const QModelIndex first = model->index(r, 0, parent);
-        // Lazy models only create their children once something asks for them, so a node that has
-        // never been expanded reports zero rows. Real applications are full of these -- a file
-        // tree, a design hierarchy -- and without this the search silently sees only the top
-        // level and reports the item as missing.
-        if (model->canFetchMore(first))
-            model->fetchMore(first);
-        if (model->hasChildren(first)) {
-            const QModelIndex found = searchByText(model, first, wanted, contains);
-            if (found.isValid())
-                return found;
-        }
-    }
-    return {};
+    return params.value(QStringLiteral("match")).toString() == QLatin1String("contains");
 }
 
-QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params)
+QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params,
+                      const ObjectRegistry &registry)
 {
     QAbstractItemModel *model = view->model();
     if (!model)
@@ -600,7 +583,8 @@ QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params)
     const QVariant text = params.value(QStringLiteral("text"));
     const QVariant row = params.value(QStringLiteral("row"));
     const int column = columnFor(model, params.value(QStringLiteral("column")));
-    const QModelIndex parent = scopeOf(view, params.value(QStringLiteral("handle")).toString());
+    const QModelIndex parent =
+        scopeOf(registry, params.value(QStringLiteral("handle")).toString());
     if (parent.isValid() && model->canFetchMore(parent))
         model->fetchMore(parent);
     const QString within =
@@ -608,10 +592,8 @@ QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params)
 
     if (text.isValid() && !text.isNull()) {
         const QString wanted = text.toString();
-        // row(has_text=) means containing; select_item(text=) means exactly.
-        const bool contains =
-            params.value(QStringLiteral("match")).toString() == QLatin1String("contains");
-        const QModelIndex found = searchByText(model, parent, wanted, contains);
+        const QModelIndex found =
+            ItemHandles::search(model, parent, wanted, wantsContaining(params));
         if (found.isValid())
             return found;
         throw CommandError(ErrorCode::NotFound,
@@ -632,74 +614,60 @@ QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params)
                        QStringLiteral("give either 'text' or 'row' to identify an item"));
 }
 
-} // namespace
-
-bool WidgetBackend::splitItemHandle(const QString &handle, QString *base, QList<int> *rows,
-                                    int *column)
+// The index a lookup works beneath: the root for a view's own handle, or the row an item's handle
+// names when the call was chained off a row -- `view.item("Arithmetic").to_records()` reads that
+// row's children. Chaining used to ignore the row and answer for the whole view.
+QModelIndex scopeOf(const ObjectRegistry &registry, const QString &handle)
 {
-    const QStringList parts = handle.split(ItemSeparator);
-    if (parts.size() != 3)
-        return false;
-    if (base)
-        *base = parts.at(0);
-    if (rows) {
-        rows->clear();
-        const QStringList chain = parts.at(1).split(QLatin1Char('/'), Qt::SkipEmptyParts);
-        for (const QString &step : chain)
-            rows->append(step.toInt());
-    }
-    if (column)
-        *column = parts.at(2).toInt();
-    return true;
-}
-
-namespace {
-
-// Rebuilds the model index a composite handle names, walking the row chain from the root down.
-QModelIndex indexFromHandle(QAbstractItemView *view, const QString &handle)
-{
-    QList<int> rows;
-    int column = 0;
-    if (!WidgetBackend::splitItemHandle(handle, nullptr, &rows, &column) || rows.isEmpty())
-        return {};
-    QAbstractItemModel *model = view->model();
-    if (!model)
-        return {};
-    QModelIndex index;
-    for (int depth = 0; depth < rows.size(); ++depth) {
-        // Children hang off column 0; only the final step uses the requested column.
-        const int col = depth + 1 == rows.size() ? column : 0;
-        index = model->index(rows.at(depth), col, index);
-        if (!index.isValid())
-            return {};
-    }
-    return index;
-}
-
-// The index a lookup works beneath: the root for a view's own handle, or the row a composite
-// handle names when the call was chained off a row -- `view.item("Arithmetic").to_records()`
-// reads that row's children. Chaining used to ignore the row and answer for the whole view.
-QModelIndex scopeOf(QAbstractItemView *view, const QString &handle)
-{
-    if (!WidgetBackend::splitItemHandle(handle, nullptr, nullptr, nullptr))
-        return {};
-    const QModelIndex row = indexFromHandle(view, handle);
-    if (!row.isValid()) {
-        throw CommandError(
-            ErrorCode::Stale,
-            QStringLiteral("the row this was chained from is no longer in the view"));
-    }
     // Children hang off column 0, whichever cell of the row the handle names.
-    return row.siblingAtColumn(0);
+    return registry.item(handle).siblingAtColumn(0);
 }
 
-// The inverse: the chain of rows from the root down to this index.
-QString rowChain(const QModelIndex &index)
+// Where an item is drawn, in the coordinates of its view's viewport.
+struct ItemPlace
 {
-    QStringList chain;
-    for (QModelIndex step = index; step.isValid(); step = step.parent())
-        chain.prepend(QString::number(step.row()));
-    return chain.join(QLatin1Char('/'));
+    // All of it: one cell, or for a row, every cell of the row that shows.
+    QRect whole;
+    // What input is aimed at: the cell, or for a row, the cell it is reached through. That one's
+    // column may be hidden -- tables often hide the column of ids they start with -- and then it
+    // is the first cell of the row that does show.
+    QRect cell;
+};
+
+// Scrolls an item into view, unless told not to, and says where it is. Both rects are empty when
+// it has no place: its row or its column is hidden.
+ItemPlace placeOf(QAbstractItemView *view, const QModelIndex &index, bool wholeRow,
+                  bool scroll = true)
+{
+    // Scrolling first is not optional for input: visualRect() of an off-screen row is empty, so a
+    // click computed from it would land on whatever happens to occupy that corner of the viewport.
+    const auto reveal = [view, scroll](const QModelIndex &cell) {
+        if (scroll)
+            view->scrollTo(cell, QAbstractItemView::EnsureVisible);
+        return view->visualRect(cell);
+    };
+    ItemPlace place;
+    place.cell = reveal(index);
+    if (!wholeRow) {
+        place.whole = place.cell;
+        return place;
+    }
+    const int columns = index.model()->columnCount(index.parent());
+    for (int c = 0; place.cell.isEmpty() && c < columns; ++c)
+        place.cell = reveal(index.siblingAtColumn(c));
+    for (int c = 0; c < columns; ++c) {
+        const QRect cell = view->visualRect(index.siblingAtColumn(c));
+        if (!cell.isEmpty())
+            place.whole |= cell;
+    }
+    return place;
+}
+
+CommandError noPlaceError()
+{
+    return CommandError(ErrorCode::NotActionable,
+                        QStringLiteral("the item has no place in its view "
+                                       "(is its row or column hidden?)"));
 }
 
 } // namespace
@@ -708,17 +676,24 @@ QVariantMap WidgetBackend::itemRect(QObject *object, const QVariantMap &params,
                                     ObjectRegistry &registry)
 {
     QAbstractItemView *view = asView(object);
-    const QModelIndex index = findIndex(view, params);
+    const QModelIndex index = findIndex(view, params, registry);
 
-    // Scrolling first is not optional: visualRect() of an off-screen row is empty, so a click
-    // computed from it would land on whatever happens to occupy that corner of the viewport.
-    view->scrollTo(index, QAbstractItemView::EnsureVisible);
-    const QRect rect = view->visualRect(index);
+    // The handle keeps what was asked for, because that is what it goes on meaning: a row found
+    // by its text, a row at a position, or -- given a column -- one cell.
+    const QString scope = params.value(QStringLiteral("handle")).toString();
+    const QVariant text = params.value(QStringLiteral("text"));
+    const QVariant column = params.value(QStringLiteral("column"));
+    QString handle;
+    if (text.isValid() && !text.isNull()) {
+        handle = registry.items().withText(scope, text.toString(), wantsContaining(params), index);
+    } else {
+        const bool wholeRow = !column.isValid() || column.isNull();
+        handle = ItemHandles::at(scope, index.row(), wholeRow ? -1 : index.column());
+    }
+    const QRect rect = placeOf(view, index, ItemHandles::isRow(handle)).whole;
 
     QVariantMap out;
-    out.insert(QStringLiteral("handle"),
-               registry.handleFor(view) + ItemSeparator + rowChain(index)
-                   + ItemSeparator + QString::number(index.column()));
+    out.insert(QStringLiteral("handle"), handle);
     out.insert(QStringLiteral("row"), index.row());
     out.insert(QStringLiteral("column"), index.column());
     out.insert(QStringLiteral("text"), index.data(Qt::DisplayRole).toString());
@@ -727,22 +702,102 @@ QVariantMap WidgetBackend::itemRect(QObject *object, const QVariantMap &params,
     return out;
 }
 
-bool WidgetBackend::interactionPointFor(QObject *object, const QString &handle, QPoint *out)
+bool WidgetBackend::interactionPointFor(QObject *object, const QString &handle,
+                                        const ObjectRegistry &registry, const QVariant &pos,
+                                        QPoint *out)
 {
-    auto *view = qobject_cast<QAbstractItemView *>(object);
-    if (view) {
-        const QModelIndex index = indexFromHandle(view, handle);
-        if (index.isValid()) {
-            view->scrollTo(index, QAbstractItemView::EnsureVisible);
-            const QRect rect = view->visualRect(index);
-            if (rect.isValid()) {
-                // Mapped out of the viewport, because that is the widget events are sent to.
-                *out = view->viewport()->mapTo(view, rect.center());
-                return true;
-            }
-        }
+    const bool named = pos.isValid() && !pos.isNull();
+    const QVariantList xy = pos.toList();
+    const QPoint offset(xy.value(0).toInt(), xy.value(1).toInt());
+
+    const QModelIndex index = registry.item(handle);
+    if (!index.isValid()) {
+        if (!named)
+            return interactionPoint(object, out);
+        *out = offset;
+        return true;
     }
-    return interactionPoint(object, out);
+
+    // Never the view's own centre, or a point counted from the view's corner: what is there is
+    // another row, and the click used to select it.
+    QAbstractItemView *view = asView(object);
+    const ItemPlace place = placeOf(view, index, ItemHandles::isRow(handle));
+    if (place.whole.isEmpty())
+        throw noPlaceError();
+    // The middle of what shows, since the middle of a cell wider than the view lies outside it.
+    const QRect shown = view->viewport()->rect();
+    const QPoint point = named ? place.whole.topLeft() + offset : (place.cell & shown).center();
+    if (!(place.whole & shown).contains(point)) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("the item does not show at (%1, %2) from its corner; it "
+                                          "is %3 x %4")
+                               .arg(point.x() - place.whole.x())
+                               .arg(point.y() - place.whole.y())
+                               .arg(place.whole.width())
+                               .arg(place.whole.height()));
+    }
+    // Mapped out of the viewport, because the view is the widget the point is given to.
+    *out = view->viewport()->mapTo(view, point);
+    return true;
+}
+
+bool WidgetBackend::pointWithoutScrolling(QObject *object, const QString &handle,
+                                          const ObjectRegistry &registry, QPoint *out)
+{
+    const QModelIndex index = registry.item(handle);
+    if (!index.isValid())
+        return interactionPoint(object, out);
+    QAbstractItemView *view = asView(object);
+    const ItemPlace place = placeOf(view, index, ItemHandles::isRow(handle), false);
+    const QRect shown = place.cell & view->viewport()->rect();
+    *out = view->viewport()->mapTo(view, shown.center());
+    return !shown.isEmpty();
+}
+
+QRect WidgetBackend::shownItem(QObject *object, const QString &handle,
+                               const ObjectRegistry &registry)
+{
+    QAbstractItemView *view = asView(object);
+    const QRect whole =
+        placeOf(view, registry.item(handle), ItemHandles::isRow(handle)).whole;
+    const QRect shown = whole & view->viewport()->rect();
+    if (shown.isEmpty())
+        throw noPlaceError();
+    return shown;
+}
+
+QList<QObject *> WidgetBackend::itemWidgets(QObject *object, const QString &handle,
+                                            const ObjectRegistry &registry)
+{
+    QAbstractItemView *view = asView(object);
+    const QModelIndex item = registry.item(handle);
+    // Nearly every view has none, and walking a model to find that out would not be free.
+    const QObjectList inView = view->viewport()->children();
+    auto left = std::count_if(inView.cbegin(), inView.cend(),
+                              [](const QObject *child) { return child->isWidgetType(); });
+
+    QList<QObject *> widgets;
+    const auto collect = [&](const QModelIndex &cell) {
+        if (QWidget *widget = view->indexWidget(cell)) {
+            widgets.append(widget);
+            --left;
+        }
+    };
+    if (!ItemHandles::isRow(handle)) {
+        collect(item);
+        return widgets;
+    }
+    // The row, then the rows beneath it: chaining off a row is the way down a tree.
+    QList<QModelIndex> rows{item.siblingAtColumn(0)};
+    while (!rows.isEmpty() && left > 0) {
+        const QModelIndex row = rows.takeFirst();
+        const QAbstractItemModel *model = row.model();
+        for (int c = 0; c < model->columnCount(row.parent()); ++c)
+            collect(row.siblingAtColumn(c));
+        for (int r = model->rowCount(row) - 1; r >= 0; --r)
+            rows.prepend(model->index(r, 0, row));
+    }
+    return widgets;
 }
 
 namespace {
@@ -834,7 +889,8 @@ QString nothingShowsProblem(QWidget *widget, QWidget *cutBy)
 
 } // namespace
 
-QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle, QWidget **topLevel)
+QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle,
+                                     const ObjectRegistry &registry, QWidget **topLevel)
 {
     auto *widget = qobject_cast<QWidget *>(object);
     if (!widget) {
@@ -853,24 +909,17 @@ QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle, QWi
     if ((*topLevel)->isMinimized())
         throw unseen(QStringLiteral("the widget's window is minimized"));
 
-    // A composite handle names a cell, so highlight the cell and never the view instead: a box
-    // around the view for a row that is gone would say the row is there.
+    // The handle of a row or a cell marks that item and never the view instead: a box around the
+    // view for a row that is gone would say the row is there.
     QWidget *drawnIn = widget;
     QRect rect = widget->rect();
-    auto *view = qobject_cast<QAbstractItemView *>(widget);
-    if (view && splitItemHandle(handle, nullptr, nullptr, nullptr)) {
-        const QModelIndex index = indexFromHandle(view, handle);
-        if (!index.isValid()) {
-            throw CommandError(ErrorCode::Stale,
-                               QStringLiteral("the item is no longer in the view"));
-        }
-        view->scrollTo(index, QAbstractItemView::EnsureVisible);
+    const QModelIndex index = registry.item(handle);
+    if (index.isValid()) {
+        QAbstractItemView *view = asView(object);
         drawnIn = view->viewport();
-        rect = view->visualRect(index);
-        if (rect.isEmpty()) {
-            throw unseen(QStringLiteral("the item has no place in its view "
-                                        "(is its row or column hidden?)"));
-        }
+        rect = placeOf(view, index, ItemHandles::isRow(handle)).whole;
+        if (rect.isEmpty())
+            throw noPlaceError();
     }
     if (rect.isEmpty())
         throw unseen(QStringLiteral("widget has zero size"));
@@ -885,15 +934,12 @@ QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle, QWi
 QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,
                                         ObjectRegistry &registry)
 {
-    auto *view = qobject_cast<QAbstractItemView *>(object);
-    if (!view)
-        return describe(object, registry);
-    const QModelIndex index = indexFromHandle(view, handle);
+    const QModelIndex index = registry.item(handle);
     if (!index.isValid())
         return describe(object, registry);
 
-    view->scrollTo(index, QAbstractItemView::EnsureVisible);
-    const QRect rect = view->visualRect(index);
+    QAbstractItemView *view = asView(object);
+    const QRect rect = placeOf(view, index, ItemHandles::isRow(handle)).whole;
 
     QVariantMap info;
     info.insert(QStringLiteral("handle"), handle);
@@ -904,7 +950,7 @@ QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,
     info.insert(QStringLiteral("column"), index.column());
     info.insert(QStringLiteral("geometry"),
                 QVariantList{rect.x(), rect.y(), rect.width(), rect.height()});
-    // A cell counts as visible only when the view is showing and the cell is inside the viewport.
+    // An item counts as visible only when the view is showing and it is inside the viewport.
     info.insert(QStringLiteral("visible"),
                 view->isVisible() && view->viewport()->rect().intersects(rect));
     info.insert(QStringLiteral("enabled"),
@@ -945,12 +991,13 @@ int WidgetBackend::comboEntry(QComboBox *combo, const QVariantMap &params)
     return target;
 }
 
-QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params)
+QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params,
+                                      const ObjectRegistry &registry)
 {
     // Combo boxes never reach this: the dispatcher routes them to the popup-clicking walker,
     // because their view only exists while the popup is open.
     QAbstractItemView *view = asView(object);
-    const QModelIndex index = findIndex(view, params);
+    const QModelIndex index = findIndex(view, params, registry);
     if (!index.flags().testFlag(Qt::ItemIsEnabled)) {
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("the item at row %1 is disabled").arg(index.row()));

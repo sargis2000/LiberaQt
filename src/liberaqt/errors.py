@@ -135,9 +135,9 @@ class AmbiguousSelectorError(SelectorError):
 
 
 class StaleObjectError(SelectorError):
-    """The handle refers to an object that has since been destroyed."""
+    """What this refers to has gone: a destroyed object, or a row its view no longer has."""
 
-    hint = "The object was destroyed. Re-resolve the locator instead of caching handles."
+    hint = "It was there when it was located and has gone since. Locate it again."
 
 
 class NotActionableError(LiberaQtError):
