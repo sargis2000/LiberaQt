@@ -24,11 +24,11 @@ from __future__ import annotations
 
 import glob
 import os
-import shutil
 import time
 from pathlib import Path
 
 import pytest
+from libero_ui import clear_projects, main_window
 
 from liberaqt import LiberaQt, LiberaQtError
 
@@ -70,8 +70,7 @@ def _libero() -> str:
 @pytest.fixture(scope="module")
 def canvas():
     """A SmartDesign canvas, reached through a freshly created project."""
-    shutil.rmtree(PROJECT_DIR, ignore_errors=True)
-    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    clear_projects(PROJECT_DIR)
 
     with LiberaQt(default_timeout=20.0) as lq:
         app = lq.launch(_libero(), timeout=240.0, object_map=OBJECTS)
@@ -85,7 +84,7 @@ def canvas():
         time.sleep(2)
 
         def main():
-            return next(w for w in app.windows if w.title.startswith("Libero"))
+            return main_window(app)
 
         main().menu("Project > New Project").trigger()
         time.sleep(4)
@@ -115,8 +114,7 @@ def canvas():
         app.wait_for_idle(timeout=90.0)
         time.sleep(8)
 
-        win = next(w for w in app.windows if w.title.startswith("Libero"))
-        yield win.locator(CANVAS).first
+        yield main().locator(CANVAS).first
 
 
 # ------------------------------------------------------------------ nothing to select

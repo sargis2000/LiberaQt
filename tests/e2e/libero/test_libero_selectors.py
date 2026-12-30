@@ -25,6 +25,7 @@ import io
 from pathlib import Path
 
 import pytest
+from libero_ui import main_window
 
 from liberaqt import LiberaQt, LiberaQtError
 
@@ -76,7 +77,7 @@ def libero_win():
             pass
         app.wait_for_window(title="Libero", timeout=120.0)
         app.wait_for_idle(timeout=60.0)
-        yield next(w for w in app.windows if w.title.startswith("Libero"))
+        yield main_window(app)
 
 
 def test_the_agent_loaded_on_this_abi_at_all(libero_win):

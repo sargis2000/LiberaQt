@@ -46,9 +46,16 @@ create_component:
   error: "QLabel#errorLabel"
   ok: "QPushButton[text='OK']"
 
-# coreconfig.exe's window, in its own process: reached through the child agent's object map.
+# A core's configurator: coreconfig.exe's window, reached through the child agent's object map, or
+# a window inside Libero (MIV_ESS).
 configurator:
   ok: "QPushButton[text='OK']"
+
+# Chip Oscillators' configurator. Every oscillator is off at first, and its title is the tick-box
+# that turns it on. This one is on the chip, so it needs no crystal and no pin.
+oscillators:
+  rc_50mhz: "QGroupBox#use_rcosc_50"
+  rc_50mhz_to_fabric: "QCheckBox#rcosc_50_fab"
 
 # The Log tab of the Message dock. Four of these exist, one per filter tab; the first holds every
 # message.

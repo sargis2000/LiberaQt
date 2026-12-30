@@ -24,12 +24,12 @@ from __future__ import annotations
 
 import glob
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
+from libero_ui import clear_projects, main_window, titled
 
 from liberaqt import LiberaQt, LiberaQtError
 from liberaqt.nlview import NLVIEW_CLASS, NlviewCanvas
@@ -71,8 +71,7 @@ def _libero() -> str:
 @pytest.fixture(scope="module")
 def canvas():
     """A SmartDesign with one core on it, wrapped as an NLview canvas."""
-    shutil.rmtree(PROJECT_DIR, ignore_errors=True)
-    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    clear_projects(PROJECT_DIR)
     child_pid = None
 
     with LiberaQt(default_timeout=20.0) as lq:
@@ -87,7 +86,7 @@ def canvas():
         time.sleep(2)
 
         def main():
-            return next(w for w in app.windows if w.title.startswith("Libero"))
+            return main_window(app)
 
         main().menu("Project > New Project").trigger()
         time.sleep(4)
@@ -133,7 +132,7 @@ def canvas():
         win.locator("Idedock::CoresViewImpl").first.row(has_text=CORE) \
            .context_menu("Instantiate in top_sd", timeout=0)
         time.sleep(6)
-        if "Create Component" in [w.title for w in app.windows]:
+        if "Create Component" in [title for title, _ in titled(app)]:
             dialog = app.window(title="Create Component")
             field = dialog.locator("QLineEdit#componentName")
             field.click()
@@ -166,7 +165,7 @@ def canvas():
         time.sleep(5)
 
         try:
-            yield NlviewCanvas.find(next(w for w in app.windows if w.title.startswith("Libero")))
+            yield NlviewCanvas.find(main())
         finally:
             if child_pid is not None:
                 subprocess.run(["taskkill", "/PID", str(child_pid), "/F"],

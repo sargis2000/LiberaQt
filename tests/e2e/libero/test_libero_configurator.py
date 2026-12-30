@@ -25,12 +25,12 @@ from __future__ import annotations
 
 import glob
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
+from libero_ui import clear_projects, main_window
 
 from liberaqt import LiberaQt, LiberaQtError
 
@@ -78,8 +78,7 @@ def configured():
     Yields ``(app, child, endpoint)``: the Libero application, the attached configurator, and the
     endpoint the child published.
     """
-    shutil.rmtree(PROJECT_DIR, ignore_errors=True)
-    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    clear_projects(PROJECT_DIR)
     child_pid = None
 
     with LiberaQt(default_timeout=20.0) as lq:
@@ -94,7 +93,7 @@ def configured():
         time.sleep(2)
 
         def main():
-            return next(w for w in app.windows if w.title.startswith("Libero"))
+            return main_window(app)
 
         main().menu("Project > New Project").trigger()
         time.sleep(4)

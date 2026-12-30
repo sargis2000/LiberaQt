@@ -22,8 +22,8 @@ Measured on Libero SoC 2026.1, part `M2S005-1TQ144`, with a base-features-only l
 | `test_libero_configurator.py` | yes | minutes | `coreconfig.exe`, a child process with its own agent |
 | `test_libero_smarttime.py` | yes | minutes | `smartsta.exe`, a **64-bit** child of a 32-bit parent |
 | `test_libero_nlview.py` | yes | minutes | The schematic read through NLview's command language |
-| `test_libero_synthesis.py` | yes | ~75 s | New project, SmartDesign, import HDL, synthesise |
-| `test_libero_cores.py` | yes | ~36 min | The census: every Catalog core in the vault |
+| `test_libero_synthesis.py` | yes | ~85 s | New project, SmartDesign, import HDL, synthesise, and no crash on closing |
+| `test_libero_cores.py` | yes | 35 to 43 min | The census: every Catalog core in the vault |
 
 ```bash
 python -m pytest tests/e2e -m "libero and not writes_disk"   # the read-only set
@@ -36,6 +36,10 @@ A command naming `tests/e2e/libero` is `ask` in `.claude/settings.json` (a `-m` 
 projects under `C:\Users\Public\lqt_*`. Run one only when the task calls for it, and say which.
 A Libero module needs the `_asked_for_by_path` backstop fixture (`pytest-internals` says why);
 copy it from an existing module, and `tests/unit/test_tree_layout.py` checks it is there.
+
+**Someone may have a Libero open.** Look for one before a run, never end one you did not start, and
+clear old projects with `clear_projects(folder)`, which leaves alone whatever is open in a Libero.
+The census used to empty its folder, the project someone had open in it included.
 
 ## Build on `libero_ui.py`
 
@@ -59,6 +63,11 @@ own helpers. Selectors that name Libero's widgets live in `tests/e2e/libero/obje
   restores both for its inner run; anything new that starts Libero in a subprocess must too.
 - **What is on screen right after launch varies**: a splash screen, a `QRollEffect`, the update
   prompt. Assert what a tool must do whatever it finds, never which window it found first.
+- **Windows come and go while Libero works, and they are listed before the main one.** Use
+  `main_window(app)`, which knows it by its title, and `titled(app)` to list windows: it passes over
+  one that closes while it is being asked. A plain search for "the window with a menu bar" met the
+  "Generating..." window (`Aqwidget::AqProgressBar`), which is there only while a core is made; its
+  handle was stale one command later, and MIV_ESS failed in two runs of three.
 - **Libero remembers its layout across sessions**, dock tabs included, so bring a tab to the
   front with `show_tab` every time, and put back any dock you toggle (`test_libero_app.py` does).
 - Libero writes nothing to stdout or stderr: `app.logs` is empty. Its log is the Log dock
@@ -89,8 +98,9 @@ own helpers. Selectors that name Libero's widgets live in `tests/e2e/libero/obje
   Aim with NLview's `bbox`, confirm with `search`/`selection`, right-click with
   `context_menu(position=...)`. Promote to Top Level is a *pin's* entry; delete is the instance's
   menu entry (Ctrl+A and Delete do nothing). `libero_ui.py`'s docstring has the rest.
-- **Two right-clicks at one spot are a double-click**, which runs a Catalog row's default action;
-  the page objects pace them with `Pacer`.
+- **Two clicks at one spot are two clicks** since the agent stamps every command's first press
+  later than the last (`input-model`). They used to arrive as a double-click, which runs a Catalog
+  row's default action. A double-click is asked for with `double_click()`.
 - **Help goes around Qt**: `base.dll` calls `ShellExecuteA`, so `capture_urls` relies on the
   import-table patch in `url_capture.cpp`. The Start Page's links go through `QDesktopServices`.
 
@@ -100,6 +110,9 @@ own helpers. Selectors that name Libero's widgets live in `tests/e2e/libero/obje
   `app.windows` never shows it. `app.wait_for_child_agent()` then `app.attach_child()`. It
   outlives Libero, so tear it down explicitly. Some configurators are not Qt programs at all
   (CoreDDS, CoreFIFO, CoreFFT): `UnsupportedCore`, not a failure.
+- **MIV_ESS's configurator is a window inside Libero.** `_await_configurator` looks for both, a
+  child and `configurator_window(app)`, and hands either back as a `Configurator`: the application
+  to talk to, its window, and how to tell that it has closed.
 - **SmartTime is `smartsta.exe` from `Designer/bin64/`, 64-bit.** It needs the 64-bit agent
   beside the 32-bit one, which is why plugin keys carry the bitness. Libero also runs a second,
   headless `smartsta.exe` as its timing engine; do not attach to that one.
@@ -110,10 +123,19 @@ own helpers. Selectors that name Libero's widgets live in `tests/e2e/libero/obje
 
 `test_libero_cores.py` gives every core a row (pass, fail with step and root cause, unsupported,
 unlicensed, duplicate, not in vault) and writes them to `<project>_cores.json` after every core.
-Last full run: 266 rows, 220 pass, 5 fail, 6 unlicensed, 9 unsupported, 26 not in the vault.
+Last full run (30 December 2026): 266 rows, 222 pass, none fails, 9 unlicensed, 9 unsupported, 26
+not in the vault. So a row that fails now is news, about the page objects or the agent first.
 
 - **Unlicensed is not failed.** After a configurator's OK, a modal "Warning" about an
-  "unavailable HDL license" means this machine's license, not a defect (`Unlicensed`).
+  "unavailable HDL license" means this machine's license, not a defect (`Unlicensed`). Three cores
+  (CoreCIC, CoreRSDEC, CoreRSENC) say nothing at all: they are offered as RTL only, and without the
+  license their configurator is not in the vault. `unlicensed_configurator()` reads that from the
+  core's description.
+- **A core may need something chosen before OK.** Every oscillator of Chip Oscillators is off at
+  first, and none of them is an error. `CHOICES` names what to tick, as entries of `objects.yaml`.
+- **"Libero's defect" has been our mistake before.** MIV_ESS and Chip Oscillators stood in
+  `LIBERO_DEFECTS.md` for weeks; one opens its configurator where nobody looked, the other wants a
+  choice made. Before an `LD-n` entry, do the same steps by hand.
 - **Slow is not failed.** CoreAXI4Interconnect took 50 s in one run and 78 s in the next; size
   timeouts for the slowest core measured and record per-step seconds, so slowness is a number.
 - **Libero is 32-bit and can run out of memory** over a long run (LD-3). The census records memory

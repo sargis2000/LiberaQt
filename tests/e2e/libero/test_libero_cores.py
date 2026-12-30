@@ -53,8 +53,8 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import time
+import traceback
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -65,6 +65,7 @@ from libero_ui import (
     Unlicensed,
     UnsupportedCore,
     children,
+    clear_projects,
     kill,
     memory_mb,
     say,
@@ -264,6 +265,16 @@ def _session(lq: LiberaQt, number: int):
     return libero, project.new_smartdesign(SMARTDESIGN)
 
 
+def _where(exc: BaseException) -> str:
+    """The line of the page objects an error nobody expected came from.
+
+    One census reported a handle that had gone, from a step that asks for dozens, and nothing to
+    tell which.
+    """
+    ours = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename.endswith("_ui.py")]
+    return f"{ours[-1].name}, line {ours[-1].lineno}: {ours[-1].line}" if ours else "in the test"
+
+
 def _run_core(libero: LiberoApp, design, core, result: CoreResult, download: bool) -> None:
     """Download if allowed, instantiate, promote every pin, generate; fills in ``result``.
 
@@ -302,7 +313,7 @@ def _run_core(libero: LiberoApp, design, core, result: CoreResult, download: boo
     except LiberoStepError as failed:
         result.outcome, result.step, result.reason = "fail", failed.step, failed.reason
     except (LiberaQtError, AssertionError) as exc:
-        result.outcome, result.reason = "fail", say(exc)
+        result.outcome, result.reason = "fail", f"{say(exc)} ({_where(exc)})"
     finally:
         if current:
             result.steps[current] = round(time.monotonic() - began, 1)
@@ -312,11 +323,7 @@ def _run_core(libero: LiberoApp, design, core, result: CoreResult, download: boo
 def test_every_core_downloads_instantiates_promotes_and_generates():
     """Every core the Catalog lists goes through a SmartDesign that then generates cleanly."""
     LiberoApp.executable()      # skips now, before anything is written, when Libero is absent
-    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
-    # Earlier runs' projects go; their reports stay, since a census takes hours to repeat.
-    for old in PROJECT_DIR.iterdir():
-        if old.is_dir():
-            shutil.rmtree(old, ignore_errors=True)
+    clear_projects(PROJECT_DIR)
     report = PROJECT_DIR / f"{PROJECT_NAME}_cores.json"
     wanted = [p.strip().lower() for p in os.environ.get(CORES_ENV, "").split(",") if p.strip()]
     download = os.environ.get(DOWNLOAD_ENV, "") == "1"
@@ -377,8 +384,9 @@ def test_every_core_downloads_instantiates_promotes_and_generates():
                     # and give the core one more chance there before calling it a failure.
                     exits.append(f"during {core.name} {core.version} [{result.step}], core "
                                  f"{in_session} of session {sessions}; Libero last used "
-                                 f"{results[-1].libero_mb if results else 0} MB")
-                    print(f"  ----  Libero exited during {core.name}; relaunching")
+                                 f"{results[-1].libero_mb if results else 0} MB; "
+                                 f"{libero.ending()}")
+                    print(f"  ----  Libero exited {exits[-1]}; relaunching")
                     libero.reap(set())
                     sessions += 1
                     libero, design = _session(lq, sessions)

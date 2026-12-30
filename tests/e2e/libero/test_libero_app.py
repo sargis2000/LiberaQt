@@ -221,15 +221,7 @@ def test_a_dropped_connection_can_be_picked_up_again(libero):
     app = libero.app
     port, token = app._session.transport.port, app.token
     app._session.transport.close()
-    again = None
-    deadline = time.monotonic() + 15.0
-    while again is None:
-        try:
-            again = libero.lq.connect(port, token=token)
-        except (LiberaQtError, OSError):
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.5)
+    again = libero.lq.connect(port, token=token)
     assert any(w.title.startswith("Libero") for w in again.windows)
     libero.launched, libero.app = app, again      # kill() needs the process, which `app` owns
 

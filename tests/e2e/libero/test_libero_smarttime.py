@@ -52,12 +52,12 @@ from __future__ import annotations
 
 import glob
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
+from libero_ui import clear_projects, main_window
 
 from liberaqt import LiberaQt, LiberaQtError
 
@@ -190,8 +190,7 @@ def smarttime():
     Yields:
         A ``(app, pid)`` pair: the Libero application, and SmartTime's process id or None.
     """
-    shutil.rmtree(PROJECT_DIR, ignore_errors=True)
-    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    clear_projects(PROJECT_DIR)
     hdl_file = PROJECT_DIR / f"{HDL_MODULE}.v"
     hdl_file.write_text(VERILOG, encoding="utf-8")
     smarttime_pid = None
@@ -208,7 +207,7 @@ def smarttime():
         time.sleep(2)
 
         def main():
-            return next(w for w in app.windows if w.title.startswith("Libero"))
+            return main_window(app)
 
         # ---- new project -------------------------------------------------------------------
         main().menu("Project > New Project").trigger()

@@ -14,13 +14,17 @@ defect), **not a defect**, **reported** (sent to Microchip).
 
 ## LD-1 CoreCIC 2.3.102: instantiating does nothing, and says nothing
 
-**Status:** open. Probably a license limit, but Libero gives no message at all.
+**Status:** license, reviewed. That Libero gives no message at all is all that is left of it.
 
-**Same symptom in census run `cores_16836`:** CoreRSDEC 4.1.104, CoreRSENC 3.6.101 and MIV_ESS
-2.0.200: no configurator, no dialog, no Log line and no component within 60 s. Not yet checked
-whether these have the same cause as CoreCIC. (SmartFusion2 MSS 1.1.500 failed the same way in that
-run, but for a different reason: its configurator opens as a design tab inside Libero, which the
-census now reports as unsupported.)
+**The same for** CoreRSDEC 4.1.104 and CoreRSENC 3.6.101: no configurator, no dialog, no Log line
+and no component within 60 s. Of the 212 core versions in the vault, these three are the only ones
+offered as RTL alone with a configurator that is not there.
+
+**Not the same, and no defect: MIV_ESS 2.0.200.** It was listed here because the census saw nothing
+open. Its configurator does open, as a window inside Libero instead of a program of its own, and
+the census looked for programs only. It drives that window now, and MIV_ESS passes. (SmartFusion2
+MSS 1.1.500 failed the same way: its configurator opens as a design tab inside Libero, which the
+census reports as unsupported.)
 
 **Steps:** Catalog > CoreCIC > right-click > *Instantiate in top_sd* > *Create Component* proposes
 `CORECIC_C0` > OK.
@@ -41,7 +45,8 @@ nothing).
   `tgi/executables/windows/CoreCICConfigurator.exe`, was never unpacked. For comparison, CoreDDS's
   folder holds `CoreDDSConfigurator.exe`, and CoreDDS's configurator does open.
 
-**Census outcome:** `fail` at step `configure`.
+**Census outcome:** `unlicensed`, which does not fail the test. `unlicensed_configurator()` in
+`libero_ui.py` reads it from the core's description in the vault.
 
 ---
 
@@ -80,9 +85,9 @@ is a license.
 
 ---
 
-## LD-3 Libero's memory keeps growing, and it exited once mid-session
+## LD-3 Libero's memory keeps growing, and it exited twice mid-session
 
-**Status:** open. The exit has been seen once; the growth every run.
+**Status:** open. The exit has been seen twice; the growth every run.
 
 **Memory, full run `cores_15704` (266 Catalog rows, 43.5 min, no exit):** Libero's private
 memory went from **252 MB to 1484 MB**. Each core is placed, generated and deleted again, so the
@@ -93,6 +98,13 @@ of its address space. Repeated in the final run `cores_21156` (36 min): from 253
 CoreAXI4SInterconnect 2.0.111. That core passes on its own, and Windows recorded no crash event
 (WER) for the exit.
 
+**And again** in the full run of 29 December 2026, on the 101st core of the session, CoreColDet
+2.0.101, with 776 MB in use. Its configurator had just written `CORECOLDET_C0_work.ixf`, and
+`smartgen.aws`, which comes next, was not written any more. Again there was no crash event, and the
+core passed in the Libero started after it. The census records the exit code since then
+(`libero_exits`), so a third time will say more. The run of the next day, `cores_204`, went through
+all 266 in one session, up to 1526 MB.
+
 **Context:** Libero's private memory grew from about 245 MB to 636 MB over 30 cores in run
 `cores_11240`, which completed without an exit. The census relaunches Libero after an exit,
 retries the core once, and records Libero's memory after every core (`libero_mb` in the JSON).
@@ -101,7 +113,8 @@ retries the core once, and records Libero's memory after every core (`libero_mb`
 
 ## LD-5 Chip Oscillators 2.0.101: the default configuration fails its own design rules check
 
-**Status:** open.
+**Status:** not a defect, reviewed. At least one oscillator has to be chosen before OK, and by
+default none is.
 
 **Steps:** *Instantiate in top_sd* > Create Component (`OSC_C0`) > OK in "Chip Oscillators
 Configurator", leaving every setting at its default.
@@ -111,11 +124,11 @@ Check the log window for more information."* Nothing for `OSC_C0` is written und
 `component/work`. Measured in census run `cores_1252`. Clock Conditioning Circuitry (CCC), the
 core next to it in the Catalog, generates with its defaults.
 
-**Likely cause:** with the default settings no oscillator output is enabled, so the component has
-nothing to check. Unconfirmed: in full run `cores_15704` the Log held no error line to quote,
-so the dialog's text is all Libero gives.
+**Cause:** every oscillator is off by default, so the component has nothing to offer. With "On-chip
+25/50 MHz RC Oscillator" and its "Drives FPGA Fabric" ticked it is generated. The Log has no line
+about it, so the dialog's text is all that Libero says.
 
-**Census outcome:** `fail` at step `generate core`.
+**Census outcome:** `pass`. The census ticks those two (`CHOICES` in `libero_ui.py`).
 
 ---
 

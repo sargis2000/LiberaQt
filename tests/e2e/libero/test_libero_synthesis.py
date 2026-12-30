@@ -33,11 +33,11 @@ Four things learned the hard way, all of them still encoded below:
 """
 
 import os
-import shutil
 import time
 from pathlib import Path
 
 import pytest
+from libero_ui import clear_projects, main_window, titled
 
 from liberaqt import LiberaQt, LiberaQtError
 
@@ -94,9 +94,9 @@ endmodule
 """
 
 
-def _main(app):
-    """Libero's main window, re-resolved each time: its title gains the project path."""
-    return next(w for w in app.windows if w.title.startswith("Libero"))
+def _titles(app):
+    """The titles on screen now, without those of windows closing at this moment."""
+    return [title for title, _window in titled(app)]
 
 
 def _settle(app, seconds=1.5, timeout=60.0):
@@ -151,8 +151,7 @@ def test_libero_synthesises_a_project():
     if not Path(LIBERO).is_file():
         pytest.skip(f"Libero is not installed at {LIBERO}")
 
-    shutil.rmtree(PROJECT_DIR, ignore_errors=True)
-    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    clear_projects(PROJECT_DIR)
     hdl_file = PROJECT_DIR / f"{HDL_MODULE}.v"
     hdl_file.write_text(VERILOG, encoding="utf-8")
 
@@ -175,10 +174,10 @@ def test_libero_synthesises_a_project():
         # A real menu walk: one click opens the menu, the next lands on the entry. The agent
         # queues it, because the wizard is modal and a direct trigger would not return until it
         # closed -- stranding the reply for as long as it was up.
-        _main(app).menu("Project > New Project").trigger()
+        main_window(app).menu("Project > New Project").trigger()
         time.sleep(4)
 
-        titles = [w.title for w in app.windows]
+        titles = _titles(app)
         assert "New project" in titles, f"the wizard did not open: {titles}"
         dlg = app.window(title="New project")
 
@@ -198,30 +197,30 @@ def test_libero_synthesises_a_project():
         dlg.obj("wizard.finish").click()
         _settle(app, 6.0)
 
-        titles = [w.title for w in app.windows]
+        titles = _titles(app)
         assert any(PROJECT_NAME in t for t in titles), f"project was not created: {titles}"
-        assert f"{PROJECT_NAME}.prjx" in _main(app).title
+        assert f"{PROJECT_NAME}.prjx" in main_window(app).title
         assert (PROJECT_DIR / PROJECT_NAME).is_dir()
 
         # ---- create a SmartDesign component ------------------------------------------------
-        _main(app).menu("File > New > SmartDesign").trigger()
+        main_window(app).menu("File > New > SmartDesign").trigger()
         time.sleep(3)
 
-        titles = [w.title for w in app.windows]
+        titles = _titles(app)
         assert "Create New SmartDesign" in titles, titles
         sd = app.window(title="Create New SmartDesign")
         _type_into(sd.obj("smartdesign.component_name"), "top_sd")
         sd.obj("smartdesign.ok").click()
         _settle(app, 4.0)
 
-        assert "Create New SmartDesign" not in [w.title for w in app.windows], \
+        assert "Create New SmartDesign" not in _titles(app), \
             "the SmartDesign dialog did not close"
 
         # ---- import the HDL source ---------------------------------------------------------
-        _main(app).menu("File > Import > HDL Source Files").trigger()
+        main_window(app).menu("File > Import > HDL Source Files").trigger()
         time.sleep(4)
 
-        titles = [w.title for w in app.windows]
+        titles = _titles(app)
         assert "Import Files" in titles, titles
         imp = app.window(title="Import Files")
         name_field = imp.obj("import_files.file_name")
@@ -250,7 +249,7 @@ def test_libero_synthesises_a_project():
         imp.obj("import_files.open").click()
         _settle(app, 5.0)
 
-        assert "Import Files" not in [w.title for w in app.windows], \
+        assert "Import Files" not in _titles(app), \
             "the file dialog did not close"
 
         # What "import" means to Libero: the source is copied under the project's own hdl/.
@@ -263,7 +262,7 @@ def test_libero_synthesises_a_project():
         # until it has been pressed. Set As Root exists only in the context menu, so this is a
         # real right-click and a real click on the entry it opens. Until a root is set Libero
         # refuses to synthesise -- its toolbar tooltip just reads "Please select a root".
-        win = _main(app)
+        win = main_window(app)
         assert _show_dock(win, "Design Hierarchy"), "no tab bar carries a Design Hierarchy tab"
         _settle(app, 2.0)
         win.obj("main.build_hierarchy").click()
@@ -311,3 +310,11 @@ def test_libero_synthesises_a_project():
             f"synthesis produced no netlist within 10 minutes; "
             f"{synthesis_dir} holds {produced[:20] or 'nothing'}"
         )
+
+        # ---- and close it ------------------------------------------------------------------
+        # Libero is still at work on what the synthesis produced. Told to end its event loop now,
+        # with every window open, it crashed each time: Windows' event log had the crashes, and
+        # this test passed. The agent closes its windows first, as a user would. The minute is for
+        # a crash, whose report takes longer to write than close() waits by itself.
+        code = app.close(timeout=60.0)
+        assert code < 0x80000000, f"Libero crashed as it was closed: exit code {code:#x}"

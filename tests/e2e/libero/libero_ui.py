@@ -40,18 +40,24 @@ of it:
 * **Download is the Catalog row's menu entry** for a core that is not in the vault. It runs with
   no dialog and logs "Core '<vlnv>' was successfully downloaded."; the row then offers
   "Instantiate in <design>".
+* **A configurator is a program of its own, or a window inside Libero** (MIV_ESS's). Both are
+  titled "... Configurator", and OK in either has Libero generate the core. While it does, a
+  "Generating..." window may be up; it asks nothing and closes itself.
 * **Some configurators are not Qt programs** (CoreDDS, CoreFIFO, CoreFFT, ...), so no agent can
   press their OK, and the SmartFusion2 MSS's is a design of its own, opened in a second tab
   inside Libero. :class:`UnsupportedCore` says so rather than calling either a failure. That
   second tab stays in front, which is why :attr:`SmartDesign.canvas` picks its canvas by name.
+* **Some cores must have something chosen in their configurator.** Every oscillator of Chip
+  Oscillators is off at first, and a component with none fails its design rules check.
+  :data:`CHOICES` names what to tick.
 * **Some cores are not covered by this machine's license.** After the configurator's OK, Libero
   puts up a modal "Warning" about an "unavailable HDL license" and waits on it; answered Yes, it
   switches the core to the best license available, and where none can generate it (CorePCIF),
-  answers "Generation of hardware IP core(s) failed". :class:`Unlicensed` says so.
+  answers "Generation of hardware IP core(s) failed". For a core whose configurator needs the
+  license as well (CoreCIC), Libero does nothing at all, and says nothing.
+  :class:`Unlicensed` says so for both.
 * **Some cores are slow.** CoreAXI4Interconnect 3.0.130 took 50 s in one run and 78 s in the
   next; the timeouts are sized for the slowest core measured, not the typical one.
-* **Two right-clicks at one spot are a double-click**, which runs a Catalog row's default
-  action, so right-clicks on the Catalog are paced one double-click interval apart.
 """
 
 from __future__ import annotations
@@ -59,9 +65,13 @@ from __future__ import annotations
 import ctypes
 import functools
 import glob
+import io
 import re
+import shutil
 import subprocess
 import time
+import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,14 +82,19 @@ from liberaqt import (
     IdleTimeoutError,
     LiberaQt,
     LiberaQtError,
+    LiberaQtTimeoutError,
     NotActionableError,
     ObjectNotFoundError,
     StaleObjectError,
 )
 from liberaqt.agent_registry import inspect_binary
+from liberaqt.application import Application
 from liberaqt.nlview import NLVIEW_CLASS, NlviewCanvas, parse_result
+from liberaqt.window import Window
 
 LIBERO_GLOB = "C:/Microchip/Libero_SoC_*/Libero_SoC/Designer/bin/libero.exe"
+#: The IP vault: a folder per core version, as ``<vendor>/<library>/<name>/<version>``.
+VAULT = Path("C:/Microchip/Common/vault/Components")
 OBJECTS = str(Path(__file__).with_name("objects.yaml"))
 
 #: How `qt_verdict` names a binary with no Qt in it.
@@ -110,6 +125,16 @@ class Unlicensed(LiberoStepError):
 #: What Libero's modal "Warning" says, right after a configurator's OK, when the core is
 #: configured with an HDL license this machine does not have. Nothing is generated while it is up.
 LICENSE_WARNING = "unavailable HDL license"
+
+#: How the window that Libero shows while it generates is titled.
+PROGRESS = "Generating"
+
+#: What must be ticked in a core's configurator before its OK can generate anything, by the
+#: core's name in the Catalog: entries of objects.yaml, in this order. Every other core is
+#: generated with the settings its configurator proposes.
+CHOICES = {
+    "Chip Oscillators": ("oscillators.rc_50mhz", "oscillators.rc_50mhz_to_fabric"),
+}
 
 
 def root_cause(exc: BaseException) -> BaseException:
@@ -154,7 +179,49 @@ def fresh(fn, attempts: int = 3):
             time.sleep(1.0)
 
 
+# ------------------------------------------------------------------ windows
+
+
+def titled(app) -> list[tuple[str, Window]]:
+    """An application's windows that have a title, each with it. Popups have none.
+
+    One that closes between being listed and being asked its title is left out: a window that
+    shows progress does that whenever it likes.
+    """
+    found = []
+    for window in app.windows:
+        try:
+            title = window.title
+        except StaleObjectError:
+            continue
+        if title:
+            found.append((title, window))
+    return found
+
+
+def main_window(app) -> Window:
+    """Libero's main window, looked up each time: its title gains the project path.
+
+    The window that shows Libero generating is listed ahead of it, and once closed under a lookup
+    that was about to ask its title: MIV_ESS failed that way in one census.
+    """
+    return next(window for title, window in titled(app) if title.startswith("Libero"))
+
+
+def configurator_window(app) -> Window | None:
+    """The window of a core's configurator, if one is open in ``app``.
+
+    Most are titled "Configurator"; some carry the core's name in front of it ("Chip Oscillators
+    Configurator", "FAB CCC Configurator"), and the SRAMs say "Configure Micro SRAM".
+    """
+    return next((window for title, window in titled(app)
+                 if "Configur" in title and not title.startswith("Libero")), None)
+
+
 # ------------------------------------------------------------------ processes (Windows)
+
+#: When this run began. No process that was there before it was started by a Libero of this run.
+_RUN_BEGAN = time.time()
 
 
 @functools.cache
@@ -187,6 +254,7 @@ def _toolhelp():
     k32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
     k32.CloseHandle.argtypes = (wintypes.HANDLE,)
     k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
     k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Counters),
                                             wintypes.DWORD)
     return k32, Entry, Counters
@@ -233,9 +301,33 @@ def memory_mb(pid: int) -> int:
         k32.CloseHandle(handle)
 
 
+def started(pid: int) -> float:
+    """When a process started, in seconds since the epoch, or 0 when Windows does not say."""
+    from ctypes import wintypes
+
+    k32, *_ = _toolhelp()
+    handle = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return 0.0
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            return 0.0
+        created = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime    # 100 ns since 1601
+        return created / 1e7 - 11_644_473_600
+    finally:
+        k32.CloseHandle(handle)
+
+
 def children(pid: int) -> dict[int, str]:
-    """Processes started by ``pid``. Windows keeps the parent's id after the parent exits."""
-    return {child: name for child, (parent, name) in processes().items() if parent == pid}
+    """Processes started by ``pid`` in this run, which its tests may end.
+
+    Windows keeps the parent's id after the parent exits, and gives the id to another process
+    later. A program whose parent is long gone can so look like a child of the Libero that has
+    that id now, and is somebody's own. It was there before this run began.
+    """
+    return {child: name for child, (parent, name) in processes().items()
+            if parent == pid and started(child) >= _RUN_BEGAN}
 
 
 def alive(pid: int) -> bool:
@@ -263,8 +355,8 @@ def image_path(pid: int) -> str:
         k32.CloseHandle(handle)
 
 
-def has_window(pid: int) -> bool:
-    """Whether a process has a visible top-level window; asked of Windows directly, at once."""
+def window_titles(pid: int) -> list[str]:
+    """The titles of a process's visible top-level windows; asked of Windows directly, at once."""
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
@@ -275,18 +367,13 @@ def has_window(pid: int) -> bool:
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         if owner.value == pid and user32.IsWindowVisible(hwnd):
-            found.append(hwnd)
-            return False                # stop enumerating
+            text = ctypes.create_unicode_buffer(1024)
+            user32.GetWindowTextW(hwnd, text, len(text))
+            found.append(text.value)
         return True
 
     user32.EnumWindows(each, 0)
-    return bool(found)
-
-
-def window_title(pid: int) -> str:
-    script = f"(Get-Process -Id {pid} -ErrorAction SilentlyContinue).MainWindowTitle"
-    return subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                          capture_output=True, text=True, check=False).stdout.strip()
+    return found
 
 
 def qt_verdict(exe: str) -> str:
@@ -307,27 +394,33 @@ def describe(pids: dict[int, str]) -> str:
             said.append(f"{name} (pid {pid}, already exited)")
             continue
         verdict = qt_verdict(image_path(pid))
-        said.append(f"{name} (pid {pid}, window {window_title(pid)!r}"
+        title = next(filter(None, window_titles(pid)), "")
+        said.append(f"{name} (pid {pid}, window {title!r}"
                     + (f"; {verdict})" if verdict else ")"))
     return ", ".join(said) or "nothing"
 
 
-class Pacer:
-    """Keeps consecutive right-clicks one double-click interval apart.
+# ------------------------------------------------------------------ project folders
 
-    The second of two presses at one spot within the interval is a double-click, whatever the
-    button, and a Catalog row's double-click runs its default action.
+
+def is_open_in_libero(project: Path) -> bool:
+    """Whether a Libero that is running has this project open, by what its title bar says."""
+    inside = f"{project}\\".lower()
+    return any(inside in title.lower() for pid, (_, image) in processes().items()
+               if image.lower() == "libero.exe" for title in window_titles(pid))
+
+
+def clear_projects(folder: Path) -> None:
+    """Make ``folder`` ready for a run: there, and without the projects of earlier runs.
+
+    A project that a running Libero has open stays, whoever started that Libero: a person
+    looking at what a run left behind, or another run working in it. Files stay too, which is
+    where the census keeps its reports.
     """
-
-    def __init__(self):
-        self.interval = ctypes.windll.user32.GetDoubleClickTime() / 1000.0 + 0.1
-        self.last = 0.0
-
-    def wait(self) -> None:
-        remaining = self.last + self.interval - time.monotonic()
-        if remaining > 0:
-            time.sleep(remaining)
-        self.last = time.monotonic()
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():
+        if old.is_dir() and not is_open_in_libero(old):
+            shutil.rmtree(old, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ the application
@@ -344,7 +437,6 @@ class LiberoApp:
     def __init__(self, lq: LiberaQt, app):
         self.lq = lq
         self.app = app
-        self.pacer = Pacer()
         self._catalog: Catalog | None = None
 
     @staticmethod
@@ -390,10 +482,21 @@ class LiberoApp:
             return False
         return True
 
+    def ending(self) -> str:
+        """What became of a Libero that :meth:`is_alive` says is gone. Ends it if it still runs.
+
+        A crash, an exit of its own accord and a connection lost to a Libero that still runs look
+        the same to a test. A census that recorded only "exited" had nothing to tell them apart by.
+        """
+        ended = poll(lambda: not self.app.is_running, 10.0)
+        code = self.app.close()                     # Libero's own, when it ended by itself
+        return (f"its process ended with code {code:#x}" if ended
+                else "its process still ran, and only the connection was gone")
+
     @property
     def main(self):
-        """The main window, looked up each time: its title gains the project path."""
-        return next(w for w in self.app.windows if w.title.startswith("Libero"))
+        """The main window, as :func:`main_window` finds it."""
+        return main_window(self.app)
 
     # ---- what is on screen
 
@@ -413,9 +516,12 @@ class LiberoApp:
         raise LiberoStepError("tab", f"no visible tab bar carries a {caption!r} tab")
 
     def stray_dialogs(self, expected=()) -> list:
-        """Windows other than the main one and those ``expected``. Popups have no title."""
-        return [w for w in self.app.windows
-                if w.title and not w.title.startswith("Libero") and w.title not in expected]
+        """Windows other than the main one and those ``expected``.
+
+        The window that shows Libero generating is no dialog: it asks nothing, and closes itself.
+        """
+        return [window for title, window in titled(self.app)
+                if not title.startswith(("Libero", PROGRESS)) and title not in expected]
 
     def dismiss(self, window) -> str:
         """Read what a dialog says, then close it by its most cautious button.
@@ -641,18 +747,11 @@ class Catalog:
 
     def menu(self, core: CatalogCore) -> list[str]:
         """What the core's context menu offers, read and closed without choosing."""
-        def read() -> list[str]:
-            self.libero.pacer.wait()
-            # timeout=0: a retry would right-click the same row again, which is a double-click.
-            # `fresh` may still try again: a stale handle fails before anything is clicked.
-            return self.cell(core).context_menu_entries(timeout=0)
-
-        return fresh(read)
+        return fresh(lambda: self.cell(core).context_menu_entries(timeout=0))
 
     def choose(self, core: CatalogCore, entry: str) -> None:
         """Right-click the core and choose ``entry``; returns once the click has landed."""
         def right_click() -> None:
-            self.libero.pacer.wait()
             try:
                 with self.libero.lq.timeout(5.0):
                     self.cell(core).context_menu(entry, timeout=0)
@@ -711,7 +810,53 @@ class Catalog:
         return core
 
 
+def unlicensed_configurator(core: CatalogCore) -> str:
+    """The configurator that the vault's copy of ``core`` is without for want of a license, or "".
+
+    Whatever the license, the vault holds a core's description, which names the program that
+    configures it and the HDL licenses it is offered under. CoreCIC, CoreRSDEC and CoreRSENC are
+    offered as RTL only, and without a license for that the program is not in the vault. Of the
+    212 core versions looked at, those three are the only ones like it.
+    """
+    for folder in VAULT.glob(f"*/*/{core.name}/{core.version}"):
+        try:
+            with zipfile.ZipFile(folder / "pkg" / "core_xml.zip") as package:
+                inner = io.BytesIO(package.read("core_xml_fileset.zip"))
+            with zipfile.ZipFile(inner) as files:
+                text = "\n".join(files.read(name).decode("utf-8", "replace")
+                                 for name in files.namelist())
+        except (OSError, KeyError, zipfile.BadZipFile):
+            continue                    # a core packed some other way says nothing either way
+        program = re.search(r"<spirit:generatorExe>file://\{[^}]*\}/([^<]*)</spirit:generatorExe>"
+                            r"\s*<spirit:apiType>[^<]*</spirit:apiType>"
+                            r"\s*<spirit:group>Configurator,Win32<", text)
+        offered = re.search(r"<spirit:name>Choice_HDL_license</spirit:name>(.*?)</spirit:choice>",
+                            text, re.S | re.I)      # CoreRSENC says Choice_HDL_License
+        if program is None or offered is None:
+            continue
+        name = program.group(1).rpartition("/")[2]
+        licenses = re.findall(r">(\w+)</spirit:enumeration>", offered.group(1))
+        if licenses == ["U"] and not any(folder.rglob(name)):       # U is what it calls RTL
+            return name
+    return ""
+
+
 # ------------------------------------------------------------------ SmartDesign
+
+
+@dataclass
+class Configurator:
+    """A core's configurator, open on screen.
+
+    Attributes:
+        app: The application it belongs to: a child process of its own, or Libero itself.
+        window: Its window.
+        closed: Tells whether it has gone, which is what an OK that was accepted does to it.
+    """
+
+    app: Application
+    window: Window
+    closed: Callable[[], bool]
 
 
 class SmartDesign:
@@ -843,13 +988,15 @@ class SmartDesign:
         """Catalog > "Instantiate in <design>", through the configurator; returns the instance.
 
         A configurable core asks for a component name, then opens its configurator -- its own
-        process, reached through its own agent -- whose OK generates the component: its
-        manifest, ``component/work/<name>/<name>_manifest.txt``, is what proves that. A Macro
-        Library primitive has neither and goes straight onto the canvas. Either way the instance
-        is then read off the canvas.
+        process, reached through its own agent, or a window inside Libero -- whose OK generates
+        the component: its manifest, ``component/work/<name>/<name>_manifest.txt``, is what
+        proves that. The settings it proposes are kept, but for what :data:`CHOICES` says a core
+        cannot do without. A Macro Library primitive has neither and goes straight onto the
+        canvas. Either way the instance is then read off the canvas.
 
         Raises:
             UnsupportedCore: The configurator is not a Qt program.
+            Unlicensed: This machine's license does not cover the core.
             LiberoStepError: Any step went wrong, as measured.
         """
         libero, app = self.libero, self.libero.app
@@ -864,11 +1011,12 @@ class SmartDesign:
         libero.catalog().choose(core, self.instantiate_entry)
 
         def what_happened():
-            if "Create Component" in [w.title for w in app.windows]:
+            if "Create Component" in [title for title, _ in titled(app)]:
                 return "create"
             if set(self.instances()) - before:
                 return "placed"
-            if next((e for e in app.child_agents if e.pid not in seen), None):
+            if next((e for e in app.child_agents if e.pid not in seen), None) \
+                    or configurator_window(app):
                 return "configurator"
             if libero.stray_dialogs():
                 return "dialog"
@@ -886,10 +1034,11 @@ class SmartDesign:
         if happened == "create":
             component = self._name_component()
         if happened in ("create", "configurator"):
-            endpoint = self._await_configurator(component, seen, baseline, designs, began,
-                                                configurator_timeout)
-            if endpoint is not None:
-                self._press_ok(endpoint)
+            configurator = self._await_configurator(core, component, seen, baseline, designs,
+                                                    began, configurator_timeout)
+            if configurator is not None:
+                self._choose(core, configurator)
+                self._press_ok(configurator)
             component = self._await_manifest(component, began, mark, generate_timeout)
 
         expected = component or core.name
@@ -923,7 +1072,7 @@ class SmartDesign:
                 pass
             except LiberaQtError as exc:
                 raise LiberoStepError("create", say(exc)) from None
-        if "Create Component" in [w.title for w in app.windows]:
+        if "Create Component" in [title for title, _ in titled(app)]:
             try:
                 refused = dlg.obj("create_component.error")
                 why = refused.text if refused.is_visible else ""
@@ -942,23 +1091,26 @@ class SmartDesign:
         fresh = [m for m in work.glob("*/*_manifest.txt") if m.stat().st_mtime >= began]
         return fresh[0] if fresh else None
 
-    def _await_configurator(self, component: str, seen: set[int], baseline: set[int],
-                            designs: set[str], began: float, timeout: float):
-        """The configurator's agent, or None when the core had nothing to configure.
+    def _await_configurator(self, core: CatalogCore, component: str, seen: set[int],
+                            baseline: set[int], designs: set[str], began: float,
+                            timeout: float) -> Configurator | None:
+        """The core's configurator, or None when the core had nothing to configure.
 
-        Most cores open a configurator, a child process with an agent of its own. A core with
-        no parameters (CorePCIe_AHBLtoAXI) opens none: Libero generates it as soon as its name
-        is accepted, and the manifest appearing is the answer. And the SmartFusion2 MSS starts
-        no process at all: its configurator is a design of its own, opened in a tab inside
-        Libero.
+        Most cores open one as a child process with an agent of its own; MIV_ESS's is a window
+        inside Libero. A core with no parameters (CorePCIe_AHBLtoAXI) opens none: Libero
+        generates it as soon as its name is accepted, and the manifest appearing is the answer.
+        And the SmartFusion2 MSS starts no process at all: its configurator is a design of its
+        own, opened in a tab inside Libero.
 
         Raises:
             UnsupportedCore: What Libero started instead is not a Qt program, or is a design of
                 its own.
-            LiberoStepError: Neither appeared.
+            Unlicensed: Nothing opened, and nothing can: see :func:`unlicensed_configurator`.
+            LiberoStepError: Nothing appeared.
         """
         libero, app = self.libero, self.libero.app
         verdicts: dict[int, str] = {}
+        patience = time.monotonic() + 10.0      # a configurator takes two or three seconds
 
         def non_qt_window() -> dict[int, str]:
             # A process Libero started with no Qt in it and a window up is a configurator no
@@ -968,7 +1120,7 @@ class SmartDesign:
                     continue
                 if pid not in verdicts:
                     verdicts[pid] = qt_verdict(image_path(pid))
-                if verdicts[pid] == NO_QT and has_window(pid):
+                if verdicts[pid] == NO_QT and window_titles(pid):
                     return {pid: image}
             return {}
 
@@ -978,13 +1130,23 @@ class SmartDesign:
                 return ("agent", agent)
             if self._manifest(component, began):
                 return ("manifest", None)
+            inside = configurator_window(app)
+            if inside is not None:
+                return ("window", inside)
             opened = set(self._canvases()) - designs
             if opened:
                 return ("design", sorted(opened)[0])
             outside = non_qt_window()
-            return ("foreign", outside) if outside else None
+            if outside:
+                return ("foreign", outside)
+            missing = unlicensed_configurator(core) if time.monotonic() > patience else ""
+            return ("unlicensed", missing) if missing else None
 
         found = poll(either, timeout, every=0.5)
+        if found is not None and found[0] == "unlicensed":
+            raise Unlicensed("configure", f"nothing opened: the core is offered as RTL only, and "
+                                          f"without a license for that its configurator, "
+                                          f"{found[1]}, is not in the vault")
         if found is not None and found[0] == "design":
             raise UnsupportedCore("configure", f"its configurator is a design of its own, "
                                                f"{found[1]!r}, opened in a tab inside Libero; "
@@ -992,8 +1154,12 @@ class SmartDesign:
         if found is not None and found[0] == "foreign":
             raise UnsupportedCore("configure", "its configurator is not a Qt program, so no "
                                                f"agent can drive it: {describe(found[1])}")
+        if found is not None and found[0] == "agent":
+            return self._attach(found[1])
+        if found is not None and found[0] == "window":
+            return Configurator(app, found[1], functools.partial(self._has_gone, found[1]))
         if found is not None:
-            return found[1]
+            return None
         spawned = {pid: image for pid, image in children(libero.pid).items()
                    if pid not in baseline and image.lower() != "conhost.exe" and alive(pid)}
         foreign = {pid: image for pid, image in spawned.items()
@@ -1001,49 +1167,66 @@ class SmartDesign:
         if foreign:
             raise UnsupportedCore("configure", "its configurator is not a Qt program, so no "
                                                f"agent can drive it: {describe(foreign)}")
-        raise LiberoStepError("configure", f"neither a configurator agent nor a generated "
-                                           f"component appeared in {timeout:.0f}s; Libero is "
-                                           f"running {describe(spawned)}")
+        raise LiberoStepError("configure", f"neither a configurator nor a generated component "
+                                           f"appeared in {timeout:.0f}s; Libero is running "
+                                           f"{describe(spawned)} and shows "
+                                           f"{[title for title, _ in titled(app)]}")
 
-    def _press_ok(self, endpoint) -> None:
-        """Press OK in the core's configurator, which runs as a child process of its own."""
-        app = self.libero.app
-        child = app.attach_child(endpoint, object_map=OBJECTS)
+    def _attach(self, endpoint) -> Configurator:
+        """The configurator that runs as a child process of its own, once its window is up."""
+        child = self.libero.app.attach_child(endpoint, object_map=OBJECTS)
 
         def window():
-            # Most are titled "Configurator"; some carry the core's name in front of it
-            # ("Chip Oscillators Configurator", "FAB CCC Configurator") and the SRAMs say
-            # "Configure Micro SRAM".
             try:
-                return next((w for w in child.windows if "Configur" in w.title), None)
+                return configurator_window(child)
             except LiberaQtError:
                 return None             # still starting up
 
-        configurator = poll(window, 30.0, every=0.5)
-        if configurator is None:
-            titles = [w.title for w in child.windows]
+        found = poll(window, 30.0, every=0.5)
+        if found is None:
             raise LiberoStepError("configure", f"no '... Configurator' window; the child shows "
-                                               f"{titles}")
-        # Its OK closes the process, which takes the connection down before the reply, as
-        # ConnectionLostError. The process exiting is what says the click worked.
+                                               f"{[title for title, _ in titled(child)]}")
+        return Configurator(child, found, lambda: not alive(endpoint.pid))
+
+    def _has_gone(self, window: Window) -> bool:
+        """Whether a window of Libero's is no longer on screen."""
+        try:
+            return window.resolve() not in {w.resolve() for w in self.libero.app.windows}
+        except LiberaQtTimeoutError:
+            return False                # too busy with what the click started to say
+
+    def _choose(self, core: CatalogCore, configurator: Configurator) -> None:
+        """Tick what :data:`CHOICES` names for this core, as a user has to before OK."""
+        chosen = []
+        for name in CHOICES.get(core.name, ()):
+            option = configurator.window.obj(name)
+            try:
+                option.check()
+                chosen.append(option.text)
+            except LiberaQtError as exc:
+                raise LiberoStepError("configure", f"{name} was not ticked: {say(exc)}") from None
+        if chosen:
+            self.notes.append(f"chosen in its configurator: {', '.join(chosen)}")
+
+    def _press_ok(self, configurator: Configurator) -> None:
+        """Press OK in the core's configurator, and wait until it has gone."""
         clicked = None
         try:
-            configurator.obj("configurator.ok").click(timeout=15.0)
-        except ConnectionLostError:
+            with self.libero.lq.timeout(5.0):
+                configurator.window.obj("configurator.ok").click(timeout=15.0)
+        except (ConnectionLostError, IdleTimeoutError):
+            # OK ends the process a configurator runs in, which takes the connection down before
+            # the reply; one inside Libero leaves it busy generating. The window going is what
+            # says the click worked.
             pass
         except LiberaQtError as exc:
             clicked = exc
-        if not poll(lambda: not alive(endpoint.pid), 60.0):
-            said: list[str] = []
-            try:
-                for window in child.windows:
-                    said += [lbl.text for lbl in window.locator("QLabel").all()
-                             if lbl.text and lbl.is_visible][:3]
-            except LiberaQtError:
-                pass
+        if not poll(configurator.closed, 60.0):
+            said = [self.libero.said(window) for title, window in titled(configurator.app)
+                    if not title.startswith("Libero")]
             raise LiberoStepError("configure", f"the configurator did not close: "
                                                f"{say(clicked) if clicked else 'OK was clicked'}"
-                                               f"; it shows {said[:4]}")
+                                               f"; it shows {[text[:200] for text in said]}")
 
     def _await_manifest(self, component: str, began: float, mark: int,
                         timeout: float) -> str:
@@ -1063,7 +1246,11 @@ class SmartDesign:
 
         def manifest():
             nonlocal warned
-            for window in libero.stray_dialogs():
+            try:
+                dialogs = libero.stray_dialogs()
+            except LiberaQtTimeoutError:
+                dialogs = []                # too busy generating to say
+            for window in dialogs:
                 if LICENSE_WARNING in libero.said(window):
                     if not warned:          # still listed for a moment after it is answered
                         warned = True
