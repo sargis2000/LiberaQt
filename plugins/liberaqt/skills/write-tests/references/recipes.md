@@ -34,18 +34,25 @@ wait_until(lambda: not box.exists, timeout=10, description="the message box clos
 
 ## File dialogs
 
-On Windows, `QFileDialog`'s convenience functions show **the Windows dialog**, which is not
-made of Qt widgets. `app.windows` lists a `QFileDialog` window, but it has no visible children
-and nothing in it can be driven. Measured on Qt 6.7: no visible line edit, no buttons.
+`QFileDialog`'s convenience functions show **the system's dialog**, which is not made of Qt
+widgets: the Windows one on Windows, and GTK's on GNOME and the other Linux desktops built with
+GTK. `app.windows` lists a `QFileDialog` window, but it has no visible children and nothing in it
+can be driven. KDE may show its own as well, made of Qt widgets but not of the ones below. A CI
+runner on Linux shows Qt's, so a test can pass there and fail at a desk.
 
-Start the application with Qt's own dialogs instead. This is an option of Qt's Windows
-platform plugin, so it changes nothing else about the application. Add it to the `launch()` call
-in your fixture:
+Start the application with Qt's own dialogs instead, which are the same everywhere. Add this to
+the `launch()` call in your fixture:
 
 ```python
-application = liberaqt.launch(exe, timeout=120.0,
-                              env={"QT_QPA_PLATFORM": "windows:dialogs=none"})
+import sys
+
+QT_DIALOGS = ({"QT_QPA_PLATFORM": "windows:dialogs=none"} if sys.platform == "win32"
+              else {"XDG_CURRENT_DESKTOP": "X-Generic"})
+application = liberaqt.launch(exe, timeout=120.0, env=QT_DIALOGS)
 ```
+
+On Windows it changes nothing else about the application. On Linux it also leaves out the
+desktop's fonts and colours, and the words that GNOME has for some buttons.
 
 ```python
 def test_opening_a_file_shows_its_name(app, win, tmp_path):
@@ -62,10 +69,9 @@ def test_opening_a_file_shows_its_name(app, win, tmp_path):
 - **Fill the file name, then click Open.** Typing into `fileNameEdit` opens a completer popup,
   which is a window of its own that holds the mouse grab, so a click on Open straight after
   typing is swallowed. If you type, finish with `press("Return")` instead of a click.
-- To tell which dialog you got: Qt's own has a visible `QLineEdit`, and the Windows one has none
-  (`dlg.locator("QLineEdit:visible").count`).
-- Measured with an Open dialog on Windows. On Linux, Qt shows its own dialog unless a platform
-  theme replaces it, so check the same way.
+- To tell which dialog you got: only Qt's own has a visible `fileNameEdit`
+  (`dlg.locator("QLineEdit#fileNameEdit:visible").count`).
+- Measured with an Open dialog on Windows, GNOME and KDE, with Qt 5.15 to 6.13.
 
 ## Menus, context menus and shortcuts
 
@@ -118,8 +124,10 @@ expect(dlg.locator("QSpinBox#interval")).to_have_value(8)
 
 - `check()` aims at the style's indicator, not the widget's centre. A stretched check box's
   centre is a dead zone a user's click would miss too.
-- A radio button cannot be *un*checked, in either mode, because a user cannot do that either. Check
-  another one in its group.
+- `check()` also ticks a group box through its title, and a row of a list or table that has a tick
+  box: `view.row(has_text="Autosave").check()`.
+- A radio button cannot be *un*checked, in either mode, because a user cannot do that either:
+  `uncheck()` raises. Check another one in its group.
 - `to_have_value` is for sliders and spin boxes. A text field's content is `to_have_text`.
 - To put a slider somewhere as test *setup*, write the property: `loc["value"] = 30`. That is not
   input, so do not use it for the behaviour under test.
@@ -298,6 +306,31 @@ assert what the drop produced rather than that the drag "succeeded".
 
 ## Closing the application
 
-`app.close()` asks the application to quit and returns its exit code. An application with unsaved
-changes asks first, with a message box. Answer it as above, or end with `app.kill()` in a
-fixture's teardown when quitting cleanly is not what the test is about.
+`app.close()` asks the application to quit, gives it `timeout` seconds (5) to save what it saves at
+the end, and returns its exit code. `assert app.close() == 0` is a cheap check that it also quits
+without crashing.
+
+An application with unsaved changes may ask about them first, with a message box. `close()` does not
+answer: it ends the application at once, with an exit code other than 0. That is right for a
+fixture's teardown. When quitting is what the test is about, do what a user does, and answer:
+
+```python
+win.menu("File > Quit").trigger()
+app.wait_for_window(title="Save changes?").locator("QPushButton[text='Discard']").click()
+wait_until(lambda: not app.is_running, timeout=10, description="the application to quit")
+assert app.close() == 0
+```
+
+- `win.close()` does what the window's close button does, so it can lead to the same question.
+- Qt takes that button's words from the desktop: `Discard` on Windows, on KDE and on a CI runner is
+  `Close without Saving` on GNOME, XFCE, MATE and Cinnamon. Where tests run on both, use
+  `QPushButton[text~='Discard|Close without Saving']`, or start the application as under
+  [File dialogs](#file-dialogs), which gives it the usual words.
+- The wait is what proves it. `app.close()` quits an application that is still there, so without
+  the wait this test would pass with a File > Quit that does nothing.
+- The action that makes the application quit returns like any other. `ConnectionLostError` from it
+  means that the application crashed.
+
+`app.kill()` ends it without asking, so nothing is saved. It is for an application that hangs, and
+for the end of a test that changed the layout, which the next start would otherwise begin with. What
+the application was writing at that moment stays half written.

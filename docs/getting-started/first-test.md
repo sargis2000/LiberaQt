@@ -62,6 +62,11 @@ Read the **STATUS** column before anything else:
 - `hidden` — it is there and resolves, but is not shown right now: a closed menu, or the find bar
   before Ctrl+F. A click reaches it only once it is shown.
 
+What is unique can depend on what the application is doing. `HelpViewer` is one page of the
+documentation, so there are two of them once a second tab is open, and Assistant opens the tabs of
+its last session again. `CentralWidget`, which holds them all, is there once in every case, so that
+is what the tests below use.
+
 `inspect` never builds a selector from what a field holds — Assistant's address bar shows a URL,
 and the next page would change it — and it leaves out the parts Qt builds inside its widgets
 (scroll bars, a line edit's clear button), which `--all` lists. For a dialog that only opens
@@ -86,7 +91,7 @@ def test_assistant_opens():
         app = lq.launch(ASSISTANT, timeout=90.0)
         win = app.window(title="Qt Assistant")
 
-        expect(win.locator("HelpViewer")).to_be_visible()
+        expect(win.locator("CentralWidget")).to_be_visible()
 ```
 
 ```bash
@@ -183,7 +188,7 @@ whole window again.
 ## Step 6 — assert like a user
 
 ```python
-expect(win.locator("HelpViewer")).to_be_visible()
+expect(win.locator("CentralWidget")).to_be_visible()
 expect(win.locator("QDockWidget#ContentWindow")).to_be_visible()
 expect(win.locator("QToolButton[text='Next']")).to_exist()
 ```

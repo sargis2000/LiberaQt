@@ -19,6 +19,7 @@ import pytest
 
 from liberaqt import LiberaQtError, NotActionableError, StaleObjectError, expect
 from liberaqt.protocol import Cmd
+from liberaqt.waits import wait_until
 
 #: Linguist's contexts, in the order the file lists them.
 CONTEXTS = ["Mango", "Apple", "Peach", "Banana", "Cherry"]
@@ -182,7 +183,8 @@ def contexts(driver, qt_tool, tmp_path):
     app = driver.launch(str(qt_tool("linguist")), args=[str(source)], timeout=90.0)
     app.wait_for_idle(timeout=30.0)
     main = next(w for w in app.windows if "Linguist" in w.title)
-    view = main.locator("QTreeView").first
+    # Since Qt 6.11 a list of labels comes first, hidden while a file has none.
+    view = main.locator("QTreeView:visible").first
     assert "Context" in view.headers(), view.headers()
     yield view
     app.kill()      # close() would have it save this layout and this file for its next start
@@ -273,7 +275,7 @@ def inspector(driver, qt_tool):
     form = app.wait_for_window(title="New Form", timeout=60.0)
     form.locator("QPushButton[text='Create']").click()
     app.wait_for_idle(timeout=30.0)
-    main = next(w for w in app.windows if w.title.startswith("Qt Designer"))
+    main = next(w for w in app.windows if w.title.endswith("Designer"))
     yield main.locator("QDockWidget[windowTitle='Object Inspector'] QTreeView").first
     app.kill()      # as above: the next start should not find the column this wide
 
@@ -290,6 +292,37 @@ def test_a_click_lands_on_the_part_of_a_cell_that_shows(inspector):
     for item in (cell, inspector.row(index=0)):
         clicked, _ = call(Cmd.CLICK, {"handle": item.resolve(), "button": "left"})["pos"]
         assert 0 <= clicked < view_width, f"clicked at x={clicked} in a view {view_width} wide"
+
+
+# ------------------------------------------------------------------ rows of different heights
+
+
+def test_a_row_below_the_edge_of_its_tree_is_scrolled_to(widget_box):
+    """A tree counts at its end how many rows it has room for, and the first ones may be higher.
+
+    It then takes a row just below its edge for one that shows, and does not scroll. Clicking that
+    one was refused, for a point nobody had named, and select_item() clicked outside the view and
+    reported success. Libero's Catalog did this with two cores of 266.
+    """
+    first, third = widget_box.row(index=0), widget_box.row(index=2)
+    inside = third.locator("qdesigner_internal::WidgetBoxCategoryListView")
+    viewport = widget_box.locator("QWidget#qt_scrollarea_viewport").first
+    widget_box.invoke("collapseAll")
+    for i in range(3):                          # what is inside these is higher than a row
+        widget_box.row(index=i).click()
+    begins = third.geometry[1]
+    widget_box["verticalScrollMode"] = 0        # by rows, as a tree does unless told otherwise
+    widget_box["maximumHeight"] = begins - 2
+    wait_until(lambda: viewport.geometry[3] < begins, timeout=10.0, description="the box to shrink")
+
+    for click in (third.click, lambda: widget_box.select_item(row=2)):
+        assert first.geometry[1] == 0, "control: it is scrolled back to its first row"
+        _, y, _, height = third.geometry
+        assert 0 <= y and y + height <= viewport.geometry[3], (y, height, viewport.geometry)
+        assert first.geometry[1] == 0
+        was_open = inside.is_visible
+        click()                                 # opens the group, or closes it
+        assert inside.is_visible != was_open, "the click went somewhere else"
 
 
 # ------------------------------------------------------------------ widgets inside rows

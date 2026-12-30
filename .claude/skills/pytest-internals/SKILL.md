@@ -65,6 +65,9 @@ it. The module docstring explains the layout; these are its rules and the hole e
 - A Libero module needs the `_asked_for_by_path` fixture; copy it from an existing module.
 - Skip cleanly when the application is absent. A fixture *error* escapes an `xfail` marker, so a
   fixture for an optional or unbuilt artifact must call `pytest.skip`.
+- End an application with `kill()` when the test changed what it saves: docks, columns, open groups,
+  recent files. `close()` lets it save them, into the settings of whoever runs the suite. A test
+  that closed groups in Designer's widget box failed another module that way, at its next start.
 - Then check the counts in CLAUDE.md's Commands section still hold, and update them:
   `tests/unit/test_material_counts.py` collects each command it quotes and fails on a stale one.
 

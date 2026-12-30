@@ -104,13 +104,14 @@ def _fake_ldd(monkeypatch, output, platform="linux"):
 
 
 def test_the_agent_finds_qt_where_the_application_does(monkeypatch):
-    """The agent links QtNetwork; Qt Assistant never loads it.
+    """The agent may need a Qt library that the application has not loaded, or not yet.
 
     A dlopen'd plugin does not inherit the executable's RUNPATH, so with a Qt outside the system
-    path -- every online-installer or aqt kit -- the agent's QtNetwork dependency could not be
-    resolved and Qt dropped the plugin without a word: CI's first smoke test failed on all three
-    Linux legs this way while every Windows MSVC leg passed. The launcher now puts the directory
-    the application resolves QtCore from on LD_LIBRARY_PATH.
+    path -- every online-installer or aqt kit -- such a library is not found, and Qt drops the
+    plugin without a word. The agent used QtNetwork then, which Qt Assistant does not: CI's first
+    smoke test failed on all three Linux legs this way while every Windows MSVC leg passed. It is
+    QtQuick and QtQml now, in a program that loads them later. The launcher puts the directory the
+    application resolves QtCore from on LD_LIBRARY_PATH.
     """
     _fake_ldd(monkeypatch, _LDD)
     assert agent_registry.qt_library_dir("/opt/app/bin/app") == Path("/opt/Qt/6.7.2/gcc_64/lib")

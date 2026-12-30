@@ -53,7 +53,11 @@ class AgentMismatchError(LiberaQtError):
 
 
 class ConnectionLostError(LiberaQtError):
-    """The socket dropped mid-run, usually because the AUT crashed."""
+    """The connection ended mid-run, usually because the AUT crashed.
+
+    An action that makes the application quit does not raise this, since the agent says that it is
+    quitting. Whatever is asked of the application after that does.
+    """
 
     retryable = False
 

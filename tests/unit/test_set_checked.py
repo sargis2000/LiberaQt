@@ -1,0 +1,153 @@
+"""``check()`` says it worked only when the state really changed.
+
+It used to click and leave it at that. Measured on Qt's own tools and on Libero::
+
+    preferences.locator("FontPanel#m_fontPanel").check()    # a tick box in a group's title
+    filters.row(index=1).check()                            # a tick box in a row
+
+clicked the middle of the group and of the row, ticked nothing in either input mode, and
+returned. The agent now says where such a tick box is, which only a live test can prove
+(``tests/e2e/qt/test_check_live.py``); these pin what the client does with it.
+"""
+
+import pytest
+
+from liberaqt.errors import NotActionableError, StaleObjectError, UnsupportedOperationError
+from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
+from liberaqt.locator import Locator
+from liberaqt.selectors import parse
+from liberaqt.waits import TimeoutPolicy
+
+
+class Tickable:
+    """One object with a state, which a click changes after ``delay`` more reads -- or never.
+
+    Args:
+        checked: Its state, or None for an object that has none.
+        obeys: Whether a click changes it.
+        delay: How many reads after the click still give the old state.
+        check_point: Where its tick box is, for an object that says so.
+        closes: Whether the click destroys it.
+    """
+
+    def __init__(self, checked=False, *, obeys=True, delay=0, check_point=None, closes=False):
+        self.timeouts = TimeoutPolicy(0.3)
+        self.slowmo = 0.0
+        self.calls = []
+        self.found = ["box1"]
+        self._checked, self._obeys, self._delay = checked, obeys, delay
+        self._check_point, self._closes = check_point, closes
+        self._gone = False
+
+    def call(self, cmd, params=None, timeout=None, selector=None):
+        params = params or {}
+        self.calls.append((cmd, params))
+        if cmd == "object.find":
+            return {"handles": list(self.found)}
+        if cmd == "object.info":
+            if self._gone:
+                raise StaleObjectError("object box1 has been destroyed")
+            if params["handle"] != "box1":
+                return {"checked": False}
+            info = {} if self._checked is None else {"checked": self._state()}
+            if self._check_point:
+                info["check_point"] = self._check_point
+            return info
+        if cmd == "input.click":
+            if self._obeys:
+                self._checked = not self._checked
+            self._gone = self._closes
+            self._pending = self._delay
+            return {"pos": [1, 1]}
+        raise AssertionError(f"unexpected command {cmd}")
+
+    def _state(self):
+        if getattr(self, "_pending", 0):
+            self._pending -= 1
+            return not self._checked
+        return self._checked
+
+    def wait_for_idle(self, **kw):
+        pass
+
+    @property
+    def clicks(self):
+        return [params for cmd, params in self.calls if cmd == "input.click"]
+
+
+def _box(session, selector="QCheckBox"):
+    return Locator(session, parse(selector))
+
+
+@pytest.mark.parametrize("was", [False, True])
+def test_a_click_that_changes_the_state_is_enough(was):
+    session = Tickable(was)
+    _box(session).set_checked(not was)
+    assert len(session.clicks) == 1
+
+
+@pytest.mark.parametrize("state", [False, True])
+def test_nothing_is_clicked_when_it_is_already_so(state):
+    session = Tickable(state)
+    _box(session).set_checked(state)
+    assert session.clicks == []
+
+
+@pytest.mark.parametrize("was", [False, True])
+def test_a_click_that_changes_nothing_is_an_error(was):
+    session = Tickable(was, obeys=False)
+    with pytest.raises(LiberaQtTimeoutError) as excinfo:
+        _box(session, "QGroupBox#fonts").set_checked(not was)
+
+    said, why = str(excinfo.value), excinfo.value.__cause__
+    assert isinstance(why, NotActionableError)
+    assert f"still {'checked' if was else 'unchecked'}" in said and "QGroupBox#fonts" in said
+    assert len(session.clicks) == 1, "a click that may only be slow must not be made again"
+
+
+def test_a_state_that_follows_the_click_late_is_waited_for():
+    session = Tickable(delay=3)
+    _box(session).check()
+    assert len(session.clicks) == 1
+
+
+def test_the_click_goes_where_the_tick_box_is():
+    """A row's tick box is a small part of it, and a click on the rest selects the row."""
+    session = Tickable(check_point=[9, 12])
+    _box(session, "QListWidget").check(mode="synthetic")
+    assert session.clicks[0]["pos"] == [9, 12]
+    assert session.clicks[0]["mode"] == "synthetic"
+
+
+def test_without_one_the_agent_picks_the_point():
+    session = Tickable()
+    _box(session).check()
+    assert session.clicks[0]["pos"] is None
+
+
+def test_something_with_no_state_is_refused_before_it_is_clicked():
+    session = Tickable(None)
+    with pytest.raises(UnsupportedOperationError, match="no such state"):
+        _box(session, "QLabel").check()
+    assert session.clicks == []
+
+
+def test_the_state_is_read_from_the_object_that_was_clicked():
+    """``QCheckBox[checked=false]`` finds another box, still unticked, once this one is ticked."""
+    session = Tickable()
+    call = session.call
+
+    def and_the_search_moves_on(cmd, params=None, **kw):
+        answer = call(cmd, params, **kw)
+        if cmd == "input.click":
+            session.found = ["box2"]
+        return answer
+
+    session.call = and_the_search_moves_on
+    _box(session, "QCheckBox[checked=false]").first.check()
+
+
+def test_a_click_that_closes_the_dialog_is_not_a_failure():
+    session = Tickable(closes=True)
+    _box(session).check()
+    assert len(session.clicks) == 1

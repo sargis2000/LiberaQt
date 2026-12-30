@@ -22,8 +22,7 @@ print('missing:',[c for c in cmds if c not in reg])
 ```
 
 The authoritative answer for a *given build* is the handshake, not this script:
-`app.capabilities["commands"]` and `app.supports(Cmd.X)`. An agent compiled without Qt Quick
-registers fewer.
+`app.capabilities["commands"]` and `app.supports(Cmd.X)`.
 
 The six are much further apart than "unregistered" suggests. Measured at `5b60df0`:
 

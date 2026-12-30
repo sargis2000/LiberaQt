@@ -45,7 +45,8 @@ versions side by side).
 | `.screenshot(path=None) -> bytes` | the active window; raises without one. All windows in one image: NOT IMPLEMENTED |
 | `.logs` | captured qDebug/qWarning stream |
 | `.info` | qt version, pid, platform |
-| `.close(timeout=5)` / `.kill()` | graceful then forceful |
+| `.close(timeout=5) -> int` | asks it to quit and gives it `timeout` seconds to; ends it when it does not, and at once when it refuses or asks something first. Returns the exit code |
+| `.kill() -> int` | ends it without asking |
 | `.on(event, callback)` | subscribe to protocol events |
 
 ## 4. `Window`
@@ -55,7 +56,8 @@ versions side by side).
 | Member | Notes |
 | --- | --- |
 | `.title`, `.geometry`, `.is_active` | properties |
-| `.activate()`, `.close()`, `.resize(w, h)`, `.move(x, y)` | |
+| `.activate()`, `.resize(w, h)`, `.move(x, y)` | |
+| `.close()` | as its close button would, so the application may ask something first |
 | `.locator(...)`, `.obj("name.from.map")` | element lookup |
 | `.screenshot(path=None)` | this window, whatever is in front; `StaleObjectError` once closed |
 | `.keyboard`, `.mouse` | window-scoped low-level input |
@@ -82,7 +84,7 @@ loc.fill(text)              # clear + set + commit  (fast, no per-key events)
 loc.type(text, delay=0)     # real key events, for apps with keystroke handlers
 loc.press("Ctrl+S")
 loc.clear()
-loc.check(); loc.uncheck(); loc.set_checked(bool)
+loc.check(); loc.uncheck(); loc.set_checked(bool)     # also a group box, a row's tick box
 loc.select_option(text=... | index=...)     # combo boxes
 loc.select_item(text=... | row=..., column=...)   # item views
 loc.scroll_into_view(); loc.wheel(dy=...)
@@ -185,7 +187,7 @@ headless = true          # Linux: run under Xvfb / offscreen QPA
 ## 9. CLI
 
 ```
-liberaqt doctor                  # env check: Qt found, agent ABI match, ptrace scope, display
+liberaqt doctor ./myapp          # its Qt, the agent that matches, whether that can load, display
 liberaqt agents list|install|remove   # manage installed agent binaries
 liberaqt agents kits|build       # Qt kits on this machine, and build an agent from one
 liberaqt docs                    # serve this documentation locally
@@ -200,7 +202,7 @@ liberaqt run tests/              # thin pytest wrapper with sane defaults
 LiberaQtError
 ├── LaunchError            (agent never connected; carries AUT stderr)
 ├── AgentMismatchError     (ABI / Qt version mismatch, with fix command)
-├── ConnectionLostError    (socket dropped mid-run; carries crash info)
+├── ConnectionLostError    (the application crashed, or had quit already)
 ├── SelectorError
 │   ├── ObjectNotFoundError  (+ near-miss candidates)
 │   ├── AmbiguousSelectorError (+ all matches with distinguishing props)

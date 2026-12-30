@@ -2,11 +2,10 @@
 // Copyright 2026 Sargis Khachatryan
 #pragma once
 
+#include "loopback.h"
+
 #include <QObject>
 #include <QVariantMap>
-
-class QTcpServer;
-class QTcpSocket;
 
 namespace liberaqt {
 
@@ -24,24 +23,25 @@ public:
     explicit Server(Dispatcher &dispatcher, QObject *parent = nullptr);
     ~Server() override;
 
-    bool listen(const QString &address, quint16 port, const QString &token);
+    bool listen(quint16 port, const QString &token);
     void close();
 
-    quint16 port() const;
-    QString errorString() const;
+    quint16 port() const { return m_listener.port(); }
+    QString errorString() const { return m_listener.errorString(); }
 
     void sendEvent(const QString &name, const QVariantMap &data);
 
 private:
-    void onNewConnection();
-    void onReadyRead();
+    void onConnected(Connection *connection);
+    void onReceived(const QByteArray &data);
+    void dropClient();
     void sendHello();
     void writeMessage(const QVariantMap &message);
     void handleLine(const QByteArray &line);
 
     Dispatcher &m_dispatcher;
-    QTcpServer *m_server = nullptr;
-    QTcpSocket *m_client = nullptr;
+    Listener m_listener;
+    Connection *m_client = nullptr;
     QByteArray m_buffer;
     QString m_token;
     bool m_authenticated = false;

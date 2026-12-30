@@ -22,26 +22,44 @@ port") or `AgentMismatchError`. Check these in order:
 
 1. **`liberaqt doctor "<exe>"`.** It reads the Qt version, compiler and architecture from the
    binary itself, then says whether a matching agent is installed:
-   - **No matching agent.** An agent has to match the application's Qt *minor* version (6.7, not
-     6.8), its compiler family (MSVC and MinGW cannot be swapped) and its architecture (x86 or
-     x86_64). Get one with `liberaqt agents install "<exe>"`, which reads all three from the
+   - **No matching agent.** An agent has to match the application's Qt version, its compiler
+     family (MSVC and MinGW cannot be swapped) and its architecture (x86 or x86_64). The 5.15
+     agent serves Qt 5.15, the 6.5 agent 6.5 and 6.6, the 6.7 agent 6.7 and later. Get the right
+     one with `liberaqt agents install "<exe>"`, which reads all three from the
      binary the way `doctor` does (`--tag <tag>` with the tag `doctor` names works too;
      `--qt`/`--compiler` without the application assume this machine's architecture, wrong for a
      32-bit application on 64-bit Windows), or build it from
      a local Qt kit with `liberaqt agents build --tag <tag>` (`liberaqt agents kits` lists the
-     kits on this machine). An agent built for an older minor version in the same major release
-     loads into a newer one (6.5 serves 6.7); an agent built for a newer one is refused.
+     kits on this machine). None is published for Qt 6.0 to 6.4, for Alpine or for ARM: build it.
+   - **`debug build`** beside the version, and no match. An MSVC debug build loads debug plugins
+     only, and none is published: test the release build, or build a debug agent
+     ([how](https://sargis2000.github.io/LiberaQt/getting-started/install/#a-debug-build-with-msvc)).
+   - **The agent needs a library that the application does not bring.** The message names it. The
+     usual case is a program written purely in QML and shipped without QtWidgets. Take the library
+     from the same Qt version, and add its folder with `launch(env=...)` to `PATH` on Windows, to
+     `LD_LIBRARY_PATH` on Linux.
    - **`STALE`.** The installed binary does not carry its own plugin key. Rebuild or reinstall
      it.
    - **Static Qt.** The application cannot be instrumented this way, by any means. Only an
      application built with the agent embedded can be driven.
-   - **No Qt.** This is not a Qt application.
+   - **`CANNOT TELL`.** A script or an AppImage, which does not say which Qt the application behind
+     it uses. Say it with `launch(exe, qt="5.15")`.
+   - **No Qt found.** Either this is not a Qt application, or its Qt is in a folder that only a
+     variable names, `PATH` on Windows and `LD_LIBRARY_PATH` on Linux. An IDE sets that for a
+     program it has just built. Run `doctor` with the same variable set, and pass it to
+     `launch(env=...)`. A small launcher that starts the real program has no Qt either: give the
+     real program.
 2. **The process never creates a GUI.** The agent is started by Qt's platform plugin, which only
    exists once a `QGuiApplication` has been constructed. A `QCoreApplication`-only tool ignores
    the injection environment entirely: no agent, no port file, no error. Some tools only build a
    GUI when given certain arguments.
-3. **A bundled `qt.conf`** can redirect plugin paths away from the agent.
-4. **Make Qt explain itself.** With `QT_DEBUG_PLUGINS=1` set, Qt lists every plugin it considers
+3. **On Linux, is there a screen?** An application without one ends at once, and the `LaunchError`
+   says so. Run under `xvfb-run -a`, or with `--liberaqt-headless`, which needs Qt's offscreen
+   plugin; an application as shipped often lacks it. An agent from 0.1.0-dev.8 or older also fails
+   to load, without a word, on Ubuntu 20.04 and Debian 10 and into most applications that use the
+   distribution's own Qt: `liberaqt agents update`.
+4. **A bundled `qt.conf`** can redirect plugin paths away from the agent.
+5. **Make Qt explain itself.** With `QT_DEBUG_PLUGINS=1` set, Qt lists every plugin it considers
    and why it refuses one. This is the most useful diagnostic there is. Pass it with
    `lq.launch(exe, env={"QT_DEBUG_PLUGINS": "1"})`. The `LaunchError` then carries the
    application's last 40 output lines in `exc.data["log"]`. That output is long, so for the full
@@ -159,12 +177,29 @@ An agent from 0.1.0-dev.6 or older also refuses screenshots of a Quick window or
 idle afterwards ran out. Do not retry the action, which would perform it twice. If the
 application is meant to stay busy (a click that opens a long-running tool), wrap the call in
 `with lq.timeout(3):` and catch `IdleTimeoutError`; otherwise find out what is keeping it busy.
+When it clearly does nothing, the agent may be one from 0.1.0-dev.8 or older. Those counted the time
+other programs took as the application's own, so on a loaded machine, or in a container with little
+CPU, it was never idle: `liberaqt agents update`. On a virtual machine that is fully loaded and
+whose host is too, a wait can still take seconds: raise `default_timeout` there.
+
+**"a menu did not appear after being clicked"**, now and then: another program came to the front
+while the menu was open, and Qt closes every menu then. A newer agent clicks the path open again,
+up to three times, so update one from 0.1.0-dev.8 or older. If it says that another program came to
+the front several times in a row, close that program, or run the tests on a desktop of their own.
+
+**`ConnectionLostError`**: the application is gone. It crashed, or had already quit when the
+test went on; the action that makes it quit does not raise this. `app.close()` returns its exit
+code, and `app.logs` holds its last words. With an agent from 0.1.0-dev.8 or older, File > Quit
+raises it too.
 
 **`InvalidSelectorError`**: the selector does not parse. The message gives the offset and
 puts a `^` under the problem.
 
 ### 3. The test does the wrong thing without failing
 
+- **Two clicks act as a double click**, and open what the test only meant to select. An agent from
+  0.1.0-dev.8 or older does that when they follow each other quickly: `liberaqt agents update`.
+  `double_click()` is for when you mean one.
 - **The click does nothing.** Is a popup holding the mouse grab? Is the window inactive? A native
   press activates the window first, a synthetic one does not. Was the target still animating?
   Waiting for idle does not cover animations in 0.1.x, so assert the end state with `expect`.

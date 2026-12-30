@@ -24,6 +24,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QGroupBox>
 #include <QMainWindow>
 #include <QRadioButton>
 #include <QStyleOptionButton>
@@ -34,7 +35,9 @@
 #include <QMetaProperty>
 #include <QScrollArea>
 #include <QStyle>
+#include <QStyleOptionGroupBox>
 #include <QStyleOptionSpinBox>
+#include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QGuiApplication>
@@ -384,6 +387,25 @@ bool WidgetBackend::interactionPoint(QObject *object, QPoint *out)
                    .center();
         return true;
     }
+    // A group box that can be ticked reacts only over its title, and its middle is whatever the
+    // group holds. So check() clicked there, ticked nothing and reported success. Found on
+    // Libero's oscillator configurator, whose three oscillators are each such a group.
+    if (auto *group = qobject_cast<QGroupBox *>(object); group && group->isCheckable()) {
+        QStyleOptionGroupBox option;
+        option.initFrom(group);
+        option.text = group->title();
+        option.textAlignment = Qt::Alignment(group->alignment());
+        option.lineWidth = 1;
+        option.subControls = QStyle::SC_GroupBoxFrame | QStyle::SC_GroupBoxCheckBox;
+        if (!group->title().isEmpty())
+            option.subControls |= QStyle::SC_GroupBoxLabel;
+        if (group->isFlat())
+            option.features |= QStyleOptionFrame::Flat;
+        *out = group->style()->subControlRect(QStyle::CC_GroupBox, &option,
+                                              QStyle::SC_GroupBoxCheckBox, group)
+                   .center();
+        return true;
+    }
     if (auto *widget = qobject_cast<QWidget *>(object)) {
         *out = widget->rect().center();
         return true;
@@ -634,6 +656,28 @@ struct ItemPlace
     QRect cell;
 };
 
+// Scrolls an item into view. A tree that scrolls by rows knows which ones it shows by counting
+// them, and it counts at its end how many there is room for. Where the last rows are lower than
+// the others, it takes one below its edge for one that shows, and stays where it is. Libero's
+// Catalog did that, and a click on a core had nothing to aim at. Asked for the bottom, it measures.
+void scrollIntoView(QAbstractItemView *view, const QModelIndex &index)
+{
+    view->scrollTo(index, QAbstractItemView::EnsureVisible);
+    const QRect rect = view->visualRect(index);
+    const int height = view->viewport()->height();
+    if (rect.bottom() >= height && rect.height() <= height)
+        view->scrollTo(index, QAbstractItemView::PositionAtBottom);
+}
+
+// The middle of what shows of an item, since the middle of one wider than its view lies outside
+// it. False when nothing does.
+bool middleOfShown(const QAbstractItemView *view, const QRect &item, QPoint *out)
+{
+    const QRect shown = item & view->viewport()->rect();
+    *out = shown.center();
+    return !shown.isEmpty();
+}
+
 // Scrolls an item into view, unless told not to, and says where it is. Both rects are empty when
 // it has no place: its row or its column is hidden.
 ItemPlace placeOf(QAbstractItemView *view, const QModelIndex &index, bool wholeRow,
@@ -643,7 +687,7 @@ ItemPlace placeOf(QAbstractItemView *view, const QModelIndex &index, bool wholeR
     // click computed from it would land on whatever happens to occupy that corner of the viewport.
     const auto reveal = [view, scroll](const QModelIndex &cell) {
         if (scroll)
-            view->scrollTo(cell, QAbstractItemView::EnsureVisible);
+            scrollIntoView(view, cell);
         return view->visualRect(cell);
     };
     ItemPlace place;
@@ -663,6 +707,24 @@ ItemPlace placeOf(QAbstractItemView *view, const QModelIndex &index, bool wholeR
     return place;
 }
 
+// Where the tick box of an item is, in the coordinates of its view's viewport; empty when it has
+// none, or no place. The style is asked with the same question the item's delegate asks when a
+// click arrives, because only a click inside this rect ticks: anywhere else in the item, it
+// selects the row.
+QRect tickBoxOf(const QAbstractItemView *view, const QModelIndex &index)
+{
+    const QRect cell = view->visualRect(index);
+    if (cell.isEmpty() || !index.data(Qt::CheckStateRole).isValid())
+        return {};
+    QStyleOptionViewItem option;
+    option.initFrom(view);
+    option.widget = view;
+    option.index = index;
+    option.rect = cell;
+    option.features = QStyleOptionViewItem::HasCheckIndicator;
+    return view->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, view);
+}
+
 CommandError noPlaceError()
 {
     return CommandError(ErrorCode::NotActionable,
@@ -670,7 +732,30 @@ CommandError noPlaceError()
                                        "(is its row or column hidden?)"));
 }
 
+// The point of an item to click when none is named, in the coordinates of its view's viewport.
+QPoint pointToClick(const QAbstractItemView *view, const ItemPlace &place)
+{
+    if (place.whole.isEmpty())
+        throw noPlaceError();
+    QPoint point;
+    if (!middleOfShown(view, place.cell, &point)) {
+        const QSize size = view->viewport()->size();
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("nothing of the item shows: it is at (%1, %2), and its "
+                                          "view shows %3 x %4")
+                               .arg(place.cell.x()).arg(place.cell.y())
+                               .arg(size.width()).arg(size.height()));
+    }
+    return point;
+}
+
 } // namespace
+
+bool WidgetBackend::itemPoint(QAbstractItemView *view, const QModelIndex &index, QPoint *out)
+{
+    scrollIntoView(view, index);
+    return middleOfShown(view, view->visualRect(index), out);
+}
 
 QVariantMap WidgetBackend::itemRect(QObject *object, const QVariantMap &params,
                                     ObjectRegistry &registry)
@@ -724,10 +809,9 @@ bool WidgetBackend::interactionPointFor(QObject *object, const QString &handle,
     const ItemPlace place = placeOf(view, index, ItemHandles::isRow(handle));
     if (place.whole.isEmpty())
         throw noPlaceError();
-    // The middle of what shows, since the middle of a cell wider than the view lies outside it.
-    const QRect shown = view->viewport()->rect();
-    const QPoint point = named ? place.whole.topLeft() + offset : (place.cell & shown).center();
-    if (!(place.whole & shown).contains(point)) {
+    const QPoint point =
+        named ? place.whole.topLeft() + offset : pointToClick(view, place);
+    if (!(place.whole & view->viewport()->rect()).contains(point)) {
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("the item does not show at (%1, %2) from its corner; it "
                                           "is %3 x %4")
@@ -749,9 +833,10 @@ bool WidgetBackend::pointWithoutScrolling(QObject *object, const QString &handle
         return interactionPoint(object, out);
     QAbstractItemView *view = asView(object);
     const ItemPlace place = placeOf(view, index, ItemHandles::isRow(handle), false);
-    const QRect shown = place.cell & view->viewport()->rect();
-    *out = view->viewport()->mapTo(view, shown.center());
-    return !shown.isEmpty();
+    QPoint point;
+    const bool shows = middleOfShown(view, place.cell, &point);
+    *out = view->viewport()->mapTo(view, point);
+    return shows;
 }
 
 QRect WidgetBackend::shownItem(QObject *object, const QString &handle,
@@ -958,6 +1043,12 @@ QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,
     const QVariant check = index.data(Qt::CheckStateRole);
     if (check.isValid())
         info.insert(QStringLiteral("checked"), check.toInt() == Qt::Checked);
+    // From the item's own corner, which is where a click's position is counted from.
+    const QRect box = tickBoxOf(view, index);
+    if (!box.isEmpty()) {
+        const QPoint middle = box.center() - rect.topLeft();
+        info.insert(QStringLiteral("check_point"), QVariantList{middle.x(), middle.y()});
+    }
     return info;
 }
 
@@ -1003,18 +1094,13 @@ QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params
                            QStringLiteral("the item at row %1 is disabled").arg(index.row()));
     }
 
-    view->scrollTo(index, QAbstractItemView::EnsureVisible);
+    const QVariant column = params.value(QStringLiteral("column"));
+    const ItemPlace place = placeOf(view, index, !column.isValid() || column.isNull());
     if (InputSynth::modeOf(params) == InputSynth::Mode::Native) {
         // Selecting is what happens when a user clicks the item, so that is what this does --
         // which selection the click produces (row, cell, toggle) is the view's own policy,
         // exactly as it would be for the user.
-        const QRect rect = view->visualRect(index);
-        if (rect.isEmpty()) {
-            throw CommandError(ErrorCode::NotActionable,
-                               QStringLiteral("the item at row %1 has no geometry to click")
-                                   .arg(index.row()));
-        }
-        InputSynth::clickNative(view->viewport(), rect.center());
+        InputSynth::clickNative(view->viewport(), pointToClick(view, place));
     } else {
         view->setCurrentIndex(index);
         if (QItemSelectionModel *selection = view->selectionModel()) {

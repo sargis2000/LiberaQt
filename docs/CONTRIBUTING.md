@@ -74,7 +74,8 @@ rewriting it.
 
 Push a `v*` tag on `main`. The package takes its version from the tag (`v0.1.0-dev.8` is
 `0.1.0.dev8` on PyPI), so there is no number to change first, except the pins in
-`docs/guide/ci.md`. CI does the rest, and a failure at any step stops the ones after it:
+`docs/guide/ci.md`, `docs/getting-started/install.md` and the plugin's `setup` skill. CI does the
+rest, and a failure at any step stops the ones after it:
 
 1. it runs the unit tests, builds and checks the package, and builds and smoke-tests every agent;
 2. it attaches the agents to the GitHub release;

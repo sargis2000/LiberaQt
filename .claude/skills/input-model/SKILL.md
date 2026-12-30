@@ -1,6 +1,6 @@
 ---
 name: input-model
-description: How LiberaQT delivers input and what each action really does - native input through QWindowSystemInterface versus synthetic sendEvent, why a press activates the window first and keys go to a window, the held keyboard and mouse state between commands (input_synth.cpp Held, keyboard.down/up, mouse.down/up, drags), selecting is clicking (select_tab, select_item, select_option, menu().trigger, spin), listing is opening (entries, options, tabs, requireSubmenu), following a link with click_link, fill() writing versus typing, embedded key chords, the asynchronous input.* commands, actionability, the post-action idle wait and IdleTimeoutError, retry chains, and what the application opens outside itself (capture_urls, expect_opened, ShellExecute patching in url_capture.cpp). Use before changing input_synth.cpp, menu_walker.cpp, widget_backend.cpp actions, url_capture.cpp, keyboard.py, mouse.py, the action methods in locator.py, desktop.py or waits.py, and whenever a click, key, drag or menu does nothing, lands in the wrong place, or reports success without effect.
+description: How LiberaQT delivers input and what each action really does - native input through QWindowSystemInterface versus synthetic sendEvent, why a press activates the window first and keys go to a window, the held keyboard and mouse state between commands (input_synth.cpp Held, keyboard.down/up, mouse.down/up, drags), when two clicks are a double click, selecting is clicking (select_tab, select_item, select_option, menu().trigger, spin, check), what a menu does when another program takes the focus, listing is opening (entries, options, tabs, requireSubmenu), following a link with click_link, fill() writing versus typing, embedded key chords, the asynchronous input.* commands, actions that make the application quit, actionability, the post-action idle wait (idle_tracker.cpp) and IdleTimeoutError, retry chains, and what the application opens outside itself (capture_urls, expect_opened, ShellExecute patching in url_capture.cpp). Use before changing input_synth.cpp, menu_walker.cpp, idle_tracker.cpp, widget_backend.cpp actions, url_capture.cpp, keyboard.py, mouse.py, the action methods in locator.py, desktop.py or waits.py, and whenever a click, key, drag or menu does nothing, lands in the wrong place, or reports success without effect.
 ---
 
 # The input model
@@ -26,6 +26,22 @@ coordinates while its tab is not current.
   before the queue drains lets the next command race the click. Register them with
   `registerInputCommand` (`add-agent-command`).
 
+An action can make the application quit, and then the turns of the event loop that the reply waits
+for never come. So `aboutToQuit` answers what is outstanding (`Dispatcher::answerInput`), and
+`waits.settle()` takes a connection that ended after the agent said so (`Transport.has_quit`) for
+an application that has settled. Up to 0.1.0.dev8, File > Quit raised `ConnectionLostError` although
+it had worked. An application that crashed never says that it goes, and still raises.
+
+## One command, one click
+
+Qt calls two presses a double click by the time stamped on them, and a test's calls come
+milliseconds apart. So the second of two `click()`s opened the folder that it was to select, and a
+row just ticked could not be unticked. `MouseClock` stamps a command's first press as if the
+double-click interval had run out before it; nothing waits. Two presses still make a double click
+within one command, and by a `mouse.down()` that follows another. No two presses get the same
+stamp, because Qt 6.9 and later takes those for two clicks: `double_click()` worked there only by
+luck.
+
 ## Held state between commands
 
 The agent's keyboard and mouse hold state between commands, as real ones do (`input_synth.cpp`,
@@ -42,6 +58,12 @@ Two traps found doing this:
   with `InvalidParams` -- an unknown key used to be "pressed" silently.
 * **A synthetic key sent to a *window* stops there**, so `keyTarget` sends it to the window's
   `focusWidget()`.
+
+**A key brings its text along** (`textOf`), as a keyboard sends it, because a widget inserts the
+text and never looks at the key: `press("a")` at a line edit used to type nothing and report
+success. Only what every keyboard layout agrees on has one: with `Shift` that is a letter's
+capital, since a digit with it is another character on each. A chord with Ctrl, Alt or Meta is a
+command and has none.
 
 ## Keys aimed at Qt Quick stay in Qt Quick
 
@@ -61,9 +83,21 @@ mouse at Qt Quick is refused, never redirected.
 `select_tab` clicks the tab rect; `select_item` clicks the row; `select_option` clicks a combo
 open and clicks the entry in its popup; `menu().trigger()` walks the path by clicking each menu
 open (`menu_walker.cpp` -- staged, async, resolves when the final click is posted). `spin()`
-clicks a spin box's arrows via `QStyle::subControlRect`. All take `mode="synthetic"` to fall back
-to writing the state, which is also the escape hatch for targets a user cannot reach (a tab
-scrolled off the bar, an entry in an overlong menu).
+clicks a spin box's arrows via `QStyle::subControlRect`. `check()` clicks the tick box itself, which
+the agent names as `check_point` for a group box and a row (their middle ticks nothing), and then
+reads the state again. All but that one take `mode="synthetic"` to fall back to writing the state,
+which is also the escape hatch for targets a user cannot reach (a tab scrolled off the bar, an
+entry in an overlong menu).
+
+Two things a walk through menus has to know:
+
+* **Qt closes every popup when the application loses the focus** to another program
+  (`ApplicationDeactivate`, on Windows, X11 and Wayland alike), so the menu that the next step waits
+  for may have come and gone. `ClickFlow` then begins again with its first click, up to three times;
+  it never repeats the last one, which ends it. This was "a menu did not appear after being clicked",
+  now and then, on any desktop where something else went on.
+* **Qt shows no empty menu since 6.8.** `openedMenu()` takes one that stays away for half a second
+  and has nothing in it for that, instead of timing out.
 
 Every input-ish client action takes a per-call `mode=` -- including `Window.mouse.*` and
 `Window.keyboard.*`, which once silently followed the session default and no longer do. The
@@ -127,6 +161,19 @@ post-action wait goes through `waits.settle()`). Idle does not include animation
 `IdleTracker::hasRunningAnimations()` and `hasPendingNetwork()` are stubs returning `false`, and
 `docs/` must keep saying so until that changes.
 
+**"Idle" is about the application, not the machine.** `idle_tracker.cpp` calls the event loop busy
+when a timer's tick comes late, and what makes one late must be the application's own doing:
+
+* It sleeps a millisecond between two ticks on Linux. Zero-delay timers alone take a whole
+  processor, and Linux shares that out as it does any busy program's: beside three others, or in a
+  container limited to a quarter of a processor, an application that did nothing was never idle.
+* The time it waited for a processor does not count (`/proc/self/task/<tid>/schedstat`). A virtual
+  machine cannot see that its *host* kept it waiting: under WSL with every processor of Windows
+  loaded, a wait took 0.05 s as always, but 2 to 3 s once its own processor was loaded as well.
+* It uses `QElapsedTimer`, never the calendar. `QDateTime` moves in steps of 15.6 ms on Windows
+  unless some running program asked for a finer clock, and by that every tick is late, always.
+  `tests/unit/test_agent_sources.py` keeps it out of the agent.
+
 `retry()` retries any `LiberaQtError` whose class sets `retryable = True` and re-raises as
 `LiberaQtTimeoutError` with the real error on `__cause__`. The chain depth depends on the call:
 `loc.click()` gives `TimeoutError -> TimeoutError -> ObjectNotFoundError`, `loc.resolve()` gives
@@ -161,7 +208,9 @@ which only that view's text can tell.
 ## Where it is pinned
 
 `tests/e2e/qt/test_actions_live.py` (text, chords, held keys native and synthetic, pointer drags,
-unknown keys, item views, wheel), `test_rows_live.py` (rows and cells), `test_help_live.py` (window events, URL capture released on
-disconnect), `test_qml_live.py` (keys at Qt Quick, and the mouse refused there), and on the other
-ABI `tests/e2e/libero/test_libero_widgets.py` and
-`test_libero_app.py`. A change here is only proven by passing on both ABIs (`libero-testing`).
+unknown keys, item views, wheel), `test_check_live.py` (what can be ticked, and separate clicks),
+`test_rows_live.py` (rows and cells), `test_launch_live.py` (quitting, a busy machine, a menu that
+another program closes), `test_help_live.py` (window events, URL capture released on disconnect),
+`test_qml_live.py` (keys at Qt Quick, and the mouse refused there), and on the other ABI
+`tests/e2e/libero/test_libero_widgets.py` and `test_libero_app.py`. A change here is only proven by
+passing on both ABIs (`libero-testing`).

@@ -1,9 +1,7 @@
 # LiberaQT
 
 Modern UI automation for **Qt desktop applications**, scoped narrowly on purpose: Python as
-the only test language, Qt 5.15 and 6.7, Windows and Linux, QWidget and QML.
-
-Qt 6.5 works too: LiberaQT's own live suites pass against 6.5.3 and 6.7.3 alike.
+the only test language, Qt 5.15 and 6.5 to 6.13, Windows and Linux, QWidget and QML.
 
 ```python
 from liberaqt import liberaqt, expect
@@ -15,7 +13,7 @@ with liberaqt() as lq:
     win.menu("Edit > Find in Text...").trigger()
     win.locator("QCheckBox[text='Case Sensitive']").check()
 
-    expect(win.locator("HelpViewer")).to_be_visible()
+    expect(win.locator("CentralWidget")).to_be_visible()
 ```
 
 No sleeps, no coordinates, no screen scraping. Every action waits for the object to exist, become
@@ -57,6 +55,7 @@ your afternoon rather than its own.
 | Widget discovery, selectors, actions, item views, menus | Working, exercised against real applications |
 | Auto-waiting and retrying assertions | Working, except that waiting for idle does not include animations |
 | Out-of-process children, including a different CPU architecture | Working — see [Child processes](guide/child-processes.md) |
+| Linux: X11, Wayland desktops, no display at all, the Qt of a distribution | Working — [Linux](guide/linux.md) says what has been tried and what has not |
 | QML **discovery** — locators reach Quick items, read properties | Working, Qt Quick Controls included |
 | QML **keys and screenshots** — typing at a `QQuickItem`, grabbing a Quick window or item | Working |
 | QML **mouse** — clicking, hovering, dragging at a `QQuickItem` | Not implemented; raises `UnsupportedOperationError` — see [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not) |

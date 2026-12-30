@@ -19,9 +19,41 @@ nothing like an install problem.
 pip install -e ".[dev]"
 ```
 
+## "the application ended before the agent connected"
+
+It started and was gone before a test could use it. The error quotes its last lines, which
+usually name the cause, and adds what to do about the ones it knows. Run the application by hand
+to see whether it starts at all.
+
+| It said | Cause | What to do |
+|---------|-------|------------|
+| `could not connect to display` | Linux, and there is no screen | `xvfb-run -a pytest ...`, or `--liberaqt-headless`: see [Linux](guide/linux.md#on-a-server-or-a-ci-runner) |
+| `Could not find the Qt platform plugin "offscreen"` | the application was shipped without it, and headless needs it | `xvfb-run -a pytest ...` instead |
+| `Could not load the Qt platform plugin "xcb" in "" even though it was found` | a library that the plugin needs is missing: since Qt 6.5 often `libxcb-cursor0` | install the ones [Running in CI](guide/ci.md#3-give-the-windows-somewhere-to-exist) lists |
+| `Failed to create OpenGL context` | Qt Quick found no OpenGL | `QT_QUICK_BACKEND=software` in its environment |
+| `Cannot mix incompatible Qt library` | two versions of Qt met in it. An agent from 0.1.0-dev.8 or older brought the second one in | `liberaqt agents update`; else look at `LD_LIBRARY_PATH` |
+| `undefined symbol: _ZdlPvm` | an agent for Qt 5.15 from 0.1.0-dev.8 or older, in an application that uses the distribution's Qt | `liberaqt agents update` |
+| `The Wayland connection experienced a fatal error` | Qt 6.9 or later on GNOME, started on Wayland on request | leave `QT_QPA_PLATFORM` unset, or `xcb`: see [Linux](guide/linux.md#on-a-desktop) |
+
+## "no liberaqt agent for Qt 6.?", or "it may not be a Qt application"
+
+LiberaQT did not find the application's Qt, which up to 0.1.0.dev8 happened to applications that
+it could have driven: one just built, whose Qt is on `PATH`, and one whose code is in a DLL beside
+a small `.exe`. Update the package.
+
+`launch()` looks where the system would, with the environment that the application gets. If the
+error says that its `Qt6Core.dll` or `libQt6Core.so.6` is not found, the application could not
+start either: name the folder of its Qt in `PATH` or `LD_LIBRARY_PATH`, or for one launch
+`lq.launch(exe, env={"PATH": r"C:\Qt\6.7.3\msvc2019_64\bin"})`.
+
+A debug build made with MSVC needs an agent of its own: see
+[A debug build with MSVC](getting-started/install.md#a-debug-build-with-msvc).
+
 ## "the liberaqt agent did not report a port"
 
-The application launched but no agent called home. In order of likelihood:
+The application launched but no agent called home. When a library that the agent needs is missing,
+the error says `the liberaqt agent could not load into the application` and names it. Otherwise,
+in order of likelihood:
 
 1. **No agent for that ABI.** Run `liberaqt doctor <exe>`. An agent for the right Qt version but
    the wrong compiler or architecture will not load.
@@ -33,6 +65,9 @@ The application launched but no agent called home. In order of likelihood:
 4. **A bundled `qt.conf`** redirecting plugin paths.
 5. **The process never constructs a `QGuiApplication`.** A `QCoreApplication`-only tool ignores
    the injection environment entirely. Launch it with whatever arguments make it build a GUI.
+6. **On Linux, an agent from 0.1.0-dev.8 or older.** Those ask for glibc 2.32, which Ubuntu 20.04,
+   Debian 11 and RHEL 8 do not have, and some distributions' own Qt refuses them.
+   `liberaqt agents update` replaces them.
 
 Only generic-plugin injection is implemented; the other modes in
 [INJECTION.md](INJECTION.md) are designs.
@@ -49,6 +84,56 @@ is long, so for all of it run the application by hand with the variable set.
 
 Qt then narrates every plugin it considers, prints the keys it extracted from each, and says why
 it refused one. This is the highest-value diagnostic in the whole system — reach for it early.
+
+## "the agent did not answer within ..."
+
+The agent reported its port and then the application was too busy to answer, which it does from
+its GUI thread. An application that loads a lot as it starts can take longer than the 30 seconds
+that a launch allows: `lq.launch(exe, timeout=120)`. If it never answers, it is most likely stuck
+in a dialog of the system or waiting for something, so look at its window.
+
+## The application stands still for up to 30 seconds, now and then, on Linux
+
+An ordinary click ends in `no response to sync.wait_idle within 15.0s`, and the same test passes
+when it is run again. The copy of the application before this one was ended while it was saving
+its settings. Qt guards a settings file with a lock beside it, such as
+`~/.config/YourCompany/YourApp.conf.lock`. When that is left behind empty, Qt cannot tell that its
+owner is gone, and waits until it is 30 seconds old.
+
+- **`app.close()` did this itself up to 0.1.0.dev8.** It asked the application to quit and ended
+  it in the same moment, so settings that are saved at the end were never saved either. It gives
+  the application time to finish now. Update the package.
+- **`app.kill()` can still do it**, and so can a test run that is ended from outside. End with
+  `close()` where you can.
+- **Settings of their own keep tests apart**, which is worth having anyway, since no test then
+  starts with what another one saved:
+  `lq.launch(exe, env={"XDG_CONFIG_HOME": str(tmp_path)})`.
+
+## `IdleTimeoutError`, and the application does nothing
+
+Up to 0.1.0.dev8 an application could look busy although it was not, and then every action failed
+this way:
+
+- **on Linux**, when other programs used all of the processors, or in a container that is limited
+  to a part of one, as on many CI services;
+- **on Windows**, on a machine whose clock moves in steps of 15.6 ms. Most programs that play
+  sound or video, browsers among them, make it finer, so the same tests passed beside one.
+
+The agent decides it, so `liberaqt agents update` is the cure. With a newer agent the application
+really is busy: it works for a long time in one go, or again and again without a pause.
+
+There is one exception, a virtual machine that is fully loaded itself and whose host is too. It
+cannot tell how long its host kept it waiting, so a wait that takes 0.05 s elsewhere took 2 to 3 s
+there. Give the run a longer `default_timeout`, or one of the two machines less to do.
+
+## `ConnectionLostError`
+
+The application is gone. `the application has quit` says that it went by itself, so look at what
+the test did before: closing the last window makes most applications quit. Anything else means
+that it crashed, or that something ended it. `app.logs` has what it printed, and `app.close()`
+returns its exit code.
+
+Up to 0.1.0.dev8 the action that quit the application raised this as well, although it had worked.
 
 ## A child process has no agent
 
@@ -118,6 +203,9 @@ Then check, in this order:
 - **Is the target off-screen or in a hidden tab?** A user could not click it either. Use
   `mode="synthetic"` if reaching it anyway is what you want.
 - **Is the window inactive?** A native press activates it first, but a *synthetic* one does not.
+- **Did something else come to the front?** Qt closes the open menus and combo box lists then. Up to
+  0.1.0.dev8 a menu path that lost its menu ended in `a menu did not appear after being clicked`;
+  a newer agent opens it again. A menu that your test opened with a click of its own stays closed.
 - **Was the target still moving?** Waiting for idle covers the event queue, not animations, so an
   action right after one that starts a slide or an expansion can land mid-animation. Assert the
   end state with `expect(...)` before acting on what the animation revealed.
@@ -157,6 +245,8 @@ normal under test and guaranteed when several are running. Keys are therefore ai
 
 - Click the field first — that is what sets focus.
 - Assert on **where the text landed**, not on `hasFocus()`.
+- `press("a")` and `press("Space")` enter nothing with an agent from 0.1.0-dev.8 or older, and
+  report success. `type("a")` works with every agent, and `liberaqt agents update` replaces it.
 
 ## `UnsupportedOperationError`
 
@@ -245,10 +335,11 @@ the item's window to the front, as the click before a user's typing would.
     same object again and again, `.count` and `.all()` count the repeats, and `:nth(1)` can name
     the same object as `:nth(0)`. `liberaqt agents update` replaces the agent.
 
-!!! note "Quick support is optional at build time"
-    `agent/CMakeLists.txt` compiles the Quick backend only when `find_package(Qt Quick Qml)`
-    succeeds. Without it, `LIBERAQT_HAVE_QUICK` is undefined and Quick support compiles out
-    entirely. Check `app.capabilities["quick"]` before debugging any QML failure.
+!!! note "Check `app.capabilities["quick"]` first"
+    Every published agent drives QML. An application that ships no Qt Quick libraries loads the
+    agent's second half, which cannot, and reports `False`; it has no QML to drive. If a program that
+    does show QML reports `False`, its agent was built from a Qt without the `qtdeclarative`
+    development files (`qt6-declarative-dev` on Ubuntu and Debian). Install them and build it again.
 
 ## A widget has nothing inside it
 
@@ -261,6 +352,9 @@ The meta-object is the way in:
 loc.methods()                 # what can be called
 loc.invoke("someSlot", 1, 2)
 ```
+
+A `QFileDialog` with nothing in it is something else: the dialog on the screen is the system's own.
+[File dialogs](guide/actions.md#file-dialogs) says how to get Qt's.
 
 ## Things that look like bugs and are not
 

@@ -61,6 +61,10 @@ public:
     void registerCommand(const QString &name, Handler handler);
     void registerAsyncCommand(const QString &name, AsyncHandler handler);
 
+    // Answers the input that has been performed and not answered yet. For when the application
+    // quits: the event loop that was to answer it has ended, and the input may be the reason.
+    void answerInput();
+
     // Every command this build actually answers, sorted. Sent in the hello banner so a client can
     // ask what is supported instead of discovering it by calling and being refused: the Python
     // Cmd table lists more names than any one agent registers, and an agent built without Qt
@@ -74,10 +78,13 @@ private:
     // asynchronously so the reply waits until the queue has been drained -- see the comment on
     // the definition for why replying immediately is a bug and not an optimisation.
     void registerInputCommand(const QString &name, Handler handler);
+    void answerWhenHandled(Resolver resolve, const QVariant &result);
 
     ObjectRegistry &m_registry;
     QMap<QString, Handler> m_handlers;
     QMap<QString, AsyncHandler> m_asyncHandlers;
+    QMap<int, std::function<void()>> m_inputs;      // the answers still to come, oldest first
+    int m_lastInput = 0;
 };
 
 } // namespace liberaqt

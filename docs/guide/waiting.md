@@ -150,7 +150,8 @@ win.wait_for_signal("clicked", timeout=5)
 ```
 
 `wait_for_idle` is the one to reach for after triggering something long-running. It is what every
-action already does internally.
+action already does internally. Only the application's own work counts: other programs that keep
+the machine busy make the wait a little longer, not endless.
 
 ## The lower-level helpers
 

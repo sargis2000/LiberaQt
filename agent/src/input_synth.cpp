@@ -22,6 +22,7 @@
 #include <QPoint>
 #include <QPointer>
 #include <QStringList>
+#include <QStyleHints>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWidget>
@@ -68,6 +69,12 @@ InputSynth::Mode modeFor(const QVariantMap &params)
                            QStringLiteral("unknown input mode '%1'; expected 'native' or "
                                           "'synthetic'").arg(name));
     }
+    if (mode == InputSynth::Mode::Native && !compat::hasPlatformInput()) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("this Qt %1 lacks a private function that native input "
+                                          "goes through; use mode 'synthetic'")
+                               .arg(QString::fromLatin1(qVersion())));
+    }
     return mode;
 }
 
@@ -98,6 +105,57 @@ Held &held()
 {
     static Held state;
     return state;
+}
+
+// The time stamped on every native mouse event.
+//
+// Two presses of one button at one spot within the double-click interval are a double click to Qt,
+// which goes by their stamps, and a test's calls come milliseconds apart. So the second of two
+// click()s arrived as a double click: it opened the folder it was only to select, and a row just
+// ticked could not be unticked. A command's first press is therefore stamped as if the user had let
+// the interval run out before it. Nothing waits; the stamps run ahead of the time that has passed,
+// and never go back.
+//
+// Two presses still make a double click where that was asked for: within one click command, and by
+// a mouse.down() that follows another. They follow each other within a millisecond, and since 6.9
+// Qt takes two presses with the same stamp for two clicks, so no two get the same.
+struct MouseClock
+{
+    qint64 ahead = 0;
+    qint64 lastPress = 0;
+    bool byHand = false; // the last press was a mouse.down()
+
+    qint64 now() const { return compat::inputTime() + ahead; }
+};
+
+MouseClock &mouseClock()
+{
+    static MouseClock clock;
+    return clock;
+}
+
+// To be called before a command's first press.
+void beginPress(bool byHand = false)
+{
+    MouseClock &clock = mouseClock();
+    if (!byHand || !clock.byHand) {
+        const qint64 due = clock.lastPress
+                           + QGuiApplication::styleHints()->mouseDoubleClickInterval();
+        clock.ahead += qMax<qint64>(0, due - clock.now());
+    }
+    clock.byHand = byHand;
+}
+
+void postMouse(QWindow *window, const QPoint &global, Qt::MouseButtons buttons,
+               Qt::MouseButton button, QEvent::Type type, Qt::KeyboardModifiers mods)
+{
+    MouseClock &clock = mouseClock();
+    if (type == QEvent::MouseButtonPress) {
+        clock.ahead += qMax<qint64>(0, clock.lastPress + 1 - clock.now());
+        clock.lastPress = clock.now();
+    }
+    compat::postMouse(window, ulong(clock.now()), QPointF(window->mapFromGlobal(global)),
+                      QPointF(global), buttons, button, type, mods);
 }
 
 Qt::KeyboardModifier modifierOf(int key)
@@ -204,8 +262,7 @@ void nativeMouse(const Target &target, QEvent::Type type, Qt::MouseButtons butto
     // A move reports the buttons that are down: that is what makes it a drag and not a hover.
     if (type == QEvent::MouseMove)
         buttons |= state.buttons;
-    compat::postMouse(target.window, QPointF(target.window->mapFromGlobal(target.global)),
-                      QPointF(target.global), buttons, button, type, mods | state.modifiers);
+    postMouse(target.window, target.global, buttons, button, type, mods | state.modifiers);
     state.window = target.window;
     state.global = target.global;
 }
@@ -515,13 +572,34 @@ const ModifierKey ModifierKeys[] = {
 };
 const int ModifierKeyCount = int(sizeof(ModifierKeys) / sizeof(ModifierKeys[0]));
 
+// What a key enters, which a keyboard sends along with the key. Widgets insert the text and never
+// look at the key, so without it press("a") at a line edit typed nothing and reported success.
+//
+// Only what every keyboard layout agrees on: Shift with a letter is its capital, but Shift with a
+// digit is another character on each, so that has none. Ctrl, Alt and Meta make a key a command.
+QString textOf(int keyCode, Qt::KeyboardModifiers mods)
+{
+    if (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+        return QString();
+    const bool shift = mods.testFlag(Qt::ShiftModifier);
+    if (keyCode == Qt::Key_Tab && !shift)
+        return QStringLiteral("\t");
+    if (keyCode < Qt::Key_Space || keyCode > Qt::Key_ydiaeresis)
+        return QString();
+    const QChar ch(keyCode);
+    if (ch.isLetter())
+        return QString(shift ? ch.toUpper() : ch.toLower());
+    return shift && keyCode != Qt::Key_Space ? QString() : QString(ch);
+}
+
 // One chord, pressed the way a hand presses it: modifiers down, key down, key up, modifiers up.
 // Applications do watch the modifier keys themselves -- they swap cursors, switch rubber-band
 // modes and underline menu accelerators -- so delivering only the final combination skips
 // everything a user would have triggered on the way to it.
-void nativeChord(QWindow *window, int keyCode, Qt::KeyboardModifiers mods, const QString &text)
+void nativeChord(QWindow *window, int keyCode, Qt::KeyboardModifiers mods)
 {
     const Qt::KeyboardModifiers base = held().modifiers;   // already down, from input.press
+    const QString text = textOf(keyCode, mods | base);
     Qt::KeyboardModifiers down = base;
     for (const ModifierKey &modifier : ModifierKeys) {
         if (mods.testFlag(modifier.flag) && !base.testFlag(modifier.flag)) {
@@ -595,6 +673,7 @@ void InputSynth::clickNative(QWidget *widget, const QPoint &point, Qt::MouseButt
     ensureActive(widget, target.window);
     enterWindow(target);
     nativeMouse(target, QEvent::MouseMove, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    beginPress();
     nativeMouse(target, QEvent::MouseButtonPress, button, button, Qt::NoModifier);
     nativeMouse(target, QEvent::MouseButtonRelease, Qt::NoButton, button, Qt::NoModifier);
 }
@@ -604,6 +683,7 @@ void InputSynth::contextClickNative(QWidget *widget, const QPoint &point)
     const Target target = requireWindow(locate(widget, point));
     ensureActive(widget, target.window);
     nativeMouse(target, QEvent::MouseMove, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    beginPress();
     nativeMouse(target, QEvent::MouseButtonPress, Qt::RightButton, Qt::RightButton,
                 Qt::NoModifier);
     nativeMouse(target, QEvent::MouseButtonRelease, Qt::NoButton, Qt::RightButton,
@@ -630,6 +710,7 @@ QVariantMap InputSynth::click(ObjectRegistry &registry, const QVariantMap &param
         // down, and a widget that only reacts once entered ignores a click without it.
         enterWindow(target);
         nativeMouse(target, QEvent::MouseMove, Qt::NoButton, Qt::NoButton, mods);
+        beginPress();
         for (int i = 0; i < count; ++i) {
             nativeMouse(target, QEvent::MouseButtonPress, button, button, mods);
             nativeMouse(target, QEvent::MouseButtonRelease, Qt::NoButton, button, mods);
@@ -698,12 +779,13 @@ QVariantMap InputSynth::key(ObjectRegistry &registry, const QVariantMap &params)
         // Ctrl+F matches nothing at all while QApplication::activeWindow() is null.
         ensureActive(target.widget, target.window);
         for (int i = 0; i < count; ++i)
-            nativeChord(target.window, keyCode, mods, QString());
+            nativeChord(target.window, keyCode, mods);
     } else {
+        const Qt::KeyboardModifiers all = mods | held().modifiers;
         for (int i = 0; i < count; ++i) {
-            QKeyEvent press(QEvent::KeyPress, keyCode, mods | held().modifiers);
+            QKeyEvent press(QEvent::KeyPress, keyCode, all, textOf(keyCode, all));
             sendKey(target, &press);
-            QKeyEvent release(QEvent::KeyRelease, keyCode, mods | held().modifiers);
+            QKeyEvent release(QEvent::KeyRelease, keyCode, all, textOf(keyCode, all));
             sendKey(target, &release);
         }
     }
@@ -806,9 +888,9 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
         if (mode == InputSynth::Mode::Native) {
             if (down)
                 ensureActive(target.widget, target.window);
-            compat::postKey(target.window, type, keyCode, effective, QString());
+            compat::postKey(target.window, type, keyCode, effective, textOf(keyCode, effective));
         } else {
-            QKeyEvent event(type, keyCode, effective);
+            QKeyEvent event(type, keyCode, effective, textOf(keyCode, effective));
             sendKey(target, &event);
         }
         return {};
@@ -840,6 +922,7 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
         if (down) {
             ensureActive(widget, target.window);
             nativeMouse(target, QEvent::MouseMove, Qt::NoButton, Qt::NoButton, mods);
+            beginPress(true);
         }
         if (down)
             held.buttons |= button;
@@ -967,6 +1050,7 @@ QVariantMap InputSynth::drag(ObjectRegistry &registry, const QVariantMap &params
         QWindow *window = start.window;
         ensureActive(source, window);
         nativeMouse(start, QEvent::MouseMove, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        beginPress();
         nativeMouse(start, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton,
                     Qt::NoModifier);
         // Every later event goes through the *source's* window even when the pointer travels over
@@ -974,12 +1058,11 @@ QVariantMap InputSynth::drag(ObjectRegistry &registry, const QVariantMap &params
         // this is where a real drag's events would go too.
         for (int i = 1; i <= steps; ++i) {
             const QPoint global = globalFrom + (globalTo - globalFrom) * i / steps;
-            compat::postMouse(window, QPointF(window->mapFromGlobal(global)), QPointF(global),
-                              Qt::LeftButton, Qt::NoButton, QEvent::MouseMove, Qt::NoModifier);
+            postMouse(window, global, Qt::LeftButton, Qt::NoButton, QEvent::MouseMove,
+                      Qt::NoModifier);
         }
-        compat::postMouse(window, QPointF(window->mapFromGlobal(globalTo)), QPointF(globalTo),
-                          Qt::NoButton, Qt::LeftButton, QEvent::MouseButtonRelease,
-                          Qt::NoModifier);
+        postMouse(window, globalTo, Qt::NoButton, Qt::LeftButton, QEvent::MouseButtonRelease,
+                  Qt::NoModifier);
     } else {
         QMouseEvent press(QEvent::MouseButtonPress, from, globalFrom,
                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -1025,9 +1108,8 @@ void InputSynth::releaseHeld()
         for (Qt::MouseButton button : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
             if (state.buttons.testFlag(button)) {
                 state.buttons &= ~Qt::MouseButtons(button);
-                compat::postMouse(state.window, QPointF(state.window->mapFromGlobal(state.global)),
-                                  QPointF(state.global), state.buttons, button,
-                                  QEvent::MouseButtonRelease, state.modifiers);
+                postMouse(state.window, state.global, state.buttons, button,
+                          QEvent::MouseButtonRelease, state.modifiers);
             }
         }
     }

@@ -5,10 +5,11 @@ description: The measured state of LiberaQT's Qt Quick / QML support - what work
 
 # Qt Quick support, as measured
 
-Everything here is measured on Qt 6.7.3 and 6.5.3 (MinGW) and 5.15.0 (MSVC, x86) against two
-targets. `qmleasing` is a real Qt tool that puts a QWidget shell and a live Quick window in one
-process, pinned by `tests/e2e/qt/test_qml_live.py`. Its scene has no text input and no Qt Quick
-Controls, so Controls are measured on Qt's own `quick/layouts` example under Qt's `qml` runtime,
+Everything here is measured on Qt 6.7.3 and 6.5.3 (MinGW) and 5.15.0 (MSVC, x86), and its suites
+also pass on Linux with Qt 5.15 and 6.5 to 6.13, against two targets. `qmleasing` is a real Qt tool
+that puts a QWidget shell and a live Quick window in one process, pinned by
+`tests/e2e/qt/test_qml_live.py`. Its scene has no text input and no Qt Quick Controls, so Controls
+are measured on Qt's own `quick/layouts` example under Qt's `qml` runtime,
 pinned by `test_qml_controls_live.py`; Qt 5.15's copy of that example uses Qt Quick Controls 1, a
 different implementation of the same controls. QML support has moved faster than its
 documentation more than once, so re-measure before relying on any line of this after a change.
@@ -17,12 +18,17 @@ documentation more than once, so re-measure before relying on any line of this a
 
 `agent/CMakeLists.txt` compiles `quick_backend.cpp` only when `find_package(Qt Quick Qml)`
 succeeds. Without it `LIBERAQT_HAVE_QUICK` is undefined, the Quick splice compiles out, and every
-QML failure looks like a bug in code that was never built. CI's Qt 5.15 legs install no
-`qtdeclarative`, so those agents have no Quick support at all. An agent built without Quick also
-registers fewer commands, so check `app.capabilities["commands"]` before debugging anything else.
-Such an agent refuses a key aimed at a `QQuickItem` with `unsupported`, naming the build, and can
-grab no Quick window; a key aimed at a Quick *window* still goes to it as to any `QWindow`. That is
-read from the code: no agent without Quick has been driven at a Quick scene.
+QML failure looks like a bug in code that was never built. `app.capabilities["quick"]` says it, so
+check that before debugging anything else.
+
+Every published agent has Quick, the Qt 5.15 ones too, as a kit with `qtdeclarative` always gives
+two plugins. The second, `liberaqt_widgets`, is the same code without Quick, for an application that
+ships no Qt Quick and so cannot load the first (`agent-loading`). It answers `quick: false`, which is
+no fault: such a process has no Quick scene either. The one way to be wrong is a kit without
+`qtdeclarative` (a distribution's, before `qt6-declarative-dev` is installed): its only agent then
+loads into a QML program too. It refuses a key aimed at a `QQuickItem` with `unsupported`, naming
+the build, and can grab no Quick window; a key aimed at a Quick *window* still goes to it as to any
+`QWindow`. That is read from the code: no agent without Quick has been driven at a Quick scene.
 
 ## Discovery works
 
@@ -136,6 +142,11 @@ Measured on `quick/layouts`, native and synthetic: typing, Backspace, `<Ctrl+A>x
   With the Quick window in front it used to say that no window was active.
 - The pytest plugin's failure diagnostics, which grab every window by its handle, now save the
   Quick window too instead of warning `liberaqt: no screenshot of window N`.
+- **Qt 5 offscreen has no OpenGL without an X display**, and Qt Quick then ends the application
+  ("Failed to create OpenGL context") as its window is shown. So `_choose_platform()` in
+  `launcher.py` sets `QT_QUICK_BACKEND=software` there. `grabWindow()` answers nothing for what that
+  backend has drawn, so the agent takes the picture from the offscreen screen, which holds each
+  window's own. Qt 6 draws in software by itself and needed neither.
 
 Before this, a screenshot of a Quick item returned the shell's picture byte for byte: anything that
 was neither a widget nor a window fell through to `QApplication::activeWindow()`. It was then

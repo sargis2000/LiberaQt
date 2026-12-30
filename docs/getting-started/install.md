@@ -38,7 +38,7 @@ is what lets its own unit tests run on a machine with no Qt installed.
     alter your test runs:
 
     ```text title="requirements-dev.txt"
-    liberaqt[yaml]==0.1.0.dev8
+    liberaqt[yaml]==0.1.0.dev9
     ```
 
     Every release so far is a pre-release. pip and uv install one without being asked to for as
@@ -119,11 +119,19 @@ installed. With no agents yet it will say so — that is step 2.
 
 The agent is a Qt plugin loaded into the application under test, so it must match:
 
-- the application's Qt **minor** version — 6.7, not 6.8;
+- the application's **Qt version**, as in the table below;
 - its **compiler and standard library** — an MSVC agent will not load into a MinGW application;
 - its **CPU architecture** — a 32-bit application needs a 32-bit agent.
 
-Get all three from the application itself rather than guessing:
+| The application's Qt | Agent |
+|----------------------|-------|
+| 5.15 | 5.15 |
+| 6.5, 6.6 | 6.5 |
+| 6.7 and later, tried up to 6.13 | 6.7 |
+| 6.0 to 6.4 | none is published: [build one](#building-an-agent-from-source) from the same Qt version |
+
+Older versions than 5.15 are not supported. Get all three from the application itself rather than
+guessing:
 
 ```bash
 liberaqt doctor "C:\Program Files\YourApp\yourapp.exe"
@@ -139,6 +147,12 @@ target   C:\Program Files\YourApp\yourapp.exe
 
 None of that is guessed: linkage, version and compiler are read from the `QLibraryInfo::build()`
 stamp that Qt writes into whichever binary carries QtCore, and the hint names the exact tag.
+
+That binary is found the way the system finds it when the application starts: beside the
+application, through the libraries it uses, or in a folder that a variable names, `PATH` on
+Windows and `LD_LIBRARY_PATH` on Linux. An application you have just built often has its Qt on
+`PATH`, set by the IDE. Run `doctor` with the same variable set, and give it to a launch with
+`launch(..., env={"PATH": ...})` when the tests run without it.
 
 ### Installing a prebuilt agent
 
@@ -156,13 +170,14 @@ a launch of C:\Program Files\YourApp\yourapp.exe will load it
 
 The last line is the check that matters: it resolves the application against what is now
 installed, exactly as `launch()` will. An application on a Qt minor version that has no agent of
-its own gets the newest older one that loads into it -- Qt 6.8 gets the 6.7 agent -- since Qt
-accepts a plugin built against an older minor version of the same major release and refuses a
-newer one.
+its own gets the newest older one that loads into it. Qt refuses a plugin built against a newer
+version than its own, and Qt 6.7 renamed a function that the agent uses, so an older agent does
+not load into 6.7 or later either.
 
 When the binary does not say something, `install` asks rather than guessing: `--qt 5.15` for a
-version it cannot read, `--compiler msvc2019` or `--compiler mingw` for a compiler it cannot read.
-One that contradicts the binary is refused, since that agent could never load.
+version it cannot read, as for a script or an AppImage that starts the application, `--compiler
+msvc2019` or `--compiler mingw` for a compiler it cannot read. One that contradicts the binary is
+refused, since that agent could never load.
 
 `--tag` installs the tag `doctor` named, outright. `--qt` with `--compiler` and no application
 builds a tag from parts, but for *this machine's* architecture: on 64-bit Windows
@@ -205,8 +220,16 @@ liberaqt agents build --all                             # every kit found
 liberaqt agents build --tag ... --dry-run               # print the commands, run nothing
 ```
 
-`agents kits` lists every desktop Qt kit it can find, marking the ones you already have an agent
-for:
+It needs CMake and Ninja, and the compiler the kit was built with. On Debian and Ubuntu:
+
+```bash
+sudo apt install g++ cmake ninja-build libgl1-mesa-dev                               # a kit from Qt's installer
+sudo apt install g++ cmake ninja-build qt6-base-private-dev qt6-declarative-dev      # the distribution's Qt 6
+sudo apt install g++ cmake ninja-build qtbase5-private-dev qtdeclarative5-dev        # the distribution's Qt 5
+```
+
+`agents kits` lists every desktop Qt kit it can find, on Linux the distribution's own Qt too,
+marking the ones you already have an agent for:
 
 ```title="Output"
 TAG                                    AGENT        KIT
@@ -285,6 +308,30 @@ The same steps, if you would rather run them yourself or need a flag the command
           --prefix "%LOCALAPPDATA%\liberaqt\agents\qt5.15-windows-x86_64-msvc2019"
     ```
 
+#### A debug build with MSVC
+
+A debug build made with MSVC uses the debug build of Qt, `Qt6Cored.dll`, and Qt lets no release
+plugin into it: "Cannot mix debug and release libraries". The published agents are release
+builds, so `doctor`, `agents install` and `launch()` refuse such an application and say why. On
+Linux and with MinGW, Qt makes no such difference, and a debug build is driven like any other.
+
+Drive another build of the application if you can: Release, or RelWithDebInfo, which keeps the
+debug information and uses the release Qt.
+
+If it has to be the debug build, build the agent as one too, into a folder of its own:
+
+```bat
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64
+cmake -S agent -B build/agent-debug -G Ninja ^
+      -DCMAKE_PREFIX_PATH=C:/Qt/6.7.3/msvc2019_64 -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/agent-debug --parallel
+cmake --install build/agent-debug --prefix "C:\debug-agents\qt6.7-windows-x86_64-msvc2019"
+set LIBERAQT_AGENT_PATH=C:\debug-agents
+```
+
+Set `LIBERAQT_AGENT_PATH` only where the debug build is tested. An agent in that folder hides the
+installed one with the same tag, and a debug agent is of no use to a release build.
+
 !!! tip "Two rules that save an hour"
     - **Use a separate build directory per ABI.** Two configurations cannot share one.
     - **Always `-G Ninja` on Windows.** The "MinGW Makefiles" generator chokes on drive-letter
@@ -307,10 +354,13 @@ agents you already have.
 The tag format is `qt<minor>-<platform>-<arch>-<compiler>`, and the install layout **must** be:
 
 ```
-<prefix>/plugins/generic/liberaqt.dll     # or libliberaqt.so
+<prefix>/plugins/generic/liberaqt.dll             # or libliberaqt.so
+<prefix>/plugins/generic/liberaqt_widgets.dll     # or libliberaqt_widgets.so
 ```
 
 `QT_PLUGIN_PATH` is pointed at `<prefix>/plugins`, so a plugin anywhere else is simply not found.
+The two files are one agent: the first drives QML as well and needs Qt Quick, and the second is
+for an application that was shipped without it. Each application loads the one it can.
 
 !!! danger "Agents are not versioned with the repository"
     They live in the cache, so pulling a new revision of the source does **not** update them.
@@ -324,7 +374,7 @@ liberaqt doctor "C:\Program Files\YourApp\yourapp.exe"
 ```
 
 ```title="Output"
-liberaqt 0.1.0.dev8  (protocol 1)
+liberaqt 0.1.0.dev9  (protocol 1)
 python   3.12.7  on windows-x86_64
 cache    C:\Users\you\AppData\Local\liberaqt
 agents installed:
@@ -337,4 +387,5 @@ target   C:\Program Files\YourApp\yourapp.exe
 OK
 ```
 
-You are ready for [your first test](first-test.md).
+You are ready for [your first test](first-test.md). On Linux, [Linux](../guide/linux.md) covers
+what differs there: displays, Wayland, start scripts and a distribution's own Qt.

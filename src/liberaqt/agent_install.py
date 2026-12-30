@@ -329,8 +329,8 @@ def install(tag: str, source: str | None = None, base_url: str | None = None) ->
             hint=(
                 f"Tried {source}\n"
                 f"  {exc}\n"
-                "Not every ABI is published -- Qt 5.15 msvc2015 and some 32-bit kits "
-                "have no runner to build them on. Build from a local Qt kit instead:\n"
+                "Not every ABI is published: none is for ARM, and none for 32-bit Linux. "
+                "Build one from a local Qt kit instead:\n"
                 f"  liberaqt agents build --tag {tag}\n"
                 f"Or point {BASE_URL_ENV} at somewhere that holds <tag>.zip."
             ),

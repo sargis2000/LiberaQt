@@ -3,6 +3,7 @@
 #include "menu_walker.h"
 
 #include "input_synth.h"
+#include "widget_backend.h"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -26,9 +27,24 @@ namespace {
 constexpr int StageTimeoutMs = 1500;
 constexpr int PollMs = 16;
 
+//: When a menu still hidden after the click that opens it is taken for an empty one, which Qt
+//: does not show since 6.8. Must stay below StageTimeoutMs. What it holds is settled at once,
+//: because aboutToShow has run by then; the rest is slack.
+constexpr int EmptyMenuMs = 500;
+
+//: How often a flow begins again after losing its popup to another program, and how long it waits
+//: for that program to have come to the front.
+constexpr int MaxRestarts = 3;
+constexpr int RestartMs = 100;
+
 // Runs a list of steps from the event loop. A step either reports Wait -- poll again until the
 // stage deadline -- or Next; failures are thrown as CommandError and become the rejection. The
 // object owns itself and dies when the flow ends either way.
+//
+// Qt closes every popup when the application loses the focus to another program, on Windows, X11
+// and Wayland alike. The popup a step waits for is then gone for good, and the flow begins again
+// with its first click, which is what a user does whose menu vanished. Nothing is activated
+// twice by that: a flow ends with the click that activates something.
 class ClickFlow : public QObject
 {
 public:
@@ -40,17 +56,39 @@ public:
         : m_steps(std::move(steps)), m_resolve(std::move(resolve)), m_reject(std::move(reject)),
           m_cleanup(std::move(cleanup)), m_timeoutMessage(std::move(stageTimeoutMessage))
     {
+        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this,
+                [this](Qt::ApplicationState state) {
+                    if (state != Qt::ApplicationActive)
+                        m_sinceFocusLost.start();
+                });
         m_deadline.start();
         QTimer::singleShot(0, this, [this] { tick(); });
     }
 
 private:
+    void beginAgain()
+    {
+        if (++m_restarts > MaxRestarts) {
+            throw CommandError(ErrorCode::Timeout,
+                               QStringLiteral("another program came to the front %1 times in a "
+                                              "row, and Qt closes every menu when it does")
+                                   .arg(m_restarts));
+        }
+        if (m_cleanup)
+            m_cleanup();
+        m_index = 0;
+        m_sinceFocusLost.invalidate();
+        m_deadline.restart();
+    }
+
     void tick()
     {
         try {
             while (m_index < m_steps.size()) {
                 if (m_steps.at(m_index)() == Step::Wait) {
-                    if (m_deadline.elapsed() > StageTimeoutMs) {
+                    if (m_sinceFocusLost.isValid() && m_sinceFocusLost.elapsed() >= RestartMs) {
+                        beginAgain();
+                    } else if (m_deadline.elapsed() > StageTimeoutMs) {
                         throw CommandError(ErrorCode::Timeout,
                                            m_timeoutMessage.arg(m_index));
                     }
@@ -58,6 +96,7 @@ private:
                     return;
                 }
                 ++m_index;
+                m_sinceFocusLost.invalidate();
                 m_deadline.restart();
                 // A step that queued input needs the queue drained before the next one can see
                 // its effect, so yield to the event loop between steps rather than running on.
@@ -85,7 +124,9 @@ private:
     std::function<void()> m_cleanup;
     QString m_timeoutMessage;
     QElapsedTimer m_deadline;
+    QElapsedTimer m_sinceFocusLost;  // valid from a loss of the focus to the next click
     int m_index = 0;
+    int m_restarts = 0;
 };
 
 QString actionLabel(const QAction *action)
@@ -121,11 +162,45 @@ QAction *findEntry(const QList<QAction *> &actions, const QString &wanted,
 struct Walk
 {
     QPointer<QAction> current;      // the entry the last stage clicked
+    QElapsedTimer sinceClick;       // running since then
     QList<QPointer<QMenu>> opened;  // every menu the walk opened, for cleanup on failure
     QVariantMap leaf;               // filled by the final stage, becomes the resolution
 };
 
 QPoint entryPoint(QMenu *menu, QAction *action);
+
+// Clicks an entry where its menu or menu bar shows it.
+void clickEntry(const std::shared_ptr<Walk> &walk, QWidget *shownBy, QAction *entry,
+                const QPoint &at)
+{
+    walk->current = entry;
+    walk->sinceClick.start();
+    InputSynth::clickNative(shownBy, at);
+}
+
+// The menu that clicking the entry `path` opened, or null while it is still on its way. Looking
+// anything up only once it is open is the point: aboutToShow has run.
+//
+// An empty menu may never appear (see EmptyMenuMs). It is returned all the same, so that an
+// entry looked for in it is reported missing and listing it gives nothing, as in a Qt that
+// shows it.
+QMenu *openedMenu(const std::shared_ptr<Walk> &walk, const QString &path)
+{
+    if (!walk->current)
+        throw CommandError(ErrorCode::Stale, QStringLiteral("a menu entry disappeared"));
+    QMenu *menu = walk->current->menu();
+    if (!menu) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("'%1' is not a submenu").arg(path));
+    }
+    if (!menu->isVisible()
+        && (walk->sinceClick.elapsed() < EmptyMenuMs
+            || !menu_walker::entriesOf(menu->actions()).isEmpty())) {
+        return nullptr;
+    }
+    walk->opened.append(menu);
+    return menu;
+}
 
 // Records what is being activated, read just before the final click -- afterwards a checkable
 // entry has already toggled.
@@ -138,21 +213,13 @@ void noteLeaf(const std::shared_ptr<Walk> &walk, QAction *leaf)
 }
 
 // One stage: find `wanted` inside the menu that clicking `walk->current` opened, and click it.
-// Looking the entry up only after the menu is on screen is the point -- aboutToShow has run.
 ClickFlow::Fn levelStage(const std::shared_ptr<Walk> &walk, const QString &wanted,
                          const QString &context, bool lastStage)
 {
     return [walk, wanted, context, lastStage]() {
-        if (!walk->current)
-            throw CommandError(ErrorCode::Stale, QStringLiteral("a menu entry disappeared"));
-        QMenu *menu = walk->current->menu();
-        if (!menu) {
-            throw CommandError(ErrorCode::Unsupported,
-                               QStringLiteral("'%1' is not a submenu").arg(context));
-        }
-        if (!menu->isVisible())
+        QMenu *menu = openedMenu(walk, context);
+        if (!menu)
             return ClickFlow::Step::Wait;
-        walk->opened.append(menu);
         QAction *entry = findEntry(menu->actions(), wanted, context);
         if (!entry->isEnabled()) {
             throw CommandError(ErrorCode::NotActionable,
@@ -160,14 +227,14 @@ ClickFlow::Fn levelStage(const std::shared_ptr<Walk> &walk, const QString &wante
         }
         if (lastStage)
             noteLeaf(walk, entry);
-        walk->current = entry;
-        InputSynth::clickNative(menu, entryPoint(menu, entry));
+        clickEntry(walk, menu, entry, entryPoint(menu, entry));
         return ClickFlow::Step::Next;
     };
 }
 
-// Closes whatever a failed walk managed to open: a test that could not walk a menu should not
-// leave one hanging over every later action, blocking input to everything behind it.
+// Closes whatever a walk managed to open before it failed or begins again: a test that could not
+// walk a menu should not leave one hanging over every later action, blocking input to everything
+// behind it.
 //
 // Drains the popup *stack* rather than hiding the menus the walk recorded. An application is
 // free to show its context menu with QMenu::exec(), and hiding such a menu from inside its own
@@ -181,6 +248,7 @@ std::function<void()> closeOpened(const std::shared_ptr<Walk> &walk)
             if (menu && menu->isVisible())
                 menu->close();
         }
+        walk->opened.clear();
         for (int guard = 0; guard < 8; ++guard) {
             QWidget *popup = QApplication::activePopupWidget();
             if (!popup)
@@ -240,36 +308,29 @@ ClickFlow::Fn openStage(const std::shared_ptr<Walk> &walk, const QString &wanted
                         const QString &context)
 {
     return [walk, wanted, context]() {
-        if (!walk->current)
-            throw CommandError(ErrorCode::Stale, QStringLiteral("a menu entry disappeared"));
-        QMenu *menu = walk->current->menu();
-        if (!menu || !menu->isVisible())
+        QMenu *menu = openedMenu(walk, context);
+        if (!menu)
             return ClickFlow::Step::Wait;
-        walk->opened.append(menu);
         QAction *entry = findEntry(menu->actions(), wanted, context);
         requireSubmenu(entry, context + QStringLiteral(" > ") + wanted);
         if (!entry->isEnabled()) {
             throw CommandError(ErrorCode::NotActionable,
                                QStringLiteral("the menu entry '%1' is disabled").arg(wanted));
         }
-        walk->current = entry;
-        InputSynth::clickNative(menu, entryPoint(menu, entry));
+        clickEntry(walk, menu, entry, entryPoint(menu, entry));
         return ClickFlow::Step::Next;
     };
 }
 
-// A listing's last step: once the menu the last click opened is on screen -- aboutToShow has
-// run -- read it, then close everything the walk opened. Listing leaves the screen as it found
-// it; a menu left hanging would swallow the next click.
-ClickFlow::Fn readStage(const std::shared_ptr<Walk> &walk)
+// A listing's last step: read the menu the last click opened, then close everything the walk
+// opened. Listing leaves the screen as it found it; a menu left hanging would swallow the next
+// click.
+ClickFlow::Fn readStage(const std::shared_ptr<Walk> &walk, const QStringList &path)
 {
-    return [walk]() {
-        if (!walk->current)
-            throw CommandError(ErrorCode::Stale, QStringLiteral("a menu entry disappeared"));
-        QMenu *menu = walk->current->menu();
-        if (!menu || !menu->isVisible())
+    return [walk, context = path.join(QStringLiteral(" > "))]() {
+        QMenu *menu = openedMenu(walk, context);
+        if (!menu)
             return ClickFlow::Step::Wait;
-        walk->opened.append(menu);
         walk->leaf.insert(QStringLiteral("entries"), menu_walker::entriesOf(menu->actions()));
         closeOpened(walk)();
         return ClickFlow::Step::Next;
@@ -320,13 +381,12 @@ void listMenu(QMenuBar *bar, const QStringList &path,
         QRect rect;
         QAction *entry = barEntry(guard, wanted, &rect);
         requireSubmenu(entry, wanted);
-        walk->current = entry;
-        InputSynth::clickNative(guard, rect.center());
+        clickEntry(walk, guard, entry, rect.center());
         return ClickFlow::Step::Next;
     });
     for (int i = 1; i < path.size(); ++i)
         steps.append(openStage(walk, path.at(i), path.mid(0, i).join(QStringLiteral(" > "))));
-    steps.append(readStage(walk));
+    steps.append(readStage(walk, path));
 
     new ClickFlow(steps, [walk, resolve](const QVariant &) { resolve(walk->leaf); },
                   std::move(reject), closeOpened(walk),
@@ -366,14 +426,13 @@ void listContextMenu(QWidget *target, const QPoint &point, const QStringList &pa
                                QStringLiteral("the menu entry '%1' is disabled")
                                    .arg(path.first()));
         }
-        walk->current = entry;
-        InputSynth::clickNative(menu, entryPoint(menu, entry));
+        clickEntry(walk, menu, entry, entryPoint(menu, entry));
         return ClickFlow::Step::Next;
     });
     for (int i = 1; i < path.size(); ++i)
         steps.append(openStage(walk, path.at(i), path.mid(0, i).join(QStringLiteral(" > "))));
     if (!path.isEmpty())
-        steps.append(readStage(walk));
+        steps.append(readStage(walk, path));
 
     new ClickFlow(steps, [walk, resolve](const QVariant &) { resolve(walk->leaf); },
                   std::move(reject), closeOpened(walk),
@@ -398,8 +457,7 @@ void walkMenu(QMenuBar *bar, const QStringList &path,
         QAction *entry = barEntry(guard, wanted, &rect);
         if (lastStage)
             noteLeaf(walk, entry);  // a bar entry with no menu is itself the action
-        walk->current = entry;
-        InputSynth::clickNative(guard, rect.center());
+        clickEntry(walk, guard, entry, rect.center());
         return ClickFlow::Step::Next;
     });
 
@@ -445,8 +503,7 @@ void walkContextMenu(QWidget *target, const QPoint &point, const QStringList &pa
         }
         if (lastStage)
             noteLeaf(walk, entry);
-        walk->current = entry;
-        InputSynth::clickNative(menu, entryPoint(menu, entry));
+        clickEntry(walk, menu, entry, entryPoint(menu, entry));
         return ClickFlow::Step::Next;
     });
 
@@ -486,11 +543,10 @@ void selectComboEntry(QComboBox *combo, int index,
             return ClickFlow::Step::Wait;
         const QModelIndex item =
             guard->model()->index(index, guard->modelColumn(), guard->rootModelIndex());
-        view->scrollTo(item);
-        const QRect rect = view->visualRect(item);
-        if (rect.isEmpty())
+        QPoint point;
+        if (!WidgetBackend::itemPoint(view, item, &point))
             return ClickFlow::Step::Wait;
-        InputSynth::clickNative(view->viewport(), rect.center());
+        InputSynth::clickNative(view->viewport(), point);
         return ClickFlow::Step::Next;
     });
 

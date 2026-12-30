@@ -7,16 +7,16 @@ explains which one applies to a given app.
 
 `QGuiApplication`'s constructor instantiates every plugin named in the `QT_QPA_GENERIC_PLUGINS`
 environment variable (or the `-plugin` command-line argument) through `QGenericPluginFactory`.
-This is a documented, supported Qt extension point that exists on Qt 5.15 and 6.7, on every
-desktop platform.
+This is a documented, supported Qt extension point that exists in Qt 5 and Qt 6, on every desktop
+platform.
 
 The launcher sets:
 
 ```
-QT_PLUGIN_PATH  = <cache>/agents/qt6.7-linux-gcc/plugins   (prepended to existing value,
+QT_PLUGIN_PATH  = <cache>/agents/qt6.7-linux-x86_64-gcc/plugins   (prepended to existing value,
                   followed by every other installed agent's plugins directory)
-QT_QPA_GENERIC_PLUGINS = <one key per installed agent>,liberaqt
-                         e.g. liberaqt_5_15_32_msvc,liberaqt_6_7_64_gnu,liberaqt
+QT_QPA_GENERIC_PLUGINS = <two keys per installed agent>,liberaqt
+                         e.g. liberaqt_6_7_64_gnu,liberaqt_6_7_64_gnu_widgets,liberaqt
 LIBERAQT_TOKEN  = <32 random hex chars>
 LIBERAQT_PORT   = 0            # 0 = ephemeral, agent reports back
 LIBERAQT_PORT_DIR  = <tmpdir>  # each agent writes <pid>.port here
@@ -30,19 +30,56 @@ Properties:
 * The plugin returns `nullptr` from `create()` — it is a pure side-effect plugin — and defers real
   work to a `QTimer::singleShot(0, ...)` so the event loop is running before the server binds.
 
-Constraint: **ABI compatibility**. A Qt plugin must be built against the same Qt minor version and
-the same compiler/C++ stdlib as the host. Hence one agent binary per matrix cell:
+Constraint: **ABI compatibility**. A Qt plugin must be built with the compiler family and pointer
+size of the host, and against its Qt version or an older one. On Linux GCC and Clang are one family.
+Qt keeps plugins loadable in later versions of the same major release, but the agent also calls
+private functions of QtGui, and those change: the function that activates a window was renamed in Qt
+6.7. Measured, an agent built against 6.5 loads into 6.5 and 6.6, and one built against 6.7 into 6.7
+and every version since, up to 6.13. Hence one agent per row and column:
 
-| Qt | Platform | Compiler | Artifact |
-| --- | --- | --- | --- |
-| 6.7 | Linux x86_64 | gcc 11 (manylinux_2_34) | `libliberaqt.so` |
-| 6.7 | Windows x64 | MSVC 2019/2022 | `liberaqt.dll` |
-| 5.15 | Linux x86_64 | gcc 11 | `libliberaqt.so` |
-| 5.15 | Windows x64 | MSVC 2019 | `liberaqt.dll` |
+| Built against | Loads into | Linux x86_64 | Windows x86_64 | Windows x86 |
+| --- | --- | --- | --- | --- |
+| Qt 5.15 | 5.15 | gcc | MSVC, MinGW | MSVC, MinGW |
+| Qt 6.5 | 6.5, 6.6 | gcc | MSVC, MinGW | -- |
+| Qt 6.7 | 6.7 and later | gcc | MSVC, MinGW | -- |
 
 `agent_registry.py` detects the AUT's Qt build by inspecting the linked Qt libraries
 (`ldd` / PE import table) before launch, then picks the matching artifact. On a mismatch it fails
-loudly with a build-from-source command rather than letting Qt silently skip the plugin.
+loudly with the command that installs or builds the right one, rather than letting Qt silently skip
+the plugin.
+
+### Two plugins per agent
+
+A library the agent links has to be one that the application's process can find, or the system
+refuses the plugin and Qt says nothing. The agent that drives QML links Qt Quick, and an
+application shipped with only the modules it uses itself often has none. So each agent is built
+twice: `liberaqt`, and `liberaqt_widgets`, which is the same code without Qt Quick under the key
+`<key>_widgets`. The launcher asks for both, the full one first, and one agent starts per process.
+
+What is left is QtCore, QtGui and QtWidgets. Neither plugin uses QtNetwork: the agent opens its
+socket through the system. On Linux it was worse than missing. The loader took the QtNetwork that
+the system had, of another Qt version, and Qt 5 ends an application that mixes two of its versions.
+
+When an application does lack a library, which for a program written purely in QML can be QtWidgets,
+`agent_registry.load_problems()` finds out by reading what the plugin's file asks for. That is what
+`liberaqt doctor` and a failed launch report.
+
+### On Linux
+
+The same Qt version is built differently by Qt's installer and by each distribution, and the agents
+are built against the installer's. Three things tied them to it, and each ended in an agent that did
+not load, or in an application that ended as it started:
+
+* **glibc.** A program linked on a newer system asks for that system's glibc. The agents ask for
+  nothing newer than their Qt does itself.
+* **C++'s own functions.** The QtCore of the 5.15 installer exports `operator delete`, and the linker
+  took it from there. No distribution's QtCore has it. The C++ library is linked first now.
+* **Qt's private functions** carry a version name that differs between distributions. The agent looks
+  them up by name when it starts, instead of linking them.
+
+`launch()` also puts the folder of the application's Qt libraries first on `LD_LIBRARY_PATH`. A
+plugin does not inherit the application's `RUNPATH`, so for a library that the application has not
+loaded itself, such as QtWidgets in a program written in QML, the system would look elsewhere.
 
 For static Qt builds, plugin loading is unavailable — use mechanism 4.
 
@@ -129,9 +166,9 @@ launcher: pick port dir, token, agent dir
 launcher: spawn AUT with env
 agent:    plugin constructed during QGuiApplication ctor
 agent:    singleShot(0) -> bind 127.0.0.1:0 -> write port to <LIBERAQT_PORT_DIR>/<pid>.port
-launcher: poll the port dir (50 ms, up to --startup-timeout, default 30 s);
+launcher: poll the port dir (50 ms, up to launch(timeout=...), default 30 s);
           the first file to appear is the application we launched
-client:   connect -> receive hello -> send auth -> receive ready
+client:   connect -> receive hello, in what is left of that timeout -> send auth -> receive ready
 client:   sync.wait_idle -> first window is up
 ```
 
@@ -214,8 +251,8 @@ minor version, pointer size and compiler together -- `liberaqt_5_15_64_msvc`,
 `liberaqt_6_7_64_gnu` -- and is generated by `agent/CMakeLists.txt` into `liberaqt_plugin.json`,
 with `plugin_key_for()` in `agent_registry.py` deriving the same string from an install tag. The launcher names them all in
 `QT_QPA_GENERIC_PLUGINS`, so each process asks for the one it can load and is refused the others
-harmlessly. Arming twice is safe: `Agent::start()` guards on `m_started`, and the plugin is a
-singleton behind `Agent::instance()`.
+harmlessly. Where a process could load several, such as the 6.7 and the 6.5 agent, or both plugins
+of one, the first to start is the only one: it notes so in the process, and the others stay asleep.
 
 Two practical notes:
 
@@ -259,8 +296,16 @@ cfg.window(title="Configurator").locator("QPushButton[text='OK']").click()
 `app.child_agents` lists them, `app.wait_for_child_agent()` blocks until one appears. The token is
 shared by inheritance, so authentication needs nothing extra. Two caveats: every Qt child now
 stands up a server, and a child may outlive the parent -- `coreconfig.exe` does, and cleanup only
-terminates what the launcher started directly.
+ends the application that was launched, not what that started.
 
-If no port file appears, the launcher reports the three likeliest causes (ABI mismatch,
-`QT_PLUGIN_PATH` overridden by a bundled `qt.conf`, app crashed at startup) with the AUT's captured
-stderr attached, plus the `QT_DEBUG_PLUGINS=1` command to run for the full loader trace.
+### When no agent reports
+
+The launcher finds out what it can before it gives up, and says it in the `LaunchError`:
+
+* **The application ended first**: its exit code or the signal that ended it, its last lines of
+  output, and what to do when Qt complained of the display, a platform plugin or OpenGL.
+* **A library is missing** that the agent needs: which one.
+* **It was a script** that started another application (Linux): that application's path.
+* Otherwise the likeliest causes, in order: an agent for another ABI, static Qt, a bundled `qt.conf`
+  that overrides `QT_PLUGIN_PATH`, and a process that never builds a GUI. Relaunching with
+  `env={"QT_DEBUG_PLUGINS": "1"}` makes Qt say why it refuses a plugin.

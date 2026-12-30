@@ -7,9 +7,11 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+class QAbstractItemView;
 class QAction;
 class QComboBox;
 class QMenuBar;
+class QModelIndex;
 class QObject;
 class QWidget;
 class QPoint;
@@ -74,6 +76,10 @@ public:
                                 ObjectRegistry &registry);
     static QVariantMap selectItem(QObject *object, const QVariantMap &params,
                                   const ObjectRegistry &registry);
+    // Scrolls an item into view and gives the middle of what then shows of it, in the coordinates
+    // of the view's viewport. False when nothing does. For a view that has no handle: a combo
+    // box's popup.
+    static bool itemPoint(QAbstractItemView *view, const QModelIndex &index, QPoint *out);
     static QVariantMap tabSelect(QObject *object, const QVariantMap &params);
 
     // What a combo box offers (kind "options") or a tab bar's tabs (kind "tabs"), read rather

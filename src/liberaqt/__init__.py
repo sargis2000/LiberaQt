@@ -25,6 +25,7 @@ become enabled, then waits for the UI to settle afterwards.
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -119,9 +120,10 @@ class LiberaQt:
             env: Variables to set for the application, laid over the current environment, e.g.
                 ``{"QT_DEBUG_PLUGINS": "1"}``. The injection variables are added on top.
             qt: Force a Qt version such as ``"6.7"`` instead of detecting it from the binary.
-                Needed when detection fails, for example for a statically linked build.
+                Needed when the file says nothing about Qt, as a script that starts the real
+                application does.
             object_map: Path to a YAML object map, which makes :meth:`Window.obj` usable.
-            timeout: Seconds to wait for the agent to report its port.
+            timeout: Seconds to wait for the agent in it to answer.
             headless: Run with the offscreen QPA platform. Linux only.
             record: Start the agent in recorder mode, as ``liberaqt record`` does.
 
@@ -129,18 +131,23 @@ class LiberaQt:
             A connected :class:`~liberaqt.application.Application`.
 
         Raises:
-            LaunchError: The executable is missing, exited early, or the agent never connected.
+            LaunchError: The executable is missing, exited early, or no agent reported from it.
             AgentMismatchError: No installed agent matches the application's Qt build.
+            ConnectionLostError: The application was still too busy starting to answer.
         """
         from .launcher import launch as _launch
 
+        deadline = time.monotonic() + timeout
         process = _launch(executable, args=args, cwd=cwd, env=env, qt=qt,
                           timeout=timeout, headless=headless, record=record)
         transport = Transport(port=process.port, token=process.token, trace=self.trace)
         try:
-            transport.connect(timeout=10.0)
-        except LiberaQtError:
+            transport.connect(timeout=max(deadline - time.monotonic(), 10.0))
+        except LiberaQtError as exc:
+            ended = process.ended_early()
             process.terminate()
+            if ended is not None:
+                raise ended from exc
             raise
         session = Session(transport, ObjectMap.load(object_map),
                           default_timeout=self.default_timeout, slowmo=self.slowmo)

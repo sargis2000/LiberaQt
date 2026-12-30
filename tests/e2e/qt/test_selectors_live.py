@@ -419,9 +419,14 @@ def test_a_type_typo_leads_with_the_nearest_class(win):
 
 
 def test_an_empty_menu_says_so(win):
-    """It used to end on "there is: " and nothing else, which reads as a truncated message."""
+    """It used to end on "there is: " and nothing else, which reads as a truncated message.
+
+    Qt 6.8 stopped showing an empty menu, and both calls below ended in "a menu did not appear
+    after being clicked".
+    """
     toolbar = "Bookmarks > Bookmarks Toolbar"
     try:
+        listed = win.menu(toolbar).entries()
         with pytest.raises(LiberaQtError) as excinfo:
             win.menu(f"{toolbar} > No Such Entry").trigger()
     finally:
@@ -434,3 +439,4 @@ def test_an_empty_menu_says_so(win):
         pytest.skip(f"this Assistant profile has toolbar bookmarks, so the menu is not empty: "
                     f"{message}")
     assert "the menu is empty" in message, message
+    assert listed == []

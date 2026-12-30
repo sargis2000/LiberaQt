@@ -96,11 +96,16 @@ class Window(Locator):
         self._session.call(Cmd.INVOKE, {"handle": self._handle, "method": "__activate", "args": []})
 
     def close(self) -> None:
-        """Close this window, as clicking its close button would.
+        """Close this window, as clicking its close button would, and wait for the UI to settle.
 
-        The application may refuse, for example to prompt about unsaved changes.
+        The window may stay: an application with unsaved changes asks about them first. What it
+        asks is a window of its own then, for the test to find and answer. Closing the last window
+        makes most applications quit.
         """
-        self._session.call(Cmd.INVOKE, {"handle": self._handle, "method": "close", "args": []})
+        # Queued, because closing it does not return before such a question has been answered.
+        self._session.call(Cmd.INVOKE, {"handle": self._handle, "method": "close", "args": [],
+                                        "queued": True})
+        settle(self._session, f"closing {self!r}")
 
     def resize(self, width: int, height: int) -> None:
         """Resize the window.

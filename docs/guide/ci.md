@@ -8,12 +8,12 @@ step provides them, and when one is missing the result is often a run that looks
 ## 1. Install the package and an agent from the same release
 
 Pin both to one release, so the client and the agent it talks to come from the same code. The
-package and the release tag spell the same version differently: `0.1.0.dev8` is `v0.1.0-dev.8`.
+package and the release tag spell the same version differently: `0.1.0.dev9` is `v0.1.0-dev.9`.
 
 ```bash
-pip install "liberaqt[yaml]==0.1.0.dev8"
+pip install "liberaqt[yaml]==0.1.0.dev9"
 liberaqt agents install "path/to/your-app" \
-    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.8
+    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.9
 ```
 
 Given the application, `agents install` reads its Qt version, compiler and architecture from the
@@ -34,34 +34,37 @@ first and never written to ([Where agents live](../getting-started/install.md#3-
 liberaqt doctor "path/to/your-app"
 ```
 
-`doctor` exits non-zero when no installed agent matches the application, so as a step of its own
-it stops the job before a single test runs, with the reason in the log. Without it the same
-problem surfaces later as a `LaunchError` from every test. On Linux it also reports whether a
-display is present.
+`doctor` exits non-zero when no installed agent matches the application, or when the agent needs a
+library that the application does not bring, so as a step of its own it stops the job before a
+single test runs, with the reason in the log. Without it the same problem surfaces later as a
+`LaunchError` from every test. On Linux it also reports whether a display is present.
 
 ## 3. Give the windows somewhere to exist
 
 === "Linux"
 
-    Runners have no display. Use either Qt's offscreen platform or a virtual X server:
+    Runners have no display. Use a virtual X server, or Qt's offscreen platform:
 
     ```bash
-    pytest tests/ui --liberaqt-headless           # QT_QPA_PLATFORM=offscreen
     xvfb-run -a pytest tests/ui                   # a real X server, in memory
+    pytest tests/ui --liberaqt-headless           # QT_QPA_PLATFORM=offscreen
     ```
 
-    `--liberaqt-headless` (or `headless = true` in `liberaqt.toml`) sets `QT_QPA_PLATFORM` to
-    `offscreen` unless the environment already sets it. The offscreen platform still loads
-    QtGui's own dependencies, and a minimal runner image can lack them. On GitHub's Ubuntu images
-    this was enough:
+    Prefer `xvfb-run` for an application as it is shipped to its users, which often lacks Qt's
+    offscreen plugin, and for a test that depends on a real screen. [Linux](linux.md) has the
+    rest of the difference. `--liberaqt-headless` (or `headless = true` in `liberaqt.toml`) sets
+    `QT_QPA_PLATFORM` to `offscreen` unless the environment already sets it.
+
+    Either way Qt loads libraries that a container or a minimal image lacks. On an Ubuntu 24.04
+    with nothing else installed, these were enough for Qt 5.15 and for Qt 6.5 to 6.13:
 
     ```bash
-    sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libglib2.0-0 libdbus-1-3
+    sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libglib2.0-0 \
+        libdbus-1-3 libgssapi-krb5-2
+    # and for xvfb-run
+    sudo apt-get install -y xvfb xauth libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+        libxcb-shape0 libxcb-xinerama0 libxkbcommon-x11-0
     ```
-
-    Prefer `xvfb-run` when a test depends on what a window manager or a real screen would do
-    (window activation, screen geometry, multiple screens). The offscreen platform has no window
-    manager.
 
 === "Windows"
 
@@ -71,10 +74,10 @@ display is present.
     automatic logon, or the runner started from that user's login).
 
 What has been measured: every agent this project publishes is launched in its own CI into Qt
-Assistant, offscreen on Linux and on a hosted Windows runner, and must attach under the right
-plugin key and resolve selectors there. That proves the agent loads and the object tree can be
-read on those machines. It does not prove input: no click, key or drag is sent in those runs.
-Run a few of your own interaction tests on the runner before you trust a green job.
+Assistant, offscreen on Linux and on a hosted Windows runner. It must attach under the right
+plugin key, resolve selectors, click a menu open and type into a field there. That is a smoke
+test, and your application is not Assistant: run a few of your own interaction tests on the runner
+before you trust a green job.
 
 ## 4. Make a missing application fail, not skip
 
@@ -137,21 +140,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Build or download your application here, so that $APP exists.
+      # Build or download your application here, so that $APP exists. An artifact loses its
+      # permission to be executed: on Linux, chmod +x "$APP" after downloading one.
 
       - name: Install LiberaQT and the agent the application needs
         shell: bash
         run: |
-          pip install "liberaqt[yaml]==0.1.0.dev8"
+          pip install "liberaqt[yaml]==0.1.0.dev9"
           liberaqt agents install "$APP" \
-            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.8
+            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.9
           liberaqt doctor "$APP"
 
       - name: Libraries Qt's offscreen platform loads
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libglib2.0-0 libdbus-1-3
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libglib2.0-0 \
+            libdbus-1-3 libgssapi-krb5-2
 
       - name: Run the UI tests
         shell: bash
@@ -166,10 +171,13 @@ jobs:
           path: liberaqt-trace/
 ```
 
-The agent brings no Qt of its own: it loads the application's. Besides QtCore and QtGui it needs
-the application's QtWidgets and QtNetwork, and QtQuick and QtQml where the agent was built with
-Quick support. An application deployed with only the modules it uses itself can lack one of
-them, and Qt then drops the agent without an error. The symptom is a `LaunchError` although
-`liberaqt doctor` reports a matching agent, since `doctor` reads the binary and loads nothing. On
-Linux, `ldd` on the installed `libliberaqt.so` names the missing library, and
-[Troubleshooting](../troubleshooting.md) has the rest.
+The agent brings no Qt of its own: it uses the application's QtCore, QtGui and QtWidgets, and Qt
+Quick only where the application has it. An application with widgets always brings all of that. A
+program written purely in QML may be shipped without QtWidgets: `liberaqt doctor` and the
+`LaunchError` both name the library that is missing.
+
+!!! note "Agents from 0.1.0-dev.8 or older need more"
+    They need QtNetwork as well, and those with QML support need Qt Quick, in every application.
+    Qt drops an agent whose libraries are missing without an error, so an application shipped with
+    only the modules it uses itself could not be driven, and nothing said why.
+    `liberaqt agents update` replaces them.

@@ -1,6 +1,6 @@
 ---
 name: write-tests
-description: Write, extend, review or fix UI tests for a Qt desktop application with LiberaQT - the `liberaqt` Python package, which injects an agent into a Qt 5.15 / 6.5 / 6.7 application and drives its live QObject tree from Python and pytest. Use whenever the work touches `from liberaqt import ...`, `win.locator(...)`, `expect(...)`, a `liberaqt.toml`, an `objects.yaml` object map or the `liberaqt` CLI, or when asked to automate or test a Qt Widgets or QML application and the project already depends on liberaqt.
+description: Write, extend, review or fix UI tests for a Qt desktop application with LiberaQT - the `liberaqt` Python package, which injects an agent into an application built with Qt 5.15 or with 6.5 and later and drives its live QObject tree from Python and pytest. Use whenever the work touches `from liberaqt import ...`, `win.locator(...)`, `expect(...)`, a `liberaqt.toml`, an `objects.yaml` object map or the `liberaqt` CLI, or when asked to automate or test a Qt Widgets or QML application and the project already depends on liberaqt.
 ---
 
 # Writing LiberaQT tests
@@ -142,9 +142,10 @@ These are the steps that catch people out:
   from the binary. Pass `--base-url https://github.com/sargis2000/LiberaQt/releases/download/<release>`
   to pin it to the release the package came from. Then run `liberaqt doctor "<exe>"` as a step
   of its own: it exits non-zero when no agent matches.
-- **Linux:** `--liberaqt-headless` (Qt's offscreen platform) or `xvfb-run -a pytest ...`.
-  **Windows:** no headless mode; the runner needs a logged-in desktop session, which GitHub's
-  hosted Windows runners have and a runner installed as a service does not.
+- **Linux:** `xvfb-run -a pytest ...`, or `--liberaqt-headless` where nothing can be installed. The
+  second needs Qt's offscreen plugin, which an application as shipped often lacks. **Windows:** no
+  headless mode; the runner needs a logged-in desktop session, which GitHub's hosted Windows runners
+  have and a runner installed as a service does not.
 - **A missing application skips, and skips pass.** Pass `--liberaqt-exe=<exe>` explicitly and
   add `-rs` so the job log shows every skip and its reason.
 - **Upload `liberaqt-trace/` on failure.** The token is redacted from it. Raise the timeout on

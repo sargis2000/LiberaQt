@@ -6,8 +6,10 @@
 #include "object_registry.h"
 
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
+#include <QPixmap>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlExpression>
@@ -15,6 +17,7 @@
 #include <QQuickRenderControl>
 #include <QQuickWindow>
 #include <QRectF>
+#include <QScreen>
 
 namespace liberaqt {
 
@@ -169,7 +172,14 @@ QImage QuickBackend::grab(QObject *object)
     // Renders the scene and reads it back; it blocks until the render loop has done so, without
     // turning the event loop. QWindow itself has nothing to grab a scene graph with, and a
     // QQuickWindow is not a widget, so QWidget::grab() never applied.
-    const QImage image = window->grabWindow();
+    QImage image = window->grabWindow();
+    // Qt 5's offscreen platform does not hand back what Qt Quick has drawn without OpenGL, which
+    // is how it draws where there is no display. Its screen does: on that platform it gives this
+    // window's own picture, never what lies in front of it.
+    if (image.isNull() && window->screen()
+        && QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        image = window->screen()->grabWindow(window->winId()).toImage();
+    }
     if (image.isNull()) {
         throw CommandError(ErrorCode::Unsupported,
                            QStringLiteral("nothing to grab: %1 rendered no image; is it shown?")

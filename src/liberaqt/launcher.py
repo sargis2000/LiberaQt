@@ -11,13 +11,16 @@ Windows DLL-injection fallbacks that INJECTION.md describes have a README each a
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -63,6 +66,23 @@ def read_endpoints(port_dir: Path) -> list[AgentEndpoint]:
     return found
 
 
+def _linux_stat(pid: int) -> list[str] | None:
+    """The fields of ``/proc/<pid>/stat`` from the state on, or None when there is no such process.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        The state first, and the start time at 19. The name before them may hold spaces and
+        brackets, so they are counted from its last one.
+    """
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return text[text.rindex(")") + 1:].split()
+
+
 def pid_alive(pid: int) -> bool:
     """Whether a process with this id is running right now.
 
@@ -70,8 +90,12 @@ def pid_alive(pid: int) -> bool:
         pid: The process id.
 
     Returns:
-        False once the process has exited, even while a handle to it keeps its id reserved.
+        False once the process has exited, even while a handle to it, or a parent that has not
+        asked for its exit code, keeps its id reserved.
     """
+    if sys.platform.startswith("linux"):
+        stat = _linux_stat(pid)
+        return stat is not None and stat[0] not in ("Z", "X")
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -100,6 +124,69 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def started_at(pid: int) -> int | None:
+    """When a running process started, which tells it from a later one that got the same id.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        A number to compare with another answer of this function, or None when the process has
+        exited or the system does not say.
+    """
+    if not pid_alive(pid):
+        return None
+    if sys.platform.startswith("linux"):
+        stat = _linux_stat(pid)
+        return int(stat[19]) if stat else None
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE,
+                                             *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x1000, False, pid)    # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            created, *others = (wintypes.FILETIME() for _ in range(4))
+            if not kernel32.GetProcessTimes(handle, ctypes.byref(created),
+                                            *(ctypes.byref(t) for t in others)):
+                return None
+            return (created.dwHighDateTime << 32) | created.dwLowDateTime
+        finally:
+            kernel32.CloseHandle(handle)
+    return None
+
+
+def _started_with(token: str) -> dict[int, dict[str, str]]:
+    """The running processes of one launch, as Linux knows them.
+
+    They are told by the token, which every one inherits. Their parents would not do: an
+    application whose script has ended has none that leads back to the launch.
+
+    Args:
+        token: The launch's ``LIBERAQT_TOKEN``.
+
+    Returns:
+        The environment each was started with, by process id.
+    """
+    found = {}
+    for folder in Path("/proc").glob("[0-9]*"):
+        try:
+            entries = os.fsdecode((folder / "environ").read_bytes()).split("\0")
+        except OSError:
+            continue            # another user's process, or one that has ended
+        env = {name: value for name, _, value in (entry.partition("=") for entry in entries)}
+        if env.get("LIBERAQT_TOKEN") == token:
+            found[int(folder.name)] = env
+    return found
+
+
 class LaunchedProcess:
     """A running application we started, and the details needed to talk to its agent.
 
@@ -111,15 +198,41 @@ class LaunchedProcess:
     """
 
     def __init__(self, popen: subprocess.Popen, port: int, token: str,
-                 log_lines: list[str], port_dir: Path, agent_pid: int | None = None):
+                 log_lines: list[str], port_dir: Path, agent_pid: int | None = None,
+                 reader: threading.Thread | None = None):
         self.popen = popen
         self.port = port
         self.token = token
         self.log_lines = log_lines
         self.port_dir = port_dir
         #: Process the agent we connected to actually runs in. Usually the process we spawned,
-        #: but not necessarily: an application is free to re-exec itself on startup.
+        #: but not necessarily: a script may have started it, and an application is free to
+        #: re-exec itself on startup.
         self.agent_pid = agent_pid if agent_pid is not None else popen.pid
+        self._agent_started = started_at(self.agent_pid) if self.agent_pid != popen.pid else None
+        self._reader = reader       # the thread that collects log_lines
+
+    def ended_early(self, timeout: float = 1.0) -> LaunchError | None:
+        """The error for an application that ended while it was being connected to.
+
+        Its agent reports a port while the application is still starting, so it can end between
+        the two. Qt 5 does that to a Qt Quick application which finds no OpenGL for its window.
+
+        Args:
+            timeout: Seconds to allow it, since its connections close before it is gone.
+
+        Returns:
+            What became of it and what it said, or None when it is running.
+        """
+        deadline = time.monotonic() + timeout
+        while self.is_running:
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.05)
+        # Behind a script there is no exit code but the script's own.
+        code = self.popen.poll() if self._agent_started is None else None
+        return _ended_first("ended" if code is None else _describe_exit(code), self.log_lines,
+                            self._reader)
 
     def agents(self) -> list[AgentEndpoint]:
         """Every agent running in this process tree, ours included.
@@ -153,8 +266,26 @@ class LaunchedProcess:
 
     @property
     def is_running(self) -> bool:
-        """Whether the process is still alive."""
-        return self.popen.poll() is None
+        """Whether the application is running, whatever became of a script that started it."""
+        if self._agent_started is None:
+            return self.popen.poll() is None
+        return started_at(self.agent_pid) == self._agent_started
+
+    def wait(self, timeout: float) -> bool:
+        """Wait for the application to end by itself, and for a script that started it.
+
+        Args:
+            timeout: Seconds to allow for it.
+
+        Returns:
+            Whether it has ended.
+        """
+        deadline = time.monotonic() + timeout
+        while self.is_running or self.popen.poll() is None:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.02)
+        return True
 
     def terminate(self, timeout: float = 5.0) -> int:
         """Terminate the process, killing it if it does not go quietly.
@@ -165,7 +296,8 @@ class LaunchedProcess:
         Returns:
             The process exit code.
         """
-        if self.is_running:
+        self._end_application(signal.SIGTERM, timeout)
+        if self.popen.poll() is None:
             self.popen.terminate()
             try:
                 self.popen.wait(timeout=timeout)
@@ -178,6 +310,45 @@ class LaunchedProcess:
             pass
         return self.popen.returncode or 0
 
+    def kill(self) -> int:
+        """End the process at once, and the application with it when a script started that.
+
+        Returns:
+            The process exit code.
+        """
+        self._end_application(KILL, 5.0)
+        self.popen.kill()
+        code = self.popen.wait(timeout=5)
+        shutil.rmtree(self.port_dir, ignore_errors=True)
+        return code
+
+    def _end_application(self, how: int, timeout: float) -> None:
+        """End the application itself, when what was launched is a script that started it.
+
+        Ending the script would leave it running, with nobody left to close it.
+
+        Args:
+            how: The signal to send first. :data:`KILL` follows when it is not enough.
+            timeout: Seconds to wait after each.
+        """
+        if self._agent_started is None:
+            return
+        for attempt in dict.fromkeys((how, KILL)):
+            deadline = time.monotonic() + timeout
+            while started_at(self.agent_pid) == self._agent_started:
+                if attempt is not None:
+                    try:
+                        os.kill(self.agent_pid, attempt)
+                    except OSError:
+                        return
+                    attempt = None
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
+
+
+#: Ends a process without asking it. Windows has the one way only.
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 #: Asked for last, so an agent built before per-ABI keys existed still loads. It collides across
 #: ABIs by definition, which is the whole reason the specific keys exist.
@@ -187,9 +358,10 @@ LEGACY_PLUGIN_SPEC = "liberaqt"
 def generic_plugin_specs(agent: agent_registry.AgentBuild) -> list[str]:
     """Plugin specs to name in ``QT_QPA_GENERIC_PLUGINS``, in the order Qt should try them.
 
-    Every installed agent's own key, so a child process of any ABI in the tree can ask for the
+    Every installed agent's own keys, so a child process of any ABI in the tree can ask for the
     plugin it is able to load, and each is refused the others harmlessly. The chosen agent goes
-    first, and the bare ``liberaqt`` last for builds predating the keys.
+    first, and the bare ``liberaqt`` last for builds predating the keys. A build has a second key
+    for the agent without Qt Quick, which an application that ships without it can load.
 
     Args:
         agent: The agent chosen for the process being launched.
@@ -197,14 +369,14 @@ def generic_plugin_specs(agent: agent_registry.AgentBuild) -> list[str]:
     Returns:
         The specs, without duplicates.
     """
-    specs = [agent.abi_key]
+    specs = list(agent.plugin_keys)
     try:
         others = agent_registry.installed()
     except OSError:
         others = []
     for build in others:
-        if build.exists() and build.abi_key not in specs:
-            specs.append(build.abi_key)
+        if build.exists():
+            specs += [key for key in build.plugin_keys if key not in specs]
     specs.append(LEGACY_PLUGIN_SPEC)
     return specs
 
@@ -342,48 +514,155 @@ def launch(executable: str, args: list[str] | None = None, cwd: str | None = Non
             never reported a port, or headless was requested off Linux.
         AgentMismatchError: No installed agent matches the application's Qt build.
     """
-    exe = Path(executable)
-    if not exe.exists() and not _on_path(executable):
-        raise LaunchError(f"executable not found: {executable}")
+    if headless and not sys.platform.startswith("linux"):
+        raise LaunchError("headless mode is only supported on Linux (offscreen QPA)")
+    base_env = overlay_environment(env)
+    exe = _find_program(executable, base_env or os.environ)
 
-    agent = agent_registry.resolve(str(exe), qt=qt)
+    agent = agent_registry.resolve(str(exe), qt=qt, env=base_env)
     token = secrets.token_hex(16)
     port_dir = Path(tempfile.mkdtemp(prefix="liberaqt-"))
 
-    child_env = build_environment(agent, token, port_dir, overlay_environment(env),
-                                  record=record)
-    qt_lib = agent_registry.qt_library_dir(str(exe))
+    child_env = build_environment(agent, token, port_dir, base_env, record=record)
+    qt_lib = agent_registry.qt_library_dir(str(exe), base_env)
     if qt_lib is not None:
-        # The agent's own Qt dependencies (QtNetwork, QtQuick) resolve against the application's
+        # The agent's own Qt dependencies (QtWidgets, QtQuick) resolve against the application's
         # Qt only through this: a dlopen'd plugin does not inherit the executable's RUNPATH.
         # Prepended, so the application's own resolution -- the same directory -- is unchanged.
         existing = child_env.get("LD_LIBRARY_PATH")
         child_env["LD_LIBRARY_PATH"] = (f"{qt_lib}{os.pathsep}{existing}" if existing
                                         else str(qt_lib))
-    if headless:
-        if sys.platform.startswith("linux"):
-            child_env.setdefault("QT_QPA_PLATFORM", "offscreen")
-        else:
-            raise LaunchError("headless mode is only supported on Linux (offscreen QPA)")
+    if sys.platform.startswith("linux"):
+        _choose_platform(child_env, agent.qt, headless)
 
     cmd = [str(exe), *(args or [])]
-    popen = subprocess.Popen(
-        cmd, cwd=cwd, env=child_env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
-    )
+    try:
+        popen = subprocess.Popen(
+            cmd, cwd=cwd, env=child_env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
+    except OSError as exc:
+        shutil.rmtree(port_dir, ignore_errors=True)
+        raise LaunchError(f"{exe} could not be started: {exc}",
+                          hint="Run it by hand to check it starts at all.") from exc
 
     log_lines: list[str] = []
-    threading.Thread(target=_pump, args=(popen, log_lines), daemon=True).start()
+    reader = threading.Thread(target=_pump, args=(popen, log_lines), daemon=True)
+    reader.start()
 
-    endpoint = _await_port(popen, port_dir, timeout, log_lines)
+    try:
+        endpoint = _await_port(popen, exe, token, port_dir, timeout, log_lines, reader)
+        if endpoint is None:
+            raise _no_answer(popen, exe, token, agent, child_env, timeout, log_lines)
+    except BaseException:
+        _end_launch(popen, token)
+        shutil.rmtree(port_dir, ignore_errors=True)
+        raise
     return LaunchedProcess(popen, endpoint.port, token, log_lines, port_dir,
-                           agent_pid=endpoint.pid)
+                           agent_pid=endpoint.pid, reader=reader)
 
 
-def _on_path(name: str) -> bool:
-    from shutil import which
-    return which(name) is not None
+def _choose_platform(env: dict[str, str], qt: str, headless: bool) -> None:
+    """Settle how Qt reaches the screen on Linux, as far as the environment leaves it open.
+
+    A Wayland desktop offers X11 too, and the application is started on that. Qt 6 would take
+    Wayland, where a window knows neither its place nor whether it is minimized, and where a menu
+    opens in answer to a real click: GNOME refuses one that does not, and Qt 6.9 and later then end
+    the application as soon as a submenu opens. It would also take the desktop from under
+    `xvfb-run`.
+
+    Args:
+        env: The application's environment, which is changed. What it settles itself is kept.
+        qt: The Qt version its agent is for, such as ``"5.15"``.
+        headless: Whether to draw on no screen at all.
+    """
+    if not env.get("QT_QPA_PLATFORM"):
+        wayland = env.get("WAYLAND_DISPLAY") or env.get("XDG_SESSION_TYPE") == "wayland"
+        if headless:
+            env["QT_QPA_PLATFORM"] = "offscreen"
+        elif wayland and env.get("DISPLAY"):
+            env["QT_QPA_PLATFORM"] = "xcb;wayland"      # the first of them that Qt can load
+    if (qt.startswith("5.") and env.get("QT_QPA_PLATFORM") == "offscreen"
+            and not env.get("DISPLAY")):
+        # Qt 5's offscreen platform has OpenGL from an X display only, and Qt Quick ends the
+        # application without it. Qt 6 draws in software by itself then.
+        env.setdefault("QT_QUICK_BACKEND", "software")
+
+
+def _end_launch(popen: subprocess.Popen, token: str) -> None:
+    """End everything a failed launch has started.
+
+    Behind a script that is the application too, and nobody would be left to close it.
+
+    Args:
+        popen: The process that was started.
+        token: The launch's ``LIBERAQT_TOKEN``.
+    """
+    if sys.platform.startswith("linux"):
+        for pid in _started_with(token):
+            try:
+                os.kill(pid, KILL)
+            except OSError:
+                continue        # it has ended meanwhile
+    elif sys.platform == "win32" and popen.poll() is None:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(popen.pid)], capture_output=True,
+                       check=False)
+    popen.kill()
+    try:
+        popen.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _hands_over(popen: subprocess.Popen, exe: Path, token: str) -> bool:
+    """Whether what was launched has ended and left the application running, as ``app &`` does.
+
+    Args:
+        popen: The process that was started, which has ended.
+        exe: The program it ran.
+        token: The launch's ``LIBERAQT_TOKEN``.
+
+    Returns:
+        False when it failed, or left nothing. Windows does not say what a script left, so any
+        that ended well is waited for there.
+    """
+    if popen.returncode != 0:
+        return False
+    if sys.platform.startswith("linux"):
+        return bool(_started_with(token))
+    return agent_registry.is_script(exe)
+
+
+def _find_program(executable: str, env: Mapping[str, str]) -> Path:
+    """The file to run for what ``launch()`` was given.
+
+    Args:
+        executable: A path, or the name of a program on ``PATH``.
+        env: The environment it will run in.
+
+    Returns:
+        Its path. A name has to be looked up here and not by the system, since the agent is
+        chosen by reading the file.
+
+    Raises:
+        LaunchError: There is no such program, or it is not one that can be run.
+    """
+    path = Path(executable)
+    if not path.exists():
+        found = shutil.which(executable, path=env.get("PATH"))
+        if found is None:
+            raise LaunchError(f"executable not found: {executable}",
+                              hint="Give the path of the application, or a name on PATH.")
+        return Path(found)
+    if path.is_dir():
+        raise LaunchError(f"{path} is a folder, not an application",
+                          hint="Give the path of the executable in it.")
+    if not os.access(path, os.X_OK):
+        raise LaunchError(f"{path} is not executable",
+                          hint=f"A download or a CI artifact loses that permission. Give it "
+                               f"back: chmod +x \"{path}\"")
+    return path
 
 
 def _pump(popen: subprocess.Popen, sink: list[str]) -> None:
@@ -406,8 +685,25 @@ def _pump(popen: subprocess.Popen, sink: list[str]) -> None:
             pass
 
 
-def _await_port(popen: subprocess.Popen, port_dir: Path, timeout: float,
-                log_lines: list[str]) -> AgentEndpoint:
+def _await_port(popen: subprocess.Popen, exe: Path, token: str, port_dir: Path, timeout: float,
+                log_lines: list[str], reader: threading.Thread) -> AgentEndpoint | None:
+    """Wait until an agent reports its port.
+
+    Args:
+        popen: The process that was started.
+        exe: The program it runs.
+        token: The launch's ``LIBERAQT_TOKEN``.
+        port_dir: Where agents report.
+        timeout: Seconds to wait.
+        log_lines: The output so far.
+        reader: The thread that collects it.
+
+    Returns:
+        The first agent to report, or None when none did in time.
+
+    Raises:
+        LaunchError: The application ended first.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # The first agent to publish is the application we launched; anything appearing later is
@@ -415,17 +711,74 @@ def _await_port(popen: subprocess.Popen, port_dir: Path, timeout: float,
         endpoints = read_endpoints(port_dir)
         if endpoints:
             return endpoints[0]
-        if popen.poll() is not None:
-            raise LaunchError(
-                f"the application exited with code {popen.returncode} before the agent connected",
-                hint="Run the executable by hand to check it starts at all.",
-                data={"log": log_lines[-40:]},
-            )
+        if popen.poll() is not None and not _hands_over(popen, exe, token):
+            raise _ended_first(_describe_exit(popen.returncode), log_lines, reader)
         time.sleep(0.05)
+    return None
 
-    popen.kill()
-    raise LaunchError(
-        f"the liberaqt agent did not report a port within {timeout:.0f}s",
+
+def _ended_first(how: str, log_lines: list[str], reader: threading.Thread | None) -> LaunchError:
+    """The error for an application that ended before its agent could be used.
+
+    Args:
+        how: What became of it, as :func:`_describe_exit` puts it.
+        log_lines: Its output.
+        reader: The thread that collects it.
+
+    Returns:
+        The error. An application's last words are usually the reason, so it waits for them.
+    """
+    if reader is not None:
+        reader.join(timeout=2.0)
+    return LaunchError(f"the application {how} before the agent connected{_last_output(log_lines)}",
+                       hint=_exit_hint(log_lines), data={"log": log_lines[-40:]})
+
+
+def _no_answer(popen: subprocess.Popen, exe: Path, token: str, agent: agent_registry.AgentBuild,
+               env: Mapping[str, str], timeout: float, log_lines: list[str]) -> LaunchError:
+    """The error for an application that runs without an agent reporting from it.
+
+    Args:
+        popen: The process that was started.
+        exe: The program it runs.
+        token: The launch's ``LIBERAQT_TOKEN``.
+        agent: The agent that was to load.
+        env: The environment it was started in.
+        timeout: How long it was waited for, in seconds.
+        log_lines: Its output.
+
+    Returns:
+        The error, with the reason as far as it can be found.
+    """
+    behind = _application_behind(exe, token, env)
+    application, env = behind or (str(exe), env)
+    missing = agent_registry.load_problems(agent, application, env)
+    if missing:
+        return LaunchError(
+            "the liberaqt agent could not load into the application:\n"
+            + "\n".join(f"    {line}" for line in missing),
+            hint=agent_registry.MISSING_LIBRARY_ADVICE,
+            data={"log": log_lines[-40:], "missing": missing},
+        )
+    if behind:
+        return LaunchError(
+            f"{exe} started {application}, from which no agent reported a port within "
+            f"{timeout:.0f}s",
+            hint=(
+                "Launch that application itself, and the agent and its libraries are found from "
+                "it.\n"
+                "  Or keep the script, and name what it does not say: the Qt version as qt=, and "
+                "the folder\n"
+                "  of the application's Qt libraries, which the agent needs too:\n"
+                f"    env={{'LD_LIBRARY_PATH': "
+                f"'{agent_registry.qt_library_dir(application, env)}'}}\n"
+                f"  liberaqt doctor {application} says whether it can be driven at all."),
+            data={"log": log_lines[-40:]},
+        )
+    ended = (f"{exe} {_describe_exit(popen.returncode)}, and what it started did not report a port"
+             if popen.poll() is not None else "the liberaqt agent did not report a port")
+    return LaunchError(
+        f"{ended} within {timeout:.0f}s",
         hint=(
             "Most likely causes, in order:\n"
             "    1. Agent/Qt ABI mismatch, or a STALE agent  -> liberaqt doctor <exe>\n"
@@ -438,3 +791,89 @@ def _await_port(popen: subprocess.Popen, port_dir: Path, timeout: float,
         ),
         data={"log": log_lines[-40:]},
     )
+
+
+def _application_behind(exe: Path, token: str,
+                        env: Mapping[str, str]) -> tuple[str, dict[str, str]] | None:
+    """The Qt application that a script has started, as far as Linux can tell.
+
+    Args:
+        exe: What was launched.
+        token: The launch's ``LIBERAQT_TOKEN``.
+        env: The environment it was started in.
+
+    Returns:
+        Its path and environment. None when what was launched is the application, and when no
+        process of the launch uses Qt.
+    """
+    if (not sys.platform.startswith("linux")
+            or agent_registry.qt_library_dir(str(exe), env) is not None):
+        return None
+    for pid, its_env in _started_with(token).items():
+        try:
+            program = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            continue
+        if agent_registry.qt_library_dir(program, its_env) is not None:
+            return program, its_env
+    return None
+
+
+def _describe_exit(code: int) -> str:
+    """How a process ended, naming the signal that killed it on Linux.
+
+    Args:
+        code: ``Popen.returncode``, negative for a signal.
+
+    Returns:
+        ``"exited with code 1"``, ``"was ended by SIGABRT"``.
+    """
+    if code < 0:
+        try:
+            return f"was ended by {signal.Signals(-code).name}"
+        except ValueError:
+            pass
+    return f"exited with code {code}"
+
+
+def _last_output(log_lines: list[str], count: int = 6) -> str:
+    """The end of what an application printed, to follow an error message.
+
+    Args:
+        log_lines: Its output so far.
+        count: How many lines to quote.
+
+    Returns:
+        The lines, introduced and indented, or an empty string when it printed nothing.
+    """
+    said = [line.rstrip() for line in log_lines if line.strip()][-count:]
+    return "; it said:\n" + "\n".join(f"    {line[:300]}" for line in said) if said else ""
+
+
+def _exit_hint(log_lines: list[str]) -> str:
+    """What to do about an application that ended before its agent connected.
+
+    Args:
+        log_lines: Its output.
+
+    Returns:
+        Advice, about the display, a platform plugin or OpenGL when Qt complained of one.
+    """
+    said = "\n".join(log_lines)
+    plugin = re.search(r'Could not (find|load) the Qt platform plugin "([^"]+)"', said)
+    if "could not connect to display" in said:
+        return ("Qt found no display to open its windows on. Launch with headless=True (pytest: "
+                "--liberaqt-headless), or run under a virtual display: xvfb-run -a pytest ...")
+    if plugin and plugin.group(1) == "find":
+        name = plugin.group(2)
+        return (f"The application does not ship Qt's {name} platform plugin. "
+                + ("Run it under a virtual display instead: xvfb-run -a pytest ..."
+                   if name == "offscreen" else "Set QT_QPA_PLATFORM to one that it has."))
+    if plugin:
+        return (f"Most likely a library that Qt's {plugin.group(2)} platform plugin needs is "
+                "missing here. Launch with env={'QT_DEBUG_PLUGINS': '1'}, and Qt names it.")
+    if "Failed to create OpenGL context" in said or "Failed to initialize graphics backend" in said:
+        return ("Qt Quick found no OpenGL to draw with here, and it can draw without. Set "
+                "QT_QUICK_BACKEND=software in the environment, or launch with "
+                "env={'QT_QUICK_BACKEND': 'software'}.")
+    return "Run the executable by hand to check it starts at all."

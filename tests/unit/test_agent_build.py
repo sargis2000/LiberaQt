@@ -48,12 +48,13 @@ def _make_mingw(tools: Path, name: str) -> Path:
     ("msvc2019", ("msvc2019", "x86")),          # Qt names 32-bit without a suffix
     ("msvc2019_64", ("msvc2019", "x86_64")),
     ("msvc2022_64", ("msvc2022", "x86_64")),
-    ("msvc2019_arm64", ("msvc2019", "arm64")),
+    ("msvc2019_arm64", ("msvc2019", "aarch64")),
     ("mingw_64", ("mingw", "x86_64")),
     ("mingw81_64", ("mingw", "x86_64")),
     ("mingw81_32", ("mingw", "x86")),
     ("llvm-mingw_64", ("llvm-mingw", "x86_64")),
     ("gcc_64", ("gcc", "x86_64")),
+    ("gcc_arm64", ("gcc", "aarch64")),
 ])
 def test_desktop_kits_are_recognised(name, expected):
     assert parse_kit_dir(name) == expected
@@ -100,6 +101,13 @@ def test_every_desktop_kit_is_found(qt_root):
     assert len(tags) == 3, tags
 
 
+def test_kits_are_listed_in_the_order_of_their_versions(tmp_path):
+    """As text, 6.10 comes before 6.5."""
+    for version in ("6.10.1", "6.5.3", "6.9.0"):
+        _make_kit(tmp_path, version, "gcc_64")
+    assert [k.qt for k in discover_kits([tmp_path])] == ["6.5", "6.9", "6.10"]
+
+
 def test_a_kit_without_cmake_files_is_ignored(qt_root):
     """A half-removed kit would otherwise become a build that cannot configure."""
     assert all("half_removed" not in str(k.prefix) for k in discover_kits([qt_root]))
@@ -124,6 +132,70 @@ def test_find_kit_lists_what_exists_when_nothing_matches(qt_root):
     with pytest.raises(AgentBuildError) as excinfo:
         find_kit(qt="6.5", roots=[qt_root])
     assert "6.7" in str(excinfo.value), "the error must show what is actually installed"
+
+
+def test_an_agent_for_arm_carries_the_tag_a_launch_looks_for(tmp_path, monkeypatch):
+    """It was named after the kit, linux-arm64, and a launch on ARM looks for linux-aarch64."""
+    monkeypatch.setattr(agent_build.sys, "platform", "linux")
+    monkeypatch.setattr(agent_registry.platform, "machine", lambda: "aarch64")
+    _make_kit(tmp_path, "6.7.3", "gcc_arm64")
+    (kit,) = discover_kits([tmp_path])
+    assert kit.platform_tag == agent_registry.current_platform_tag()
+
+
+# ------------------------------------------------------------------ a distribution's own Qt
+
+
+@pytest.fixture
+def distribution(tmp_path, monkeypatch):
+    """The library folder of an Ubuntu 24.04 with both its Qt versions, on x86_64."""
+    monkeypatch.setattr(agent_build.sys, "platform", "linux")
+    monkeypatch.setattr(agent_registry.platform, "machine", lambda: "x86_64")
+    for name in ("libQt5Core.so.5", "libQt5Core.so.5.15", "libQt5Core.so.5.15.13",
+                 "libQt6Core.so.6", "libQt6Core.so.6.4.2"):
+        (tmp_path / name).write_text("")
+    (tmp_path / "cmake" / "Qt5").mkdir(parents=True)
+    (tmp_path / "cmake" / "Qt6").mkdir()
+    monkeypatch.setattr(agent_build, "DEFAULT_QT_ROOTS", ())
+    monkeypatch.setattr(agent_build, "SYSTEM_LIBRARY_DIRS", (tmp_path / "missing", tmp_path))
+    return tmp_path
+
+
+def test_the_qt_of_the_distribution_is_a_kit(distribution):
+    """No agent is published for its Qt 6.4, and `agents build`, advised instead, found no kit."""
+    assert [k.tag for k in discover_kits()] == ["qt5.15-linux-x86_64-gcc", "qt6.4-linux-x86_64-gcc"]
+
+
+def test_qt_s_own_kit_is_built_with_before_the_distribution_s(distribution, monkeypatch):
+    """One tag for two kits would leave `agents build --tag` nothing to choose by."""
+    kit = _make_kit(distribution / "Qt", "5.15.2", "gcc_64")
+    monkeypatch.setattr(agent_build, "DEFAULT_QT_ROOTS", (distribution / "Qt",))
+    assert find_kit(tag="qt5.15-linux-x86_64-gcc").prefix == kit
+    assert find_kit(tag="qt6.4-linux-x86_64-gcc").prefix == Path("/usr")
+
+
+def test_a_distribution_s_qt_without_its_development_files_is_no_kit(distribution):
+    (distribution / "cmake" / "Qt6").rmdir()
+    assert [k.qt for k in discover_kits()] == ["5.15"]
+
+
+def test_only_linux_is_searched_for_a_distribution_s_qt(distribution, monkeypatch):
+    monkeypatch.setattr(agent_build.sys, "platform", "win32")
+    assert discover_kits() == []
+
+
+def test_a_build_with_the_distribution_s_qt_says_which(distribution, tmp_path):
+    """Both versions are under /usr, where CMake took Qt 5 for a build named qt6.4."""
+    (tmp_path / "CMakeLists.txt").write_text("project(x)")
+    plan = plan_build(find_kit(tag="qt6.4-linux-x86_64-gcc"), tmp_path)
+    assert f"-DQT_DIR={(distribution / 'cmake' / 'Qt6').as_posix()}" in plan.steps[0]
+
+
+def test_a_missing_kit_says_what_makes_the_distribution_s_qt_one(distribution):
+    (distribution / "cmake" / "Qt6").rmdir()
+    with pytest.raises(AgentBuildError) as excinfo:
+        find_kit(tag="qt6.4-linux-x86_64-gcc")
+    assert "qt6-base-private-dev" in excinfo.value.hint
 
 
 # ------------------------------------------------------------------ choosing a MinGW
@@ -169,6 +241,21 @@ def test_bitness_is_respected(tmp_path):
     kit = QtKit(prefix=tmp_path / "5.15.0" / "mingw81_32", qt="5.15",
                 platform_tag="windows-x86", compiler="mingw")
     assert find_mingw(kit, tools_root=tools).parent.name == "mingw810_32"
+
+
+def test_llvm_s_mingw_builds_its_own_kit_and_no_other(tmp_path):
+    """Its kit was built with GCC's, which failed to link: another compiler, another library."""
+    tools = tmp_path / "Tools"
+    _make_mingw(tools, "llvm-mingw1706_64")
+    llvm = QtKit(prefix=tmp_path / "6.7.3" / "llvm-mingw_64", qt="6.7",
+                 platform_tag="windows-x86_64", compiler="llvm-mingw")
+    gcc = QtKit(prefix=tmp_path / "6.7.3" / "mingw_64", qt="6.7",
+                platform_tag="windows-x86_64", compiler="mingw")
+    assert find_mingw(gcc, tools_root=tools) is None
+
+    _make_mingw(tools, "mingw1120_64")
+    assert find_mingw(llvm, tools_root=tools).parent.name == "llvm-mingw1706_64"
+    assert find_mingw(gcc, tools_root=tools).parent.name == "mingw1120_64"
 
 
 # ------------------------------------------------------------------ the plan
@@ -358,6 +445,22 @@ def test_the_prefix_reported_is_the_one_installed_into(machine, monkeypatch, scr
     assert run_plan(_plan(prefix, script), echo=False) == prefix
 
 
+def test_the_script_is_kept_only_for_a_build_that_failed(machine, monkeypatch):
+    """The message names it then. Every other MSVC build used to leave its folder behind too."""
+    plan = _plan(machine / "elsewhere" / MINGW.tag, script=True)
+    _cmake_installs(monkeypatch, plan.prefix)
+    run_plan(plan, echo=False)
+    assert not list(machine.glob("liberaqt-build-*"))
+
+    monkeypatch.setattr(agent_build.subprocess, "run",
+                        lambda command, **kwargs: subprocess.CompletedProcess(command, 1))
+    with pytest.raises(AgentBuildError) as excinfo:
+        run_plan(plan, echo=False)
+    [folder] = machine.glob("liberaqt-build-*")
+    assert str(folder / "build.bat") in excinfo.value.hint
+    assert (folder / "build.bat").read_text(encoding="utf-8")
+
+
 def test_a_prefix_nothing_reached_is_refused(machine, monkeypatch):
     """A successful exit from cmake is not an agent; the cache's copy used to answer for it."""
     prefix = machine / "elsewhere" / MINGW.tag
@@ -365,6 +468,32 @@ def test_a_prefix_nothing_reached_is_refused(machine, monkeypatch):
 
     with pytest.raises(AgentBuildError, match="nothing was installed"):
         run_plan(_plan(prefix, script=False), echo=False)
+
+
+@pytest.mark.parametrize("script", [False, True], ids=["steps", "script"])
+@pytest.mark.parametrize("platform, said, not_said", [("win32", "locked DLL", "apt install"),
+                                                      ("linux", "apt install", "DLL")])
+def test_a_failed_build_names_what_usually_stops_it_there(machine, monkeypatch, platform, said,
+                                                          not_said, script):
+    """On Linux too it blamed a locked DLL, for a compiler or a header that was not installed."""
+    monkeypatch.setattr(agent_build.sys, "platform", platform)
+    monkeypatch.setattr(agent_build.subprocess, "run",
+                        lambda command, **kwargs: subprocess.CompletedProcess(command, 1))
+
+    with pytest.raises(AgentBuildError) as excinfo:
+        run_plan(_plan(machine / MINGW.tag, script), echo=False)
+    assert said in excinfo.value.hint and not_said not in excinfo.value.hint
+
+
+def test_a_failed_build_with_the_distribution_s_qt_names_its_private_headers(machine, distribution,
+                                                                             monkeypatch):
+    """They are a package of their own, and the build stops at a header without them."""
+    monkeypatch.setattr(agent_build.subprocess, "run",
+                        lambda command, **kwargs: subprocess.CompletedProcess(command, 1))
+    plan = plan_build(find_kit(tag="qt5.15-linux-x86_64-gcc"), machine, prefix=machine / "x")
+    with pytest.raises(AgentBuildError) as excinfo:
+        run_plan(plan, echo=False)
+    assert "qtbase5-private-dev" in excinfo.value.hint
 
 
 def test_a_build_into_the_cache_is_not_checked_through_a_copy_shadowing_it(machine, monkeypatch):

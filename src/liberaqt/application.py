@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from .desktop import DEFAULT_SCHEMES, ExpectOpened, UrlCapture
-from .errors import LiberaQtError, UnsupportedOperationError
+from .errors import ConnectionLostError, LiberaQtError, UnsupportedOperationError
 from .launcher import AgentEndpoint
 from .protocol import Cmd, Event
 from .session import Session
@@ -35,6 +36,7 @@ class Application:
         self._session = session
         self._process = process
         self._owner = None      # set by LiberaQt._register, so attach_child can reuse it
+        self._child = False     # set by attach_child: started by an application we launched
         self._closed = False
         self._events: list[dict] = []
         for name in (Event.WINDOW_OPENED, Event.WINDOW_CLOSED, Event.APP_MESSAGE,
@@ -118,18 +120,29 @@ class Application:
             )
         if endpoint is None:
             endpoint = self.wait_for_child_agent(timeout=timeout, pid=pid)
-        return self._owner.connect(endpoint.port, token=self.token, object_map=object_map)
+        child = self._owner.connect(endpoint.port, token=self.token, object_map=object_map)
+        child._child = True
+        return child
 
     # ------------------------------------------------------------------ info
     @property
     def info(self) -> dict:
-        """Live details from the agent: Qt version, process id, application name."""
+        """Live details from the agent.
+
+        ``qt`` is the Qt version, ``pid`` the process id and ``app`` the application's name.
+        ``platform`` is how Qt reaches the screen: ``windows``, ``xcb`` (X11), ``wayland`` or
+        ``offscreen``.
+        """
         return self._session.call(Cmd.INFO)
 
     @property
     def pid(self) -> int | None:
-        """Process id of the application, or ``None`` if the agent never reported one."""
-        return self._process.pid if self._process else self._session.transport.hello.get("pid")
+        """Process id of the application, or ``None`` if the agent never reported one.
+
+        The application's own, also when what was launched is a script that started it.
+        """
+        return (self._process.agent_pid if self._process
+                else self._session.transport.hello.get("pid"))
 
     @property
     def qt_version(self) -> str:
@@ -406,6 +419,14 @@ class Application:
     def close(self, timeout: float = 5.0) -> int:
         """Ask the application to quit, then terminate it if it does not.
 
+        An application that quits is given ``timeout`` seconds for it, to save its settings and
+        whatever else it does at the end. One that will not quit is terminated at once: a window
+        refused to close, or asks something first, such as whether to save changes. Answer that
+        before closing the application if the answer matters.
+
+        A child from :meth:`attach_child` is asked to quit and no more. An application that
+        :meth:`LiberaQt.connect` attached to is left running, since it was not started here.
+
         Idempotent, and never raises: it is normal for the socket to drop while the application
         is on its way out.
 
@@ -413,24 +434,47 @@ class Application:
             timeout: Seconds to allow for a graceful exit before terminating.
 
         Returns:
-            The process exit code, or 0 when we did not own the process.
+            The process exit code, which is the application's own when it quit by itself, or 0
+            when we did not own the process.
         """
         if self._closed:
             return 0
         self._closed = True
-        try:
-            self._session.call(Cmd.QUIT, {"force": False}, timeout=timeout)
-        except LiberaQtError:
-            pass
+        deadline = time.monotonic() + timeout
+        quitting = (self._process is not None or self._child) and self._quit(timeout)
         self._session.transport.close()
-        if self._process is not None:
-            return self._process.terminate(timeout=timeout)
-        return 0
+        if self._process is None:
+            return 0
+        if quitting:
+            self._process.wait(deadline - time.monotonic())
+        return self._process.terminate(timeout=timeout)
+
+    def _quit(self, timeout: float) -> bool:
+        """Ask the application to quit.
+
+        Args:
+            timeout: Seconds to wait for its answer.
+
+        Returns:
+            Whether it is going to.
+        """
+        transport = self._session.transport
+        if not transport.is_connected:
+            return transport.was_dropped        # and on its way already, or nobody can ask it
+        try:
+            reply = transport.call(Cmd.QUIT, {"force": False}, timeout=timeout)
+        except ConnectionLostError:
+            return True                 # it was gone before it could answer
+        except LiberaQtError:
+            return False
+        return (reply or {}).get("quitting", True)      # agents up to 0.1.0.dev8 do not say
 
     def kill(self) -> int:
         """Terminate the application immediately, without asking it to quit.
 
-        For a hung application that will not respond to :meth:`close`.
+        For a hung application that will not respond to :meth:`close`. Whatever the application
+        was writing stays half written. On Linux that can be the lock on its settings file, which
+        then keeps the next one waiting for up to 30 seconds.
 
         Returns:
             The process exit code, or 0 when we did not own the process.
@@ -438,8 +482,7 @@ class Application:
         self._closed = True
         self._session.transport.close()
         if self._process is not None:
-            self._process.popen.kill()
-            return self._process.popen.wait(timeout=5)
+            return self._process.kill()
         return 0
 
     def __enter__(self) -> Application:

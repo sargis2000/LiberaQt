@@ -20,12 +20,17 @@ The kit layout this reads is Qt's own installer layout::
     C:/Qt/6.7.3/mingw_64          <- <root>/<version>/<kit>
     C:/Qt/5.15.0/msvc2019
     /opt/Qt/6.7.2/gcc_64
+
+On Linux the Qt that the distribution packages is a kit too, once its development files are
+installed. For some of them it is the only way to an agent: none is published for the Qt 6.4 of
+Ubuntu 24.04.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -44,6 +49,19 @@ DEFAULT_QT_ROOTS = (
     Path.home() / "Qt",
 )
 
+#: Where Linux distributions keep their libraries, with the CMake packages in ``cmake/`` beside
+#: them. Red Hat and SUSE keep 32-bit ones in ``/usr/lib``, so ``/usr/lib64`` is asked first.
+SYSTEM_LIBRARY_DIRS = (
+    Path("/usr/lib64"),
+    Path("/usr/lib") / f"{platform.machine()}-linux-gnu",
+    Path("/usr/lib"),
+)
+
+#: What building with a distribution's own Qt takes besides a compiler, as Debian and Ubuntu name
+#: it, by Qt major version. The private headers are a package of their own.
+_SYSTEM_QT_PACKAGES = {"5": "qtbase5-private-dev qtdeclarative5-dev",
+                       "6": "qt6-base-private-dev qt6-declarative-dev"}
+
 #: Kit directory prefixes that are not desktop targets. An agent for them would never be loaded
 #: by anything this project can drive.
 SKIPPED_KITS = ("android", "wasm", "winrt", "ios", "Src", "Tools")
@@ -52,16 +70,17 @@ SKIPPED_KITS = ("android", "wasm", "winrt", "ios", "Src", "Tools")
 _VS_EDITIONS = ("BuildTools", "Community", "Professional", "Enterprise")
 
 #: Kit directory name -> (compiler, architecture). Ordered: the first match wins, so the more
-#: specific patterns come first.
+#: specific patterns come first. The architecture is spelled as ``agent_registry`` spells it: an
+#: agent installed as ``arm64`` was never found by a launch, which looks for ``aarch64``.
 _KIT_PATTERNS = (
-    (re.compile(r"^msvc(?P<year>\d{4})_arm64$"), "msvc{year}", "arm64"),
+    (re.compile(r"^msvc(?P<year>\d{4})_arm64$"), "msvc{year}", "aarch64"),
     (re.compile(r"^msvc(?P<year>\d{4})_64$"), "msvc{year}", "x86_64"),
     (re.compile(r"^msvc(?P<year>\d{4})$"), "msvc{year}", "x86"),
     (re.compile(r"^llvm-mingw(?P<ver>\d*)_64$"), "llvm-mingw", "x86_64"),
     (re.compile(r"^mingw(?P<ver>\d*)_64$"), "mingw", "x86_64"),
     (re.compile(r"^mingw(?P<ver>\d*)_32$"), "mingw", "x86"),
     (re.compile(r"^gcc_64$"), "gcc", "x86_64"),
-    (re.compile(r"^gcc_arm64$"), "gcc", "arm64"),
+    (re.compile(r"^gcc_arm64$"), "gcc", "aarch64"),
     (re.compile(r"^clang_64$"), "clang", "x86_64"),
     (re.compile(r"^macos$"), "clang", "x86_64"),
 )
@@ -71,7 +90,7 @@ _KIT_PATTERNS = (
 _BAT_EOL = "\r\n"
 
 #: Architecture -> the argument vcvarsall.bat wants.
-_VCVARS_ARCH = {"x86": "x86", "x86_64": "x64", "arm64": "arm64"}
+_VCVARS_ARCH = {"x86": "x86", "x86_64": "x64", "aarch64": "arm64"}
 
 
 class AgentBuildError(LiberaQtError):
@@ -89,12 +108,15 @@ class QtKit:
         qt: Qt minor version, e.g. ``"6.7"``.
         platform_tag: Platform and architecture, e.g. ``"windows-x86_64"``.
         compiler: Toolchain as it appears in an agent tag, e.g. ``"msvc2019"``, ``"mingw"``.
+        cmake_dir: The CMake package of this Qt, for a distribution's own: its prefix is
+            ``/usr``, where another major version may be installed as well.
     """
 
     prefix: Path
     qt: str
     platform_tag: str
     compiler: str
+    cmake_dir: Path | None = None
 
     @property
     def tag(self) -> str:
@@ -152,19 +174,38 @@ def parse_kit_dir(name: str) -> tuple[str, str] | None:
     return None
 
 
+def system_kits() -> list[QtKit]:
+    """The Qt versions a Linux distribution packages, where one can build with them.
+
+    Returns:
+        One kit for each major version whose development files are installed.
+    """
+    kits: dict[str, QtKit] = {}
+    for folder in SYSTEM_LIBRARY_DIRS:
+        for major in ("5", "6"):
+            library = next(folder.glob(f"libQt{major}Core.so.{major}.*"), None)
+            cmake_dir = folder / "cmake" / f"Qt{major}"
+            if major in kits or library is None or not cmake_dir.is_dir():
+                continue
+            kits[major] = QtKit(prefix=Path("/usr"), compiler="gcc", cmake_dir=cmake_dir,
+                                qt=qt_minor(library.name.partition(".so.")[2]),
+                                platform_tag=agent_registry.current_platform_tag())
+    return list(kits.values())
+
+
 def discover_kits(roots: list[Path] | None = None) -> list[QtKit]:
     """Every desktop Qt kit installed on this machine.
 
     Args:
         roots: Directories holding ``<version>/<kit>`` trees. Defaults to the usual install
-            locations, plus ``$QTDIR``'s grandparent when that is set.
+            locations and, on Linux, the Qt that the distribution packages.
 
     Returns:
         Kits sorted by Qt version then tag. Directories without a ``lib/cmake`` are skipped, so a
         half-removed kit does not turn into a build that cannot configure.
     """
     search = list(roots) if roots is not None else list(DEFAULT_QT_ROOTS)
-    platform = "windows" if sys.platform.startswith("win") else (
+    platform_name = "windows" if sys.platform.startswith("win") else (
         "linux" if sys.platform.startswith("linux") else "macos")
 
     found: list[QtKit] = []
@@ -182,8 +223,12 @@ def discover_kits(roots: list[Path] | None = None) -> list[QtKit]:
                     continue
                 compiler, arch = parsed
                 found.append(QtKit(prefix=kit_dir, qt=qt_minor(version_dir.name),
-                                   platform_tag=f"{platform}-{arch}", compiler=compiler))
-    return sorted(found, key=lambda k: (k.qt, k.tag))
+                                   platform_tag=f"{platform_name}-{arch}", compiler=compiler))
+    if roots is None and platform_name == "linux":
+        # Not where Qt's own kit has the same tag: an agent from that serves both.
+        tags = {kit.tag for kit in found}
+        found += [kit for kit in system_kits() if kit.tag not in tags]
+    return sorted(found, key=lambda k: (agent_registry.version_key(k.qt), k.tag))
 
 
 def find_kit(qt: str | None = None, compiler: str | None = None, arch: str | None = None,
@@ -216,10 +261,12 @@ def find_kit(qt: str | None = None, compiler: str | None = None, arch: str | Non
 
     available = "\n".join(f"  {k.tag:38} {k.prefix}" for k in kits) or "  (none found)"
     if not matches:
-        raise AgentBuildError(
-            "no installed Qt kit matches that request",
-            hint=f"Installed kits:\n{available}",
-        )
+        hint = f"Installed kits:\n{available}"
+        if sys.platform.startswith("linux"):
+            hint += ("\nThe distribution's own Qt counts once its development files are "
+                     "installed. On Debian and Ubuntu that is " + " for Qt 5, ".join(
+                         _SYSTEM_QT_PACKAGES.values()) + " for Qt 6.")
+        raise AgentBuildError("no installed Qt kit matches that request", hint=hint)
     ambiguous = "\n".join(f"  {k.tag:38} {k.prefix}" for k in matches)
     raise AgentBuildError(
         f"{len(matches)} kits match; narrow it with --tag",
@@ -255,6 +302,9 @@ def find_mingw(kit: QtKit, tools_root: Path | None = None) -> Path | None:
     whose name carries a version prefix is matched against the tools of that version, and only a
     kit with no version in its name (Qt 6's plain ``mingw_64``) takes the newest available.
 
+    LLVM's MinGW is another compiler with another standard library, so its kit takes that one and no
+    other kit does. It has a ``g++`` too, which is its Clang.
+
     Args:
         kit: The kit being built.
         tools_root: Qt's ``Tools`` directory. Defaults to the kit's own installation.
@@ -266,6 +316,7 @@ def find_mingw(kit: QtKit, tools_root: Path | None = None) -> Path | None:
     if not tools.is_dir():
         return None
 
+    family = "llvm-mingw" if kit.compiler == "llvm-mingw" else "mingw"
     wanted_bits = "32" if kit.arch == "x86" else "64"
     kit_version = re.sub(r"[^\d]", "", kit.prefix.name.split("_")[0])  # mingw81_64 -> "81"
 
@@ -280,7 +331,7 @@ def find_mingw(kit: QtKit, tools_root: Path | None = None) -> Path | None:
 
     candidates = []
     for entry in tools.iterdir():
-        if not entry.is_dir() or not entry.name.startswith("mingw"):
+        if not entry.is_dir() or not entry.name.startswith(family):
             continue
         if not entry.name.endswith(f"_{wanted_bits}"):
             continue
@@ -404,6 +455,9 @@ def plan_build(kit: QtKit, source: Path, build_dir: Path | None = None,
         f"-DCMAKE_PREFIX_PATH={kit.prefix.as_posix()}",
         "-DCMAKE_BUILD_TYPE=Release",
     ]
+    if kit.cmake_dir is not None:
+        # With Qt 5 and Qt 6 both under /usr, CMake took Qt 5 for either.
+        configure.append(f"-DQT_DIR={kit.cmake_dir.as_posix()}")
     build = ["cmake", "--build", str(build_dir), "--parallel"]
     install = ["cmake", "--install", str(build_dir), "--prefix", str(prefix)]
     env: dict[str, str] = {}
@@ -498,10 +552,10 @@ def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
         if result.returncode != 0:
             raise AgentBuildError(
                 f"the build failed with exit code {result.returncode}",
-                hint=f"The script is at {script_path} if you want to run it by hand. A locked "
-                     "DLL is a common cause on Windows: close any application still running "
-                     "with the agent loaded, since cmake --install cannot overwrite it.",
+                hint=f"The script is at {script_path} if you want to run it by hand. "
+                     f"{_usual_cause(plan.kit)}",
             )
+        shutil.rmtree(script_path.parent, ignore_errors=True)
         return verify_installed(plan.kit.tag, plan.prefix)
 
     for step in plan.steps:
@@ -511,10 +565,28 @@ def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
         if result.returncode != 0:
             raise AgentBuildError(
                 f"{subprocess.list2cmdline(step[:2])} failed with exit code {result.returncode}",
-                hint="A locked DLL is a common cause on Windows: close any application still "
-                     "running with the agent loaded, since cmake --install cannot overwrite it.",
+                hint=_usual_cause(plan.kit),
             )
     return verify_installed(plan.kit.tag, plan.prefix)
+
+
+def _usual_cause(kit: QtKit) -> str:
+    """What usually stops a build on this system, to go with the output of the step that failed.
+
+    Args:
+        kit: The kit that was being built with.
+
+    Returns:
+        One or two sentences.
+    """
+    if sys.platform == "win32":
+        return ("A locked DLL is a common cause: close any application still running with the "
+                "agent loaded, since cmake --install cannot overwrite it.")
+    if kit.cmake_dir is not None:
+        return ("Besides a C++ compiler it takes the private headers of the distribution's Qt. On "
+                f"Debian and Ubuntu: sudo apt install g++ {_SYSTEM_QT_PACKAGES[kit.qt[0]]}")
+    return ("Besides the Qt kit it takes a C++ compiler and the OpenGL headers. On Debian and "
+            "Ubuntu: sudo apt install g++ libgl1-mesa-dev")
 
 
 def verify_installed(tag: str, prefix: Path) -> Path:

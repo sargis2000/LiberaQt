@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import pytest
 
-from liberaqt import LiberaQt, LiberaQtError
+from liberaqt import LiberaQt
+from liberaqt.errors import TimeoutError
 from liberaqt.protocol import Cmd
-from liberaqt.waits import retry, wait_until
+from liberaqt.transport import Transport
+from liberaqt.waits import wait_until
 
 
 @pytest.fixture(scope="module")
@@ -104,8 +106,28 @@ def test_a_capture_is_released_when_its_client_goes_away(lq, linguist):
     linguist.capture_urls()                      # deliberately never released
     linguist._session.transport.close()
 
-    # The agent accepts one client; the disconnect may take a moment to be noticed.
-    again = retry(lambda: lq.connect(port, token=linguist.token), timeout=10.0,
-                  retry_on=(LiberaQtError, OSError), description="reconnecting to Linguist")
+    # At once: an agent takes one client, and may not have noticed yet that this one has gone.
+    again = lq.connect(port, token=linguist.token)
     held = again._session.call(Cmd.DESKTOP_OPENED_URLS)["capturing"]
     assert held == [], f"the capture outlived its client: still capturing {held}"
+
+
+def test_an_answer_that_comes_late_is_not_given_to_the_next_client(lq, qt_tool):
+    """Every client numbers its requests from 1, so it took the last one's answer for its own."""
+    app = lq.launch(str(qt_tool("linguist")), timeout=90.0)
+    port, window = app._session.transport.port, _main(app)._handle
+    app._session.transport.close()
+
+    first, second = Transport(port=port, token=app.token), Transport(port=port, token=app.token)
+    wait = {"handle": window, "signal": "windowTitleChanged"}       # nothing changes it
+    first.connect()
+    first._send({"id": 1, "cmd": Cmd.WAIT_SIGNAL, "params": {**wait, "timeout_ms": 1000}})
+    first.close()
+    second.connect()
+    try:
+        with pytest.raises(TimeoutError, match="within 2500 ms"):
+            second.call(Cmd.WAIT_SIGNAL, {**wait, "timeout_ms": 2500})
+        assert next(second._ids) == 2, "control: it was this client's first request"
+    finally:
+        second.close()
+        app.close()

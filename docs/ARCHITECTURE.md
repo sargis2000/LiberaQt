@@ -4,7 +4,8 @@
 A driver process in Python talks to an agent loaded inside the application under test, and the
 thing it addresses is the application's live `QObject` tree.
 
-Target Qt versions for v0: **Qt 6.7** and **Qt 5.15**. Target platforms: **Windows** and **Linux**.
+Target Qt versions for v0: **Qt 5.15** and **Qt 6.5 and later**. Target platforms: **Windows** and
+**Linux**.
 Both **QWidget** and **QML / Qt Quick** are in scope from day one; Qt Quick discovery, keys and
 screenshots work, and mouse input at Qt Quick does not yet.
 
@@ -86,8 +87,9 @@ Design rules for the client:
 | Unit | Responsibility |
 | --- | --- |
 | `agent_plugin` | Entry point. Instantiated by Qt during app startup; arms a zero-delay timer so the server starts once the event loop runs. |
-| `server` | `QTcpServer` on `127.0.0.1`, newline-delimited JSON, one client at a time, token auth. |
-| `dispatcher` | Command table; validates params; runs handlers on the GUI thread via queued invocation. |
+| `server` | Listens on `127.0.0.1`, newline-delimited JSON, one client at a time, token auth. |
+| `loopback` | The system's own sockets behind `server`, driven by the application's event loop. Not QtNetwork: that would be one library more than many applications ship. |
+| `dispatcher` | Command table; validates params; runs handlers on the GUI thread. |
 | `object_registry` | Assigns stable string handles to `QObject*`; cleans up on `destroyed()`; resolves handle -> object. |
 | `item_handles` | Handles for the rows and cells of item views, which are not objects: works out which one a handle names each time it is used. |
 | `meta_invoke` | Calls a slot or `Q_INVOKABLE` method by name, converting arguments and the return value. Plain public functions are invisible to moc, so it reports what *is* invokable instead of failing blankly. |
@@ -97,11 +99,12 @@ Design rules for the client:
 | `input_synth` | Mouse/key/touch/wheel synthesis, drag and drop, IME text input. |
 | `screenshot` | `QWidget::grab`, `QQuickWindow::grabWindow`, item-level crops, PNG encode. |
 | `recorder` | Global event filter that streams semantic user actions to the client for codegen. |
-| `idle_tracker` | Heuristic "UI is settled" signal: the event loop keeps up (a zero-delay tick arrives on time) for `quiet_ms`, then one more turn. Animation and network checks are hooks that report nothing yet. |
+| `idle_tracker` | Heuristic "UI is settled" signal: the event loop keeps up (a timer's tick arrives on time, by the application's own time) for `quiet_ms`, then one more turn. Animation and network checks are hooks that report nothing yet. |
 
-**Threading rule:** every handler that touches a `QObject` runs on the GUI thread. The socket lives
-on a worker thread; requests are marshalled with `QMetaObject::invokeMethod(..., Qt::QueuedConnection)`
-so a blocked GUI thread produces a clean client-side timeout instead of a crash.
+**Threading rule:** the agent has no thread of its own. The socket, the dispatcher and every
+handler run on the GUI thread, from the application's event loop, which is the only thread a
+`QObject` of its interface may be touched on. So an application that is busy answers late, which the
+client reports as a timeout, and a handler must never wait for anything.
 
 **ABI rule:** the agent is a Qt plugin, so it must be built with the same Qt minor version and the
 same compiler/stdlib as the AUT. `agent_registry.py` picks the right binary; `liberaqt doctor`
@@ -122,7 +125,7 @@ QT_PLUGIN_PATH=<every installed agent's plugins dir>
 LIBERAQT_PORT=0                 # 0 => bind an ephemeral port
 LIBERAQT_PORT_DIR=<temp dir>    # each agent writes <pid>.port here
 LIBERAQT_TOKEN=<random>
-LD_LIBRARY_PATH=<app's Qt lib dir>   # Linux only: the agent's QtNetwork resolves against it
+LD_LIBRARY_PATH=<app's Qt lib dir>   # Linux only: for Qt libraries the app has not loaded yet
 ```
 
 Each agent build advertises a key naming its Qt version, pointer size and compiler
@@ -130,10 +133,10 @@ Each agent build advertises a key naming its Qt version, pointer size and compil
 build claimed only `liberaqt`, the first directory on the path owned the key and every other ABI
 in the process tree was locked out in silence.
 
-This works for Qt 5.15 and 6.7, on Windows and Linux, for both widget and QML apps, and requires
-nothing from the application. Fallbacks (`LD_PRELOAD`, Windows DLL injection for attach-to-running,
-and an opt-in in-app `LiberaQt::start()` call) are described in `INJECTION.md`; none is
-implemented yet.
+This works for Qt 5.15 and for 6.5 to 6.13, on Windows and Linux, for both widget and QML apps, and
+requires nothing from the application. Fallbacks (`LD_PRELOAD`, Windows DLL injection for
+attach-to-running, and an opt-in in-app `LiberaQt::start()` call) are described in `INJECTION.md`;
+none is implemented yet.
 
 ---
 

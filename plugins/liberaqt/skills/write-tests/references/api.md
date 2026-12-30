@@ -23,6 +23,10 @@ with liberaqt(default_timeout=15.0) as lq:        # or LiberaQt(default_timeout=
 Under pytest, use the plugin's `liberaqt` fixture (a session-scoped `LiberaQt`) rather than
 constructing one yourself.
 
+On Linux `exe` can be what you would type in a terminal: a name on `PATH`, a link, a script or an
+AppImage. The last two do not say which Qt is behind them, so pass `qt="5.15"`. On a Wayland desktop
+the application is started on X11, unless `QT_QPA_PLATFORM` says otherwise.
+
 ## Application
 
 | Call | Notes |
@@ -33,13 +37,14 @@ constructing one yourself.
 | `app.wait_for_idle()` | event queue drained. Does not wait for worker threads |
 | `app.set_input_mode("native" \| "synthetic")` | session default for input |
 | `app.capabilities`, `app.supports("cmd.name")` | what the loaded agent actually implements |
-| `app.qt_version`, `app.agent_version`, `app.pid`, `app.is_running`, `app.info` | |
+| `app.qt_version`, `app.agent_version`, `app.pid`, `app.is_running`, `app.info` | `app.info["platform"]` is Qt's platform plugin: `windows`, `xcb`, `offscreen` |
 | `app.logs` | the application's stdout/stderr lines (not its child processes') |
 | `app.screenshot(path=None)` | PNG of the *active* window only. Raises `UnsupportedOperationError` when the application is in the background, so prefer `win.screenshot()` |
 | `app.on("window.opened", callback)` | events: `"window.opened"` and `"window.closed"` when a top-level window is shown or hidden, with its `handle` (the one `app.windows` uses) and `title`; `"app.about_to_quit"`. `"object.destroyed"` and `"app.message"` are never sent |
 | `app.child_agents`, `app.wait_for_child_agent(timeout=30.0, pid=None)` | agents in child processes that are still running |
 | `app.attach_child(endpoint=None, *, pid=None, object_map=None, timeout=30.0)` | returns an `Application` for that child |
-| `app.close(timeout=5.0)`, `app.kill()` | return the exit code |
+| `app.close(timeout=5.0)` | asks the application to quit, gives it that long, and returns its exit code. One that asks something first, or does not quit, is ended. One from `lq.connect()` is left running |
+| `app.kill()` | ends it without asking. Returns the exit code |
 | `with app.expect_opened(timeout=10.0, kind=None, passthrough=False) as opened:` | what the block's actions opened: `opened.value.kind` is `"url"` (handed to a browser or viewer; `.url` is an `OpenedUrl`), `"process"` (a Qt program started as a child; `.child` for `app.attach_child`) or `"window"` (`.window`). Nothing opens in a browser unless `passthrough=True` |
 | `with app.capture_urls(schemes=("http", "https", "file"), passthrough=False) as capture:` | records every URL or document handed to the desktop: `capture.wait(timeout=10.0)` returns the next one, `capture.urls` all of them, `capture.routes` what is intercepted |
 
@@ -56,7 +61,8 @@ does not know which `Application` it belongs to: there is no `win.app`, so keep 
 | `win.menu("File > Export > PDF...").trigger(mode=None)` | exact path, **no retry**. `.is_enabled` |
 | `win.menu("View").entries(mode=None)` | the captions in that menu: opened with clicks, read, closed unchosen. `win.menu("")` is the menu bar. A path ending at an entry, not a submenu, raises `UnsupportedOperationError` before any click |
 | `win.title`, `win.kind` | `kind` is `"widget"` or `"quick"` |
-| `win.is_active`, `win.activate()`, `win.close()`, `win.move(x, y)`, `win.resize(w, h)` | |
+| `win.is_active`, `win.activate()`, `win.move(x, y)`, `win.resize(w, h)` | |
+| `win.close()` | what the window's close button does, so the application may ask something first |
 | `win.tree(depth=-1, visual_only=True)` | the raw object tree as a dict. Large |
 | `win.inspect(depth=-1, include_internal=False)` | a selector for every object in the window, each checked by the agent: what `liberaqt inspect` prints, for a window a script has opened. `print()` it for the table and a summary. A list of suggestions with `.selector`, `.unique`, `.status`, `.hidden` and `.text`. Leaves out Qt's internal parts (`include_internal=True` keeps them) and any window inside this one, which the summary names |
 | `win.screenshot(path=None)` | PNG of this window, whatever is in front, a Qt Quick window included. Raises `StaleObjectError` once the window has closed (an older agent returns the active window's image instead). An agent from 0.1.0-dev.6 or older raises `UnsupportedOperationError` for a Quick window |
@@ -86,12 +92,12 @@ Locators are lazy: nothing is sent to the agent until you act on one or read fro
 | Call | Notes |
 |---|---|
 | `loc.click(button="left", modifiers=None, position=None, count=1, timeout=None, mode=None)` | `modifiers=["ctrl", "shift"]`. `position=(x, y)` is counted from the corner of the object, row or cell. Raises `UnsupportedOperationError` at a Qt Quick item |
-| `loc.double_click()`, `loc.right_click()`, `loc.hover()` | |
+| `loc.double_click()`, `loc.right_click()`, `loc.hover()` | two `click()` calls are two clicks, however quickly they follow |
 | `loc.type(text, delay=0.0)` | key events, and accepts chords inline: `"abc<Ctrl+A>xyz"` |
-| `loc.press(key, count=1)` | `"Return"`, `"Ctrl+A"`, `"Escape"` |
+| `loc.press(key, count=1)` | `"Return"`, `"Ctrl+A"`, `"Escape"`. A letter's key enters the letter: `"d"` a d, `"Shift+D"` a D |
 | `loc.fill(text)` | writes the property directly. No key events, no validator |
 | `loc.clear()` | |
-| `loc.check()`, `loc.uncheck()`, `loc.set_checked(checked=True)` | |
+| `loc.check()`, `loc.uncheck()`, `loc.set_checked(checked=True)` | a check box, a radio button, a group box's title, a row's tick box. Clicks only if needed, and raises when that changes nothing |
 | `loc.select_option(text=None, index=None)` | combo box: clicks it open, then clicks the entry |
 | `loc.select_tab(text=None, index=None)` | call on the `QTabBar` (or the tab widget) |
 | `loc.select_item(text=None, row=None, column=None)` | item view row |
@@ -198,6 +204,7 @@ A fetch runs no JavaScript, so assert `page.title` rather than only `page.ok` (s
 | `InvalidSelectorError` | no | the selector does not parse |
 | `LiberaQtTimeoutError` | | what a retried error turns into. The real error is on `__cause__` |
 | `IdleTimeoutError` | no | a `LiberaQtTimeoutError`, but the action **was performed**: the application stayed busy afterwards. An action's `timeout=` does not bound that wait; `with lq.timeout(3):` does |
-| `LaunchError`, `AgentMismatchError`, `ConnectionLostError` | no | the environment; see the `troubleshoot` skill |
+| `LaunchError`, `AgentMismatchError` | no | the environment; see the `troubleshoot` skill |
+| `ConnectionLostError` | no | the application crashed, or had already quit. The action that makes it quit does not raise this |
 
 All of them derive from `LiberaQtError`.

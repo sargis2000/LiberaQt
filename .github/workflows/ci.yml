@@ -55,10 +55,12 @@ jobs:
   #
   # Every leg then proves the agent *works*: .github/scripts/agent_smoke.py launches the Qt
   # Assistant shipped in the same kit, with the agent just installed, and checks it attached under
-  # the right plugin key and resolves selectors. A leg that compiles but would not load -- wrong
-  # compiler, wrong bitness, missing key, all of which fail in silence -- is red, and is never
-  # uploaded. Two ABIs deliberately have no leg -- Qt 5.15 msvc2015 (no runner ships that toolset)
-  # and anything arm64 -- and `liberaqt agents install` names `agents build` as the way to get them.
+  # the right plugin key and resolves selectors, once with each of its two plugins: the one for
+  # QML, and the one for applications shipped without Qt Quick. A leg that compiles but would not
+  # load -- wrong compiler, wrong bitness, missing key, on Linux a newer glibc than its Qt needs,
+  # all of which fail in silence -- is red, and is never uploaded. Two ABIs deliberately have no
+  # leg -- Qt 5.15 msvc2015 (no runner ships that toolset) and anything arm64 -- and
+  # `liberaqt agents install` names `agents build` as the way to get them.
   #
   # The names below were checked against aqtinstall (`aqt list-qt`, `aqt list-tool`), after a
   # first version guessed them and failed on every Qt 6 leg: Qt 6.7 on Linux is `linux_gcc_64`,
@@ -167,6 +169,20 @@ jobs:
         env:
           PY: ${{ steps.py.outputs.python-path }}
         run: '"$PY" .github/scripts/agent_smoke.py "${{ matrix.tag }}"'
+
+      # An application on Linux often uses the distribution's Qt, which is not built the way Qt's
+      # own kit is. The 5.15 agent worked in the kit and ended such an application as it started.
+      # Without what install-qt-action set, which would hand Assistant the kit's Qt.
+      - name: Smoke test in the distribution's own Qt Assistant (Linux, Qt 5.15)
+        if: matrix.tag == 'qt5.15-linux-x86_64-gcc'
+        shell: bash
+        env:
+          PY: ${{ steps.py.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -q qttools5-dev-tools
+          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH QT_ROOT_DIR=/usr/lib/qt5 \
+            "$PY" .github/scripts/agent_smoke.py "${{ matrix.tag }}"
 
       - uses: actions/upload-artifact@v4
         if: matrix.publish

@@ -16,6 +16,7 @@ from . import selectors as sel
 from .errors import (
     AmbiguousSelectorError,
     LiberaQtError,
+    NotActionableError,
     ObjectNotFoundError,
     StaleObjectError,
     UnsupportedOperationError,
@@ -363,9 +364,24 @@ class Locator:
         Raises:
             TimeoutError: The object never became actionable, wrapping the real reason.
         """
+        return self._act_on(cmd, params, timeout=timeout, actionable=actionable)[1]
+
+    def _act_on(self, cmd: str, params: dict | None = None, timeout: float | None = None,
+                actionable: bool = True) -> tuple[str, Any]:
+        """Do what :meth:`_act` does, and say which object it was done to.
+
+        Args:
+            cmd: Protocol command to send.
+            params: Command parameters, merged with the resolved handle.
+            timeout: Seconds to keep retrying. Defaults to the session timeout.
+            actionable: Whether to require the object be visible, enabled and hit-testable.
+
+        Returns:
+            The object's handle, and the command's result.
+        """
         timeout = self._session.timeouts.resolve(timeout)
 
-        def once() -> Any:
+        def once() -> tuple[str, Any]:
             handle = self.resolve(timeout=0)
             if actionable:
                 info_params: dict[str, Any] = {"handle": handle, "require_actionable": True}
@@ -382,7 +398,7 @@ class Locator:
             # tab, a row, a menu entry. The agent's message is the whole diagnosis and lists
             # what was really there; attaching the selector would make `from_agent_error`
             # rebuild it as "no object matched selector: QTabWidget" and throw that away.
-            return self._session.call(cmd, payload)
+            return handle, self._session.call(cmd, payload)
 
         result = retry(once, timeout=timeout, description=f"action {cmd} on {self._selector}")
         settle(self._session, f"{cmd} on {self._selector}")
@@ -519,18 +535,56 @@ class Locator:
 
     def set_checked(self, checked: bool = True, timeout: float | None = None,
                     mode: str | None = None) -> None:
-        """Set a checkbox or toggle to a state, clicking only if it is not already there.
+        """Tick or untick something, clicking it only if it is not in that state yet.
+
+        That is a check box, a radio button, a button that stays down, a group box with a tick
+        box in its title, and a row or a cell with a tick box of its own, which is clicked on
+        the tick box: anywhere else, the click selects the row. The state is read again after
+        the click, because a click can leave it as it was.
 
         Args:
             checked: Desired state.
-            timeout: Seconds to wait for the object to become clickable.
+            timeout: Seconds to wait for the object to become clickable, and then for its state
+                to follow the click.
             mode: ``"native"`` or ``"synthetic"`` for this call only.
+
+        Raises:
+            UnsupportedOperationError: The object has no such state; :meth:`click` it instead.
+            TimeoutError: The click left the state as it was. A radio button that is on, for
+                one, goes off only when another in its group is checked.
         """
-        if self.is_checked != checked:
-            self.click(timeout=timeout, mode=mode)
+        info = self._info()
+        if "checked" not in info:
+            raise UnsupportedOperationError(
+                f"{self._selector} cannot be checked or unchecked: it has no such state",
+                hint="Use click() for something that only reacts to being clicked.")
+        if bool(info["checked"]) == checked:
+            return
+        params: dict[str, Any] = {"button": "left", "modifiers": [],
+                                  "pos": info.get("check_point"), "count": 1}
+        if mode:
+            params["mode"] = mode
+        clicked, _ = self._act_on(Cmd.CLICK, params, timeout=timeout)
+
+        def followed() -> None:
+            # The object that was clicked, rather than the selector again: one that reads the
+            # state itself, such as QCheckBox[checked=false], finds another object by now.
+            try:
+                now = self._session.call(Cmd.OBJ_INFO, {"handle": clicked})
+            except StaleObjectError:
+                return          # the click closed what it was in, so there is nothing to read
+            if bool(now.get("checked")) != checked:
+                raise NotActionableError(
+                    f"it was clicked and is still {'un' if checked else ''}checked",
+                    hint="A radio button goes off only when another in its group is checked. An "
+                         "agent older than this client clicks the middle of a row or a group "
+                         "box, which ticks nothing: see `liberaqt agents list`.")
+
+        retry(followed, timeout=self._session.timeouts.resolve(timeout),
+              description=f"{'check' if checked else 'uncheck'} {self._selector}")
 
     def check(self, **kw: Any) -> None:
-        """Ensure the object is checked.
+        """Ensure the object is checked; what counts and what fails is in :meth:`set_checked`.
 
         Args:
             **kw: Passed to :meth:`set_checked`.
@@ -538,7 +592,7 @@ class Locator:
         self.set_checked(True, **kw)
 
     def uncheck(self, **kw: Any) -> None:
-        """Ensure the object is unchecked.
+        """Ensure the object is unchecked; what counts and what fails is in :meth:`set_checked`.
 
         Args:
             **kw: Passed to :meth:`set_checked`.

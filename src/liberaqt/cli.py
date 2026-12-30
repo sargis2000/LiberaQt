@@ -29,6 +29,18 @@ def _wrap(text: str, indent: str = "    ", width: int = 94) -> str:
                                    subsequent_indent=indent))
 
 
+def _program(exe: str) -> str:
+    """The file a command was given: a path, or the name of a program on ``PATH``.
+
+    Args:
+        exe: What was typed.
+
+    Returns:
+        The program's path. What names no program is returned as it is, for the message about it.
+    """
+    return exe if os.path.exists(exe) else shutil.which(exe) or exe
+
+
 def _report_target(exe: str) -> bool:
     """Diagnose one target executable.
 
@@ -49,15 +61,21 @@ def _report_target(exe: str) -> bool:
         print("  NOT INSTRUMENTABLE")
         print(_wrap(report.reason))
         return False
+    if report.linkage == "unknown":
+        print("  CANNOT TELL")
+        print(_wrap(report.reason))
+        return False
 
     described = report.qt_version or "unknown version"
     if report.toolchain:
         described += f", {report.toolchain}"
     if report.arch:
         described += f", {report.arch}"
+    if report.debug:
+        described += ", debug build"
     print(f"  detected Qt: {described} ({report.linkage} linkage)")
     if report.arch and report.arch != agent_registry.current_platform_tag().split("-")[-1]:
-        # "an": x86, x86_64 and arm64 all start with a vowel sound.
+        # "an": x86, x86_64 and aarch64 all start with a vowel sound.
         print(_wrap(f"This is an {report.arch} binary on an "
                     f"{agent_registry.current_platform_tag().split('-')[-1]} host, so the agent "
                     f"must be built for {report.arch} too."))
@@ -68,11 +86,18 @@ def _report_target(exe: str) -> bool:
         return False
 
     try:
-        print(f"  matching agent: {agent_registry.resolve(exe)}")
-        return True
+        agent = agent_registry.resolve(exe)
+        print(f"  matching agent: {agent}")
+        missing = agent_registry.load_problems(agent, exe)
+        if missing:
+            print("  IT CANNOT LOAD INTO THIS APPLICATION")
+            for line in missing:
+                print(f"    {line}")
+            print(_wrap(agent_registry.MISSING_LIBRARY_ADVICE))
+        return not missing
     except LiberaQtError as exc:
         print(f"  NO MATCHING AGENT\n{exc}")
-        if report.toolchain:
+        if report.toolchain and not sys.platform.startswith("linux"):
             print(_wrap(f"This binary was built with {report.toolchain}, so the agent has to be "
                         f"too -- an agent for the right Qt version but the wrong compiler will "
                         f"not load."))
@@ -111,15 +136,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     ok = bool(builds)
     if args.exe:
-        ok = _report_target(args.exe) and ok
+        ok = _report_target(_program(args.exe)) and ok
 
     if sys.platform.startswith("linux"):
-        display = bool(__import__("os").environ.get("DISPLAY") or
-                       __import__("os").environ.get("WAYLAND_DISPLAY"))
-        print(f"display  {'present' if display else 'absent (use --headless or xvfb-run)'}")
-        scope = Path("/proc/sys/kernel/yama/ptrace_scope")
-        if scope.exists():
-            print(f"ptrace_scope {scope.read_text().strip()} (attach mode needs 0)")
+        display = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        print("display  " + ("present" if display else
+                             "absent (launch with headless=True, run pytest with "
+                             "--liberaqt-headless, or use xvfb-run)"))
 
     print("\nOK" if ok else "\nPROBLEMS FOUND (see above)")
     return 0 if ok else 1
@@ -266,6 +289,7 @@ def _agents_install(args: argparse.Namespace) -> int:
         print("give the application or --tag, not both: the application decides the tag")
         return 2
     if exe:
+        exe = _program(exe)
         try:
             tag = agent_registry.install_tag_for(exe, qt=args.qt, compiler=args.compiler)
         except LiberaQtError as exc:
@@ -387,7 +411,10 @@ def cmd_agents(args: argparse.Namespace) -> int:
         kits = agent_build.discover_kits()
         if not kits:
             print("no Qt kits found")
-            print("  looked in: " + ", ".join(str(r) for r in agent_build.DEFAULT_QT_ROOTS))
+            looked = [str(root) for root in agent_build.DEFAULT_QT_ROOTS]
+            if sys.platform.startswith("linux"):
+                looked.append("the distribution's own Qt, if its development files are installed")
+            print("  looked in: " + ", ".join(looked))
             return 1
         installed = {str(b) for b in agent_registry.installed()}
         print(f"{'TAG':38} {'AGENT':12} KIT")
@@ -443,6 +470,34 @@ def cmd_agents(args: argparse.Namespace) -> int:
     return 1
 
 
+#: Seconds without a window coming or going, after which ``inspect`` takes them to be all there.
+WINDOWS_QUIET = 0.5
+
+
+def _wait_for_windows(app, timeout: float) -> None:
+    """Wait until no window has opened or closed for a moment.
+
+    An idle application has nothing left to do now, and may open a window all the same. Qt
+    Designer asks for its New Form dialog through a timer of 100 ms, and from Qt 6.12 on it is
+    done with everything else before that: ``inspect`` listed Designer without the dialog in
+    front of it, and a map was checked against windows that were not all there yet.
+
+    Args:
+        app: The application, just launched and idle.
+        timeout: Seconds to wait at most. Windows that go on coming and going after that are
+            looked at as they are.
+    """
+    deadline = time.monotonic() + timeout
+    known, since = None, time.monotonic()
+    while time.monotonic() < deadline:
+        now = _window_handles(app.windows)
+        if now != known:
+            known, since = now, time.monotonic()
+        elif time.monotonic() - since >= WINDOWS_QUIET:
+            return
+        time.sleep(0.05)
+
+
 def _validate_object_map(app, path: str) -> int:
     """Check every entry in an object map still resolves to exactly one object."""
     from .errors import InvalidSelectorError
@@ -451,6 +506,9 @@ def _validate_object_map(app, path: str) -> int:
     from .suggest import resolver_for
 
     object_map = ObjectMap.load(path)
+    if not len(object_map):
+        print(f"{path} holds no entries to validate", file=sys.stderr)
+        return 1
     windows = app.windows
     if not windows:
         print("no windows to validate against", file=sys.stderr)
@@ -540,6 +598,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         # still-busy application anyway: its tree is worth seeing while it fills in.
         try:
             app.wait_for_idle(timeout=args.timeout)
+            _wait_for_windows(app, min(args.timeout, 10.0))
         except LiberaQtError as exc:
             print(f"note: {args.exe} was still busy after {args.timeout:g}s "
                   f"({str(exc).splitlines()[0]}); inspecting it anyway", file=sys.stderr)
@@ -1129,7 +1188,7 @@ def build_parser() -> argparse.ArgumentParser:
     pb = asub.add_parser("build", help="build an agent from an installed Qt kit")
     pb.add_argument("--qt", help="Qt minor version, e.g. 6.7")
     pb.add_argument("--compiler", help="e.g. mingw, msvc2019")
-    pb.add_argument("--arch", help="x86, x86_64, arm64")
+    pb.add_argument("--arch", help="x86, x86_64, aarch64")
     pb.add_argument("--tag", help="full kit tag, fixing all three at once")
     pb.add_argument("--all", action="store_true", help="build for every kit found")
     pb.add_argument("--source", help="the agent/ source directory")

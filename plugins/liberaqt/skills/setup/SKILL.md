@@ -46,17 +46,29 @@ liberaqt doctor "<exe>"
 `agents install` reads the application's Qt version, compiler and architecture from the binary
 and fetches the agent built for exactly that. To keep the agent in step with the package, pass
 `--base-url https://github.com/sargis2000/LiberaQt/releases/download/<release tag>`. The tag is the
-package's version spelled differently: `0.1.0.dev8` is `v0.1.0-dev.8`.
+package's version spelled differently: `0.1.0.dev9` is `v0.1.0-dev.9`.
 
 `doctor` must end with `matching agent: <tag>` and `OK`. Anything else means no test can drive
 this application yet. Stop and work through the `troubleshoot` skill, part A. Writing tests
 first only produces tests that cannot start.
+
+Two answers on Linux that are no dead end; the docs' [Linux page](https://sargis2000.github.io/LiberaQt/guide/linux/)
+has both:
+
+- **No agent** for Qt 6.2 or 6.4, which an application gets from Ubuntu 22.04, Ubuntu 24.04 or
+  Debian 12, or for Alpine or an ARM machine. None is published, and building one there takes a few
+  minutes.
+- **`CANNOT TELL`**, for a script or an AppImage that starts the application. It does not say which
+  Qt is behind it. Name it: `liberaqt agents install "<exe>" --qt 5.15`, and `qt = "5.15"` in
+  `liberaqt.toml`.
 
 ## 4. Look at the application
 
 ```bash
 liberaqt inspect "<exe>" --depth 3 > inspect.txt
 ```
+
+On a Linux machine with no screen, put `xvfb-run -a` in front, here and before `pytest`.
 
 Write it somewhere outside the project, then read only what you need. From it, note:
 
@@ -82,7 +94,7 @@ If the user has the `explorer` agent, it does this and returns a short table.
 executable = "C:/Program Files/MyApp/myapp.exe"
 timeout = 10.0
 # object_map = "tests/ui/objects.yaml"
-# headless = true          # Linux only: Qt's offscreen platform
+# headless = true          # Linux only, instead of xvfb-run: needs Qt's offscreen plugin
 ```
 
 An executable that differs per machine can stay out of the file: `--liberaqt-exe=PATH` (always

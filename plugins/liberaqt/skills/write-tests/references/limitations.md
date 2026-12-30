@@ -50,8 +50,10 @@ be found, its properties read, and `win.locator("QQuickWidget").screenshot()` re
 the scene. Measured on Qt's own `quickwidget` example, Qt 6.7.3. **Fixed yet?**
 `win.locator("QQuickWidget QQuickItem").count` is above 0 in a window that holds one.
 
-The agent may also have been built without Qt Quick at all. In that case nothing inside a Quick
-window can be found. Check `app.capabilities.get("quick")` before debugging any QML failure.
+An agent built from a Qt without its `qtdeclarative` development files knows no Qt Quick at all, and
+finds nothing inside a Quick window. The published ones all do. Check
+`app.capabilities.get("quick")` before debugging any QML failure; it is also `False` in an
+application that ships no Qt Quick, which has no QML to drive.
 
 The number of objects in a Quick scene depends on the window size (a delegate grid creates more
 items in a taller window), so never assert an exact count of QML objects.
@@ -122,8 +124,31 @@ end of the list it is the view itself. Nothing raises. Measured on Qt Assistant:
 row "QTabBar" selected `QTabBar::RoundedWest`; with the row filtered away, `.exists` was still
 True and the click selected a row in the middle of the list; `row.screenshot()` was a picture of
 the whole list, and `row.click(position=...)` counted from the list's corner. There, locate the
-row again before every use, and check that a row is gone with `to_records()`. `liberaqt agents
-list` shows the agent's revision, and `liberaqt agents update` replaces it.
+row again before every use, and check that a row is gone with `to_records()`. Such an agent also
+takes a row just below the edge of a tree for one that shows: a click on it is refused, and
+`select_item()` clicks outside the tree and reports success. `liberaqt agents list` shows the
+agent's revision, and `liberaqt agents update` replaces it.
+
+## Linux: what is left
+
+LiberaQT works on Linux as on Windows; the docs' [Linux page](https://sargis2000.github.io/LiberaQt/guide/linux/)
+says how to run on a server and what was tried. What does not work, or takes a step more:
+
+- **No agent is published for Qt 6.0 to 6.4**, which Ubuntu 22.04, Ubuntu 24.04 and Debian 12
+  package. Applications that use that Qt need an agent built there. **Fixed yet?** `liberaqt agents
+  install "<exe>"` finds one.
+- **A program written purely in QML may lack QtWidgets**, which the agent needs. The launch error
+  names the library.
+- **Qt 6.9 and later on GNOME, on Wayland itself, end the application when a submenu opens.** It
+  happens only with `QT_QPA_PLATFORM=wayland`: by default the application is started on X11 there.
+- **No agent is published for Alpine or for ARM.** One built there works. Alpine was tried; ARM only
+  in an emulator.
+- **Flatpak and Snap were not tried.**
+
+**An agent from 0.1.0-dev.8 or older is much more particular.** It does not load on Ubuntu 20.04 or
+Debian 10, nor into most applications that use the distribution's own Qt, nor into one shipped
+without QtNetwork or Qt Quick, and mostly nothing says why. `liberaqt agents update` replaces it;
+update the package too.
 
 ## The recorder does not work yet
 

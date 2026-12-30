@@ -9,8 +9,17 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # The agent is a Qt plugin, so it must be built against the SAME Qt minor version and the SAME
 # compiler/stdlib as the application under test. Point CMAKE_PREFIX_PATH at that Qt install.
 #   cmake -S agent -B build/agent -DCMAKE_PREFIX_PATH=/opt/Qt/6.7.2/gcc_64
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets Network)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets)
+if(UNIX AND NOT APPLE)
+  # cmake/FindXKB.cmake answers for xkbcommon, which Qt asks for itself only since 6.10.
+  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+  find_package(XKB)
+endif()
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets)
+# Since Qt 6.10 a module's private headers are a package of their own, found only when asked for.
+if(NOT TARGET Qt${QT_VERSION_MAJOR}::GuiPrivate)
+  find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS GuiPrivate)
+endif()
 
 # Qt Quick support is optional at build time: an agent built without it still drives widget apps.
 find_package(Qt${QT_VERSION_MAJOR} QUIET COMPONENTS Quick Qml QuickTest)
@@ -26,6 +35,7 @@ set(LIBERAQT_SOURCES
   src/agent_plugin.cpp
   src/agent.cpp
   src/server.cpp
+  src/loopback.cpp
   src/dispatcher.cpp
   src/item_handles.cpp
   src/object_registry.cpp
@@ -40,35 +50,6 @@ set(LIBERAQT_SOURCES
   src/signal_waiter.cpp
   src/url_capture.cpp
   src/value_codec.cpp
-)
-
-if(LIBERAQT_HAVE_QUICK)
-  list(APPEND LIBERAQT_SOURCES src/quick_backend.cpp)
-endif()
-
-add_library(liberaqt MODULE ${LIBERAQT_SOURCES})
-
-target_include_directories(liberaqt PRIVATE src)
-target_link_libraries(liberaqt PRIVATE
-  Qt${QT_VERSION_MAJOR}::Core
-  Qt${QT_VERSION_MAJOR}::Gui
-  Qt${QT_VERSION_MAJOR}::Widgets
-  Qt${QT_VERSION_MAJOR}::Network
-)
-
-# Private headers give access to QWindowSystemInterface, which is how we deliver input events that
-# behave like real ones. It is a private API: guarded, version-checked, and isolated in compat.h.
-target_link_libraries(liberaqt PRIVATE Qt${QT_VERSION_MAJOR}::GuiPrivate)
-
-if(LIBERAQT_HAVE_QUICK)
-  target_link_libraries(liberaqt PRIVATE Qt${QT_VERSION_MAJOR}::Quick Qt${QT_VERSION_MAJOR}::Qml)
-  target_compile_definitions(liberaqt PRIVATE LIBERAQT_HAVE_QUICK=1)
-endif()
-
-target_compile_definitions(liberaqt PRIVATE
-  LIBERAQT_VERSION="${PROJECT_VERSION}"
-  LIBERAQT_PROTOCOL=1
-  QT_NO_CAST_FROM_ASCII
 )
 
 # Give this build a plugin key no other ABI can claim.
@@ -92,9 +73,10 @@ endif()
 
 if(MSVC)
   set(LIBERAQT_ABI_COMPILER msvc)
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(LIBERAQT_ABI_COMPILER clang)
 else()
+  # On Linux Clang's too: a plugin by either compiler loads there into a Qt by either.
   set(LIBERAQT_ABI_COMPILER gnu)
 endif()
 
@@ -103,14 +85,106 @@ set(LIBERAQT_PLUGIN_KEY
     "liberaqt_${CMAKE_MATCH_1}_${CMAKE_MATCH_2}_${LIBERAQT_ABI_BITS}_${LIBERAQT_ABI_COMPILER}")
 message(STATUS "liberaqt agent: plugin key ${LIBERAQT_PLUGIN_KEY}")
 
-# The same key, compiled in, so the hello banner reports the key Qt actually loaded this plugin
-# under. The banner used to rebuild it from pointer size alone -- "liberaqt_64" -- which is the
-# scheme per-ABI keys replaced, so every agent described itself wrongly. One variable feeds both
-# the plugin metadata and the banner, so they cannot drift apart again.
-target_compile_definitions(liberaqt PRIVATE LIBERAQT_PLUGIN_KEY="${LIBERAQT_PLUGIN_KEY}")
+# Ask the system only for libraries the agent uses. Qt 6's CMake files add libGLX and libOpenGL to
+# everything that links QtGui, which itself loads libGL, so a machine that runs the application
+# need not have libOpenGL: the loader then refuses the plugin, Qt says nothing, and no agent ever
+# appears. --as-needed, below, does not drop these two by itself, because QtGui refers to GL
+# symbols.
+if(UNIX AND NOT APPLE AND TARGET WrapOpenGL::WrapOpenGL)
+  set_property(TARGET WrapOpenGL::WrapOpenGL PROPERTY INTERFACE_LINK_LIBRARIES "")
+endif()
 
-configure_file(src/liberaqt_plugin.json.in
-               "${CMAKE_CURRENT_BINARY_DIR}/liberaqt_plugin.json" @ONLY)
+# One agent plugin: the target, the key only it advertises, whether it has Qt Quick, and any
+# further keys.
+function(liberaqt_add_agent target key quick)
+  add_library(${target} MODULE ${LIBERAQT_SOURCES})
+  # The C++ library first, on Linux. A function belongs to a library's version there, and the
+  # linker takes the first library that has it. The QtCore of Qt's 5.15 installer exports a few of
+  # C++'s own, operator delete among them, so the agent asked for QtCore's; no distribution's
+  # QtCore has one, and an application using it ended with "undefined symbol: _ZdlPvm".
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(${target} PRIVATE stdc++)
+  endif()
+  target_link_libraries(${target} PRIVATE
+    Qt${QT_VERSION_MAJOR}::Core
+    Qt${QT_VERSION_MAJOR}::Gui
+    Qt${QT_VERSION_MAJOR}::Widgets
+    # Private headers give access to QWindowSystemInterface, which is how we deliver input events
+    # that behave like real ones. It is a private API: guarded, version-checked, and isolated in
+    # compat.h.
+    Qt${QT_VERSION_MAJOR}::GuiPrivate
+  )
+  target_compile_definitions(${target} PRIVATE
+    LIBERAQT_VERSION="${PROJECT_VERSION}"
+    LIBERAQT_PROTOCOL=1
+    QT_NO_CAST_FROM_ASCII
+    # The same key, compiled in, so the hello banner reports the key Qt actually loaded this
+    # plugin under. The banner used to rebuild it from pointer size alone -- "liberaqt_64" --
+    # which is the scheme per-ABI keys replaced, so every agent described itself wrongly. One
+    # variable feeds both the plugin metadata and the banner, so they cannot drift apart again.
+    LIBERAQT_PLUGIN_KEY="${key}"
+  )
+  if(WIN32)
+    target_link_libraries(${target} PRIVATE ws2_32)     # src/loopback.cpp
+  endif()
+  if(quick)
+    target_sources(${target} PRIVATE src/quick_backend.cpp)
+    target_link_libraries(${target} PRIVATE Qt${QT_VERSION_MAJOR}::Quick Qt${QT_VERSION_MAJOR}::Qml)
+    target_compile_definitions(${target} PRIVATE LIBERAQT_HAVE_QUICK=1)
+  endif()
+
+  # moc resolves Q_PLUGIN_METADATA's FILE against the target's include directories, so each
+  # target finds the metadata generated for it, and only that, in a directory of its own.
+  set(LIBERAQT_PLUGIN_KEYS "\"${key}\"")
+  foreach(_more IN LISTS ARGN)
+    string(APPEND LIBERAQT_PLUGIN_KEYS ", \"${_more}\"")
+  endforeach()
+  set(_metadata "${CMAKE_CURRENT_BINARY_DIR}/metadata/${target}")
+  configure_file(src/liberaqt_plugin.json.in "${_metadata}/liberaqt_plugin.json" @ONLY)
+  target_include_directories(${target} PRIVATE src "${_metadata}")
+
+  if(UNIX AND NOT APPLE)
+    target_link_options(${target} PRIVATE "LINKER:--as-needed")
+    # Look every symbol up when the plugin loads, as Windows does, and not at the first call. Qt
+    # lets a plugin built against an older minor version in, and its private API moves within a
+    # major release: a 6.5 agent loaded into a 6.7 application, answered, and then ended the
+    # process at the first click, on a function 6.7 had renamed. Refused at once, it does no harm.
+    target_link_options(${target} PRIVATE "LINKER:-z,now")
+  endif()
+
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive-)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
+  endif()
+
+  # Qt looks for generic plugins in <QT_PLUGIN_PATH>/generic/
+  set_target_properties(${target} PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/generic"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/generic"
+  )
+  if(WIN32)
+    # No "lib" prefix on Windows; Qt looks for generic/liberaqt.dll.
+    set_target_properties(${target} PROPERTIES PREFIX "")
+  endif()
+
+  install(TARGETS ${target}
+    LIBRARY DESTINATION plugins/generic
+    RUNTIME DESTINATION plugins/generic
+  )
+endfunction()
+
+# Two plugins where the kit has Qt Quick. The one that can drive QML links it, so it cannot load
+# into an application that ships without it -- and a widgets application normally does: Qt's own
+# windeployqt leaves Qt6Quick out. The system then refuses the plugin, Qt says nothing, and no
+# agent ever appears. So the same sources are built once more without Qt Quick, under a key of
+# their own, which the launcher asks for after the first. AgentPlugin lets only one of them work.
+#
+# The bare key "liberaqt" is for clients older than the per-ABI keys, and stays with the first.
+liberaqt_add_agent(liberaqt "${LIBERAQT_PLUGIN_KEY}" "${LIBERAQT_HAVE_QUICK}" liberaqt)
+if(LIBERAQT_HAVE_QUICK)
+  liberaqt_add_agent(liberaqt_widgets "${LIBERAQT_PLUGIN_KEY}_widgets" OFF)
+endif()
 
 # A manifest describing what this build *is*, installed beside the plugin.
 #
@@ -155,30 +229,6 @@ endif()
 configure_file(src/liberaqt_agent.json.in
                "${CMAKE_CURRENT_BINARY_DIR}/liberaqt-agent.json" @ONLY)
 message(STATUS "liberaqt agent: revision ${LIBERAQT_REVISION}, sources ${LIBERAQT_SOURCE_HASH}")
-# moc resolves Q_PLUGIN_METADATA's FILE against the target's include directories, so the
-# generated metadata has to be reachable through one of them.
-target_include_directories(liberaqt PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-
-if(MSVC)
-  target_compile_options(liberaqt PRIVATE /W4 /permissive-)
-else()
-  target_compile_options(liberaqt PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
-endif()
-
-# Qt looks for generic plugins in <QT_PLUGIN_PATH>/generic/
-set_target_properties(liberaqt PROPERTIES
-  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/generic"
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/generic"
-)
-if(WIN32)
-  # No "lib" prefix on Windows; Qt looks for generic/liberaqt.dll.
-  set_target_properties(liberaqt PROPERTIES PREFIX "")
-endif()
-
-install(TARGETS liberaqt
-  LIBRARY DESTINATION plugins/generic
-  RUNTIME DESTINATION plugins/generic
-)
 
 # Optional: the header-only embed shim for apps that link the agent themselves.
 install(FILES src/embed.h DESTINATION include/liberaqt)

@@ -37,6 +37,7 @@ def _install(tmp_path, tag, body):
     ("6.7", "windows-x86_64", "mingw", "liberaqt_6_7_64_gnu"),
     ("6.7", "windows-x86_64", "llvm-mingw", "liberaqt_6_7_64_clang"),
     ("6.7", "linux-x86_64", "gcc", "liberaqt_6_7_64_gnu"),
+    ("6.7", "linux-x86_64", "clang", "liberaqt_6_7_64_gnu"),
     ("6.7", "windows-arm64", "msvc2019", "liberaqt_6_7_64_msvc"),
 ])
 def test_a_key_names_qt_version_bitness_and_compiler(qt, platform_tag, compiler, expected):
@@ -63,6 +64,13 @@ def test_msvc_toolset_years_share_a_key():
     """v140-v143 are binary compatible, so separating them would refuse a plugin that loads."""
     assert plugin_key_for("5.15", "windows-x86_64", "msvc2019") == \
            plugin_key_for("5.15", "windows-x86_64", "msvc2022")
+
+
+def test_a_compiler_with_a_dash_in_its_name_is_read_whole(tmp_path):
+    """LLVM's MinGW was read as "llvm" and expected to have GCC's key, so its build was refused."""
+    build = agent_registry.build_for("qt6.7-windows-x86_64-llvm-mingw", tmp_path)
+    assert (build.compiler, build.abi_key) == ("llvm-mingw", "liberaqt_6_7_64_clang")
+    assert str(build) == "qt6.7-windows-x86_64-llvm-mingw"
 
 
 def test_an_unknown_compiler_falls_back_to_the_gnu_family():
@@ -99,6 +107,15 @@ def test_another_abis_key_does_not_count(tmp_path):
     """A MinGW key in an MSVC build would mean CMake generated the wrong metadata."""
     build = _install(tmp_path, "qt5.15-windows-x86_64-msvc2019", b"..liberaqt_5_15_64_gnu..")
     assert not build.advertises_abi_key()
+
+
+def test_the_agent_without_qt_quick_has_to_carry_its_own_key(tmp_path):
+    """A launch asks for both, so a second plugin under another name would never load."""
+    build = _install(tmp_path, "qt6.7-windows-x86_64-mingw", b"..liberaqt_6_7_64_gnu..")
+    build.widgets_library.write_bytes(b"..liberaqt_6_7_64_gnu..")
+    assert not build.advertises_abi_key()
+    build.widgets_library.write_bytes(b"..liberaqt_6_7_64_gnu_widgets..")
+    assert build.advertises_abi_key()
 
 
 def test_a_missing_binary_is_not_reported_as_current(tmp_path):

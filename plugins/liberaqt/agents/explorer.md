@@ -94,9 +94,10 @@ with a second read or `expect`.
   (`Qt Linguist[*]`), and `title=` matches exactly. Report titles as `win.title` prints them.
 - A message box is often titled after the application, not its subject: find it by
   `class_name == "QMessageBox"` among `app.windows`.
-- On Windows a `QFileDialog` with no visible children is the native dialog, which cannot be
-  driven. Relaunch with `env={"QT_QPA_PLATFORM": "windows:dialogs=none"}` to get Qt's own, and
-  say so in your report.
+- A `QFileDialog` with no visible children is the system's own dialog, that of Windows or GNOME,
+  which cannot be driven. Relaunch with `env={"QT_QPA_PLATFORM": "windows:dialogs=none"}` on
+  Windows, or `env={"XDG_CURRENT_DESKTOP": "X-Generic"}` on Linux, to get Qt's own, and say so in
+  your report.
 
 ## What to return
 

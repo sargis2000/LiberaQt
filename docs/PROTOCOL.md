@@ -4,8 +4,8 @@ Transport: **TCP over `127.0.0.1`**, newline-delimited UTF-8 JSON (one JSON obje
 embedded raw newlines). Chosen over shared memory / named pipes because it is identical on Windows
 and Linux, trivially debuggable with `nc`, and lets the agent live behind a container boundary later.
 
-The agent binds an ephemeral port and writes it to `stdout` as a handshake banner *and* to
-`$LIBERAQT_PORT_FILE` if set, so the launcher never has to guess.
+The agent binds an ephemeral port and writes it to a file named `<pid>.port` in the folder
+`$LIBERAQT_PORT_DIR`, so the launcher never has to guess and a child process has a file of its own.
 
 ## 0. Handshake
 
@@ -79,9 +79,11 @@ like a single hung command on a healthy connection.
 
 Such commands resolve later, from the event loop:
 
-* `sync.wait_idle` — driven by chained zero-delay timers rather than pumping the loop. A prompt
-  tick is itself the proof the queue drained; a late one restarts the quiet window. Timers keep
-  firing inside a nested loop, so the reply still arrives with a modal dialog open.
+* `sync.wait_idle` — driven by chained timers rather than pumping the loop. A prompt tick is
+  itself the proof the queue drained; a late one restarts the quiet window. What the application
+  waited for a processor does not make a tick late, where the system tells (Linux): that is other
+  programs' work, not its own. Timers keep firing inside a nested loop, so the reply still arrives
+  with a modal dialog open.
 * `sync.wait_signal` — the point is to let the application run until it emits.
 
 * `input.*` — every one of them except `input.set_text`. They queue their events rather than
@@ -131,9 +133,9 @@ makes failures debuggable without re-running under a spy.
 
 | Command | Params | Result |
 | --- | --- | --- |
-| `session.info` | – | qt version, platform, pid, loaded modules |
+| `session.info` | – | `{"qt": "6.7.3", "pid": 48211, "app": "designer", "platform": "xcb"}`; `platform` is Qt's own name for how it reaches the screen: `windows`, `xcb`, `wayland`, `offscreen` |
 | `session.ping` | – | `{"pong": true}` |
-| `session.quit` | `{"force": bool}` | closes the AUT |
+| `session.quit` | `{"force": bool}` | `{"quitting": bool}`, as soon as that is known. False when a window refused to close, or the application asks something first; the question stays up and can be answered. `force` ends the process on the spot, with no reply |
 | `session.set_options` | `{"input_mode": "native"\|"synthetic"}` | `{"accepted": [...]}` |
 
 `accepted` lists the keys that were actually **applied**, not the ones that were sent: unknown keys
@@ -149,7 +151,7 @@ believes it is testing one thing and is testing another.
 | --- | --- | --- |
 | `object.find` | `{"selector": <SelectorNode>, "root": handle?, "limit": int}` | `{"handles": [...]}` |
 | `object.tree` | `{"root": handle?, "depth": int, "visual_only": bool}` | nested node dump |
-| `object.info` | `{"handle"}` | class, objectName, geometry, visible, enabled, key props |
+| `object.info` | `{"handle"}` | class, objectName, geometry, visible, enabled, key props; for what can be ticked, `checked` and `check_point`, where a click ticks it |
 | `object.exists` | `{"handle"}` | `{"exists": bool}` — a question with a false answer, never an error |
 | `object.ancestor` | `{"handle", "selector": <SelectorNode>?}` | `{"handle"}` — the object above this one |
 | `window.list` | – | `[{handle, title, geometry, active, type: "widget"\|"quick"}]` |
@@ -326,8 +328,14 @@ Consequences worth knowing:
 * `input.type_text` sends a key code as well as the text for each character, because widgets read
   whichever they need — a `QLineEdit` inserts `text()`, while shortcuts, type-ahead and every
   `keyPressEvent` override switch on `key()`.
+* `input.key` and `input.press` send the character a key enters along with it, where that is the
+  same on every keyboard layout: not for Shift with a digit or a sign, nor with Ctrl, Alt or Meta.
 * No `MouseButtonDblClick` is ever sent: `"count": 2` queues two press/release pairs and lets Qt
   derive the double click, as it does for a user.
+* Presses of two commands are two clicks. Commands come milliseconds apart, which Qt would take for
+  a double click, so the first press of each is stamped as if the double-click interval had run out
+  since the last one. Nothing waits for it. `input.press` of a button after another `input.press`
+  is stamped as it comes, so that two of them can make a double click.
 * Keys are aimed at a *window*, and Qt hands them to its focus object. `QApplication::focusWidget()`
   is deliberately not consulted — it is null whenever the application is not the foreground one,
   which is the normal state of one under test.
@@ -656,6 +664,13 @@ widget window, or a `QWindow` that backs no widget -- and carry the handle `wind
 that window, so a callback can act on it. They used to come from a focus-change hook: the main
 window getting focus back was reported as it opening, the handle named the `QWindow` behind a
 widget (one nothing else hands out), and `window.closed` was never sent.
+
+`app.about_to_quit` is the last message of an application that quits, and tells it from one that
+crashed, whose connection ends without it. The agent answers the input it has performed first,
+since that may be what made the application quit. It then ends its side of the connection, and
+waits up to half a second for the client to close the other: with a request still unread in it, a
+socket that is closed at once would reset the connection, and Windows takes back what the client
+has not read when that happens.
 
 `object.destroyed` and `app.message` are reserved names: no agent sends them yet.
 

@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from typing import Any, TypeVar
 
-from .errors import IdleTimeoutError, LiberaQtError
+from .errors import ConnectionLostError, IdleTimeoutError, LiberaQtError
 from .errors import TimeoutError as LiberaQtTimeoutError
 from .protocol import DEFAULT_TIMEOUT, POLL_INTERVAL
 
@@ -133,6 +133,9 @@ def wait_until(
 def settle(session: Any, after: str) -> None:
     """Wait for idle after an action, saying so if the action landed and the wait ran out.
 
+    An application that has quit has settled: File > Quit did what it was clicked for. One that
+    ended without saying so crashed, and that is an error whatever was done to it.
+
     Args:
         session: The :class:`~liberaqt.session.Session` the action went through.
         after: What was done, e.g. ``"input.click on QPushButton#ok"``.
@@ -140,6 +143,7 @@ def settle(session: Any, after: str) -> None:
     Raises:
         IdleTimeoutError: The action was performed, and the application was still busy when the
             session timeout ran out -- not to be confused with an action that never happened.
+        ConnectionLostError: The application crashed, or was ended.
     """
     try:
         session.wait_for_idle()
@@ -150,3 +154,6 @@ def settle(session: Any, after: str) -> None:
                  "the session timeout, so wrap the call in `with lq.timeout(...)` when the "
                  "application is meant to stay busy",
         ) from exc
+    except ConnectionLostError:
+        if not session.transport.has_quit:
+            raise

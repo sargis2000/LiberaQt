@@ -23,6 +23,7 @@ import pytest
 
 from liberaqt import LiberaQtTimeoutError, expect, liberaqt
 from liberaqt.errors import ObjectNotFoundError
+from liberaqt.waits import wait_until
 
 
 def _root_cause(exc: BaseException) -> BaseException:
@@ -41,6 +42,9 @@ def app(qt_tool):
     """Qt Assistant, through the shared lookup so ``--liberaqt-qt-bin`` selects the Qt."""
     with liberaqt(default_timeout=15.0) as lq:
         application = lq.launch(str(qt_tool("assistant")), timeout=90.0)
+        # Since 6.8 an Assistant started while another one indexes the documentation answers
+        # nothing until that is done, which outlasts a single command's patience.
+        application.wait_for_window(title="Qt Assistant", timeout=180.0)
         application.set_input_mode("native")
         yield application
 
@@ -54,8 +58,11 @@ def win(app):
 
 
 def test_the_smallest_thing_that_works(win):
-    """The first example on the getting-started page."""
-    expect(win.locator("HelpViewer")).to_be_visible()
+    """The first example on the getting-started page.
+
+    It named the page viewer once, and Assistant has one of those for each tab it reopens.
+    """
+    expect(win.locator("CentralWidget")).to_be_visible()
 
 
 def test_expect_retries_until_the_condition_holds(win):
@@ -136,6 +143,36 @@ def test_the_interactive_session_in_the_cli_guide(win):
     result = doctest.DocTestRunner(verbose=False).run(session, out=report.append)
     assert result.attempted == 3
     assert not result.failed, "".join(report)
+
+
+# ------------------------------------------------------------------ the actions guide
+
+
+def test_a_file_is_opened_as_the_actions_page_says(qt_tool, tmp_path):
+    """The page's way to a file dialog that a test can use, on whatever desktop this runs.
+
+    Started without it, the application shows the dialog of Windows, or GTK's on GNOME, and there is
+    no widget in either. Linguist stands in for the reader's application; only its title differs.
+    """
+    page = (Path(__file__).parents[3] / "docs" / "guide" / "actions.md").read_text("utf-8")
+    section = page.split("## File dialogs\n")[1].split("\n## ")[0]
+    start, use = re.findall(r"```python\n(.*?)```", section, re.S)
+    path = tmp_path / "sample.ts"
+    path.write_text('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n<TS version="2.1" '
+                    'language="de"><context><name>Main</name><message><source>Hello</source>'
+                    '<translation type="unfinished"></translation></message></context></TS>\n',
+                    encoding="utf-8")
+
+    with liberaqt(default_timeout=15.0) as lq:
+        names = {"lq": lq, "exe": str(qt_tool("linguist")), "path": path}
+        exec(start, names)
+        application = names["app"]
+        application.wait_for_idle(timeout=30.0)
+        main = next(w for w in application.windows if "Linguist" in w.title)
+        exec(use.replace("Open File", "Open Translation Files"), names | {"win": main})
+        wait_until(lambda: "sample.ts" in main.title, timeout=10.0,
+                   description="Linguist to show the file it was given")
+        application.kill()      # close() would have it save this file for its next start
 
 
 # ------------------------------------------------------------------ failure shapes

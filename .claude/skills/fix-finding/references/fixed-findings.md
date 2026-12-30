@@ -94,3 +94,57 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
   view, `row.click(position=...)` counted from the view's corner, `row.locator(...)` searched every
   row, a click on a row whose first column is hidden did nothing, one on a cell wider than its view
   landed outside the view, and a drag from row 3 to one further down picked up row 54.
+- From running everything on Linux after v0.1.0-dev.8, in a dozen releases of five distributions and
+  on Qt 5.15 to 6.13. An agent that never loaded: the published ones asked for glibc 2.32 (nothing
+  on Ubuntu 20.04 or Debian 10), and a distribution's own Qt refused them or was ended by them
+  (`undefined symbol`, `Cannot mix incompatible Qt library`); the 6.5 agent was handed to Qt 6.7 and
+  ended it at the first click; two installed agents that both fit did the same; an application
+  shipped without Qt Quick or QtNetwork got none, on Windows too. An application that could not be
+  started: by its name on `PATH`, through a link, by a script or a script that leaves it in the
+  background, as an AppImage (called "not a Qt application"). An error that did not say why: `did
+  not report a port` for a missing library, a crash at the start, a file without execute permission;
+  and a limit of five seconds for the greeting whatever `timeout=` said. Headless Qt 5 programs in
+  QML ended at once. Qt 6.9 and later were ended by GNOME's Wayland as a submenu opened. Every large
+  reply took 40 ms longer than it needed. An agent could not be built against Qt 6.6 or 6.10, a
+  distribution's Qt, or with `CXX=clang++`.
+- The same work on Arch, OpenMandriva, Alpine and ARM: an application whose Qt is built with Clang
+  was refused (`no liberaqt agent`, naming a tag that does not exist). On Alpine `doctor` said OK
+  for the published agents, which cannot load there, and the launch then failed with `did not report
+  a port`. On Windows an application built with LLVM's MinGW was sent after a tag that does not
+  exist either, and `liberaqt agents build` gave its kit GCC's compiler, which does not link. An
+  agent built by hand was refused as well (`does not advertise the liberaqt_6_7_64_gnu plugin
+  key`), because the compiler in `...-llvm-mingw` was read up to its dash.
+- From the same work, on both systems: `app.close()` ended the application in the moment it had
+  agreed to quit, so it never saved its settings, and the next one stood still for up to 30 seconds
+  beside the lock that was left; `kill()` left the application behind when a script had started it,
+  and a `liberaqt-*` folder in the temp directory every time (so did `agents build` with MSVC);
+  an action that made the application quit raised `ConnectionLostError`; `Window.close()` returned
+  only when the question it caused had been answered, so a test could not answer it; the answer to
+  one client's last command could reach the next client.
+- On a machine with other work: an application that did nothing was never idle on Linux beside three
+  busy programs per processor, or in a container limited to a quarter of one, and on Windows where
+  no running program had asked for a finer clock than 15.6 ms: `IdleTimeoutError` after every
+  action. A menu that Qt closed because another program came to the front ended the walk with `a
+  menu did not appear after being clicked`.
+- Input: the second of two `click()`s arrived as a double click; `press("a")` typed nothing and
+  reported success; `check()` clicked the middle of a group box or a row, which ticks nothing, and
+  reported success; `double_click()` worked on Qt 6.9 and later only by luck; an empty menu ended a
+  walk in a timeout on Qt 6.8 and later, which show none.
+- Applications that were refused although they could be driven: on Windows one with its Qt on `PATH`
+  (`no liberaqt agent for Qt 6.?`) and one whose code is in a DLL (`it may not be a Qt
+  application`), on both systems one whose Qt was named by the `env=` of the launch. A debug build
+  with MSVC, which cannot take a release agent, ended in `did not report a port`; it is told so now.
+- `liberaqt inspect` listed Designer without the dialog in front of it, which opens a tenth of a
+  second after the start: from Qt 6.12 on, everything else is done before that. A map written at one
+  start then failed at the next (`102/103 entries resolve uniquely`). A map file with nothing in it
+  passed, as `0/0 entries resolve uniquely`.
+- From the Libero census of December 2026: two cores were counted as failed that were not. Chip
+  Oscillators wants one of its options chosen before OK, and MIV_ESS opens its configurator inside
+  Libero, where the page objects took it for the main window.
+- From the same census, in every tree: a row just below the lower edge was not scrolled to, when the
+  rows at the end of the tree are lower than those at its start. Two cores of 266 failed with `the
+  item does not show at (-50, -304) from its corner`, a point nobody had named. `select_item()`
+  clicked outside the view there and reported success.
+- An application with Qt 5 was made to quit with all its windows open. Assistant kept no change of
+  its layout, Designer asked nothing about an unsaved form, and Libero crashed after every synthesis
+  as soon as `close()` gave it the time to. No test said so: only Windows' event log had it.

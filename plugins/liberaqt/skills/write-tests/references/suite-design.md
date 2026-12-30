@@ -29,10 +29,12 @@ With a shared application, each test starts where the previous one stopped, fail
   fixture that does it on teardown.
 - **New documents go in `tmp_path`.** Never save over a file that exists outside the test.
 - **The user's profile is real.** An application that keeps settings in the user profile changes
-  them for the person running the suite. If it accepts a settings location (a command-line option
-  or an environment variable; Qt's own `QSettings` honours `XDG_CONFIG_HOME` on Linux), point it
-  at a temporary directory in the fixture. On Windows, `QSettings` defaults to the registry, which
-  cannot be redirected this way.
+  them for the person running the suite, and for the next test: `app.close()` lets it save them, as
+  quitting does, so it starts next time with the docks and columns this test left. If it accepts a
+  settings location (a command-line option or an environment variable; Qt's own `QSettings` honours
+  `XDG_CONFIG_HOME` on Linux), point it at a temporary directory in the fixture. On Windows,
+  `QSettings` defaults to the registry, which cannot be redirected this way: there, end an
+  application whose layout a test changed with `app.kill()`, which leaves it no time to save.
 - **Find order dependence early.** Run one test on its own, then its whole file. A test that
   passes only in one of the two depends on its neighbours.
 

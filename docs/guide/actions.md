@@ -15,6 +15,9 @@ loc.wheel(dy=-3)                    # notches; positive scrolls down, positive d
 loc.drag_to(other)
 ```
 
+Two calls of `click()` are two clicks, however quickly they follow each other. Ask for a double
+click by its name.
+
 For a gesture no locator call describes, `win.mouse` works in the window's coordinates, and
 its button stays down between calls, as a real one does:
 
@@ -44,6 +47,11 @@ splitter, so the same string means the same thing whichever you hand it to:
 loc.type("abc<Ctrl+A>xyz")          # types abc, selects all, types xyz
 ```
 
+`press` names a key, and enters what the key would: `press("d")` a `d`, `press("Shift+D")` a `D`,
+`press("Space")` a space. `press("D")` is the same key as `press("d")`. Shift with a digit or a
+sign enters nothing, because each keyboard layout has another character there; `type("%")` enters
+the character itself.
+
 A modifier can also be held across calls, and every key and click until it is released
 carries it:
 
@@ -63,7 +71,7 @@ treated as keys.
 ## Widget conveniences
 
 ```python
-loc.check()                         # checkbox / radio
+loc.check()                         # check box, radio button, group title, a row's tick box
 loc.uncheck()
 loc.select_option(text="Large")     # combo box
 loc.select_tab(text="Index")        # tab bar
@@ -77,6 +85,14 @@ win.menu("File > Export > PDF...").trigger()
     entry in its popup; `menu().trigger()` walks the path by clicking each menu open. They
     therefore **fail where a user would fail** — a tab scrolled out of reach, an entry in an
     overlong menu.
+
+    Qt closes every open menu and combo box list when another program comes to the front. If that
+    happens in the middle of a menu path, it is clicked open again from the start, up to three
+    times.
+
+`check()` and `uncheck()` click only when the state is not there yet, and then see that it followed.
+They fail when the click changed nothing -- a radio button goes off only when another in its group
+goes on -- and when there is no such state at all.
 
 To find out what there is to choose from, list it:
 
@@ -103,6 +119,87 @@ view.click_link("Release Notes")        # or click_link(href="https://...")
 
 Where the link then goes -- a browser, another program, a page in place -- is what
 [Documentation and links](documentation.md) is about.
+
+## Closing and quitting
+
+```python
+win.close()                             # as its close button would
+win.menu("File > Quit").trigger()       # as a user quits
+app.close()                             # as a test ends: returns the exit code
+```
+
+An application with unsaved changes asks about them first. What it asks is a window of its own,
+to be answered like any other:
+
+```python
+win.close()
+app.wait_for_window(title="Save changes?").locator("QPushButton[text='Discard']").click()
+```
+
+The button that says `Discard` on Windows, on KDE and on a CI runner says `Close without Saving` on
+GNOME, XFCE, MATE and Cinnamon, since Qt takes that from the desktop. Where tests run on both, use
+`QPushButton[text~='Discard|Close without Saving']`, or start the application as
+[Linux](linux.md#on-a-desktop) describes.
+
+An action that makes the application quit is an action like any other, and returns. Whatever you
+ask of the application after it raises `ConnectionLostError`. So does an action that makes it
+crash, since the agent tells the two apart.
+
+`app.close()` asks the application to quit, and gives it `timeout` seconds (5) to save what it
+saves at the end. It does not answer questions: an application that asks one is ended at once. To
+test quitting itself, wait for it before you close, since `app.close()` would quit an application
+that is still there:
+
+```python
+from liberaqt.waits import wait_until
+
+win.menu("File > Quit").trigger()
+wait_until(lambda: not app.is_running, timeout=10, description="the application to quit")
+assert app.close() == 0                 # its own exit code
+```
+
+What the application saves as it quits is there at its next start: the layout of its windows, its
+recent files, whatever else a test changed. The next test then begins with it, and so do you, since
+these are your own settings. After a test that changes such things, end the application with
+`app.kill()`, which leaves it no time to save. On Linux you can also give it settings of its own:
+
+```python
+app = lq.launch(exe, env={"XDG_CONFIG_HOME": str(tmp_path)})
+```
+
+On Windows `QSettings` keeps them in the registry, which cannot be moved like that.
+
+## File dialogs
+
+`File > Open...` usually shows the system's own dialog: that of Windows, or on GNOME and the other
+Linux desktops built with GTK that of GTK. It has no Qt widgets in it, so a test cannot use it.
+`app.windows` lists a `QFileDialog`, and nothing is found inside. KDE has one too, made of Qt
+widgets, but not of those below.
+
+Qt has a dialog of its own, which is the same everywhere, and shows it when the application is
+started like this:
+
+```python
+import sys
+
+QT_DIALOGS = ({"QT_QPA_PLATFORM": "windows:dialogs=none"} if sys.platform == "win32"
+              else {"XDG_CURRENT_DESKTOP": "X-Generic"})
+app = lq.launch(exe, env=QT_DIALOGS)
+```
+
+Then it is a window like any other:
+
+```python
+win.menu("File > Open...").trigger()
+dlg = app.wait_for_window(title="Open File")            # the application chooses the title
+dlg.locator("QLineEdit#fileNameEdit").fill(str(path))
+dlg.locator("QPushButton[text='Open']").click()
+```
+
+Fill the name rather than typing it. Typing opens a list of suggestions, which takes the click
+that was meant for the button.
+
+When pytest starts the application from its configuration, set the variable for pytest.
 
 ## Native versus synthetic
 

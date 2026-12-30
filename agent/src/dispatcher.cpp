@@ -17,10 +17,12 @@
 
 #include <cstdlib>
 #include <memory>
+#include <utility>
 
 #include <QAction>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QMenuBar>
 #include <QStringList>
 #include <QPointer>
@@ -78,13 +80,28 @@ void Dispatcher::registerAsyncCommand(const QString &name, AsyncHandler handler)
 // modal dialog the click just opened -- runs zero-timers too, so the reply is never stranded.
 void Dispatcher::registerInputCommand(const QString &name, Handler handler)
 {
-    registerAsyncCommand(name, [handler](const QVariantMap &params, Resolver resolve, Rejecter) {
+    registerAsyncCommand(name,
+                         [this, handler](const QVariantMap &params, Resolver resolve, Rejecter) {
         // Throwing here is fine: handle() wraps the call and turns it into a rejection.
-        const QVariant result = handler(params);
-        QTimer::singleShot(0, qApp, [resolve, result] {
-            QTimer::singleShot(0, qApp, [resolve, result] { resolve(result); });
-        });
+        answerWhenHandled(std::move(resolve), handler(params));
     });
+}
+
+void Dispatcher::answerWhenHandled(Resolver resolve, const QVariant &result)
+{
+    const int input = ++m_lastInput;
+    m_inputs.insert(input, [resolve = std::move(resolve), result] { resolve(result); });
+    const auto answer = [this, input] {
+        if (const auto reply = m_inputs.take(input))
+            reply();
+    };
+    QTimer::singleShot(0, qApp, [answer] { QTimer::singleShot(0, qApp, answer); });
+}
+
+void Dispatcher::answerInput()
+{
+    while (!m_inputs.isEmpty())
+        m_inputs.take(m_inputs.firstKey())();
 }
 
 namespace {
@@ -211,15 +228,40 @@ void Dispatcher::registerBuiltins()
         out.insert(QStringLiteral("qt"), QString::fromUtf8(qVersion()));
         out.insert(QStringLiteral("pid"), QCoreApplication::applicationPid());
         out.insert(QStringLiteral("app"), QCoreApplication::applicationName());
+        // How Qt reaches the screen: windows, xcb, wayland or offscreen. What a window can say
+        // about itself depends on it, since Wayland tells one neither its place nor that it is
+        // minimized.
+        out.insert(QStringLiteral("platform"), QGuiApplication::platformName());
         return out;
     });
 
-    registerCommand(QStringLiteral("session.quit"), [](const QVariantMap &params) -> QVariant {
-        const bool force = params.value(QStringLiteral("force")).toBool();
-        if (force)
+    // Answered as soon as it is known whether the application will quit, so nobody waits for one
+    // that will not. One that asks something first, such as whether to save, is in an event loop of
+    // its own inside quitApplication(), which returns only once that has been answered.
+    registerAsyncCommand(QStringLiteral("session.quit"),
+                         [](const QVariantMap &params, Resolver resolve, Rejecter) {
+        if (params.value(QStringLiteral("force")).toBool())
             std::_Exit(0);
-        QCoreApplication::quit();
-        return QVariantMap{};
+        const auto answered = std::make_shared<bool>(false);
+        const auto answer = [resolve, answered](bool quitting) {
+            if (!std::exchange(*answered, true))
+                resolve(QVariantMap{{QStringLiteral("quitting"), quitting}});
+        };
+        auto *asking = new QTimer(QCoreApplication::instance());
+        const QPointer<QWindow> before(QGuiApplication::modalWindow());
+        QObject::connect(asking, &QTimer::timeout, asking, [answer, before] {
+            const QWindow *question = QGuiApplication::modalWindow();
+            if (question && question != before)
+                answer(false);
+        });
+        asking->start(50);
+        QTimer::singleShot(0, asking, [asking, answer] {
+            const QPointer<QTimer> guard(asking);
+            const bool quitting = compat::quitApplication();
+            if (guard)
+                guard->deleteLater();
+            answer(quitting);
+        });
     });
 
     // ---- discovery -------------------------------------------------------
@@ -496,10 +538,8 @@ void Dispatcher::registerBuiltins()
                 combo, entry, [resolve, out](const QVariant &) { resolve(out); }, reject);
             return;
         }
-        const QVariant result = WidgetBackend::selectItem(object, params, m_registry);
-        QTimer::singleShot(0, qApp, [resolve, result] {
-            QTimer::singleShot(0, qApp, [resolve, result] { resolve(result); });
-        });
+        answerWhenHandled(std::move(resolve),
+                          WidgetBackend::selectItem(object, params, m_registry));
     });
 
     registerInputCommand(QStringLiteral("widget.tab_select"), [this](const QVariantMap &params) {

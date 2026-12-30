@@ -41,8 +41,9 @@ for endpoint in app.child_agents:
 
 !!! note "Two things to remember"
     - Each child stands up its **own** server; you attach per process.
-    - A child may **outlive the parent**, because cleanup only terminates what the launcher
-      started. Kill it yourself in a fixture teardown if it should not survive.
+    - A child may **outlive the parent**, because cleanup only ends the application you launched,
+      not what that started. One you attached to is asked to quit, by `child.close()` or at the end
+      of the test session. Kill it yourself in a fixture teardown if it might not.
 
 !!! warning "A child's output does not reach `app.logs`"
     It does not inherit the parent's pipe. If you need a child's Qt diagnostics, read them from
@@ -69,9 +70,11 @@ on its path, platform plugin loaded, the DLL loadable — and nothing anywhere r
 The fix, and what happens now:
 
 - each build advertises a key naming its Qt version, pointer size **and** compiler --
-  `liberaqt_5_15_64_msvc`, `liberaqt_6_7_64_gnu`;
+  `liberaqt_5_15_64_msvc`, `liberaqt_6_7_64_gnu` -- and the same with `_widgets` after it, for the
+  half of the agent that does without Qt Quick;
 - the launcher puts **every** installed agent's plugin directory on `QT_PLUGIN_PATH`;
-- and it asks for every installed key, so each process loads the one it can.
+- and it asks for every installed key, so each process loads the one it can. A process that could
+  load several runs one, the first.
 
 !!! warning "Pointer size alone is not an ABI"
     An earlier version keyed on bitness only, and a 64-bit MinGW agent installed beside a 64-bit

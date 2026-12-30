@@ -16,6 +16,7 @@ State is put back where a test changes it, because the application is session-sc
 from __future__ import annotations
 
 import io
+import time
 
 import pytest
 
@@ -162,6 +163,21 @@ def test_press_edits_the_field_like_a_key_does(bookmarks):
     bookmarks.type("abc")
     bookmarks.press("Backspace")
     expect(bookmarks).to_have_text("ab")
+
+
+@pytest.mark.parametrize("mode", ["native", "synthetic"])
+def test_a_pressed_key_enters_its_character(win, bookmarks, mode):
+    """press("a") enters an a. A field inserts the text of a key event, and a pressed key had none.
+
+    Shift with a digit is another character on every keyboard layout, so that enters nothing.
+    """
+    bookmarks.click()
+    for key in ("a", "Shift+B", "5", "Space", "Shift+5", "."):
+        bookmarks.press(key, mode=mode)
+    bookmarks.type("<Shift+C>d", mode=mode)
+    win.keyboard.down("e", mode=mode)
+    win.keyboard.up("e", mode=mode)
+    expect(bookmarks).to_have_text("aB5 .Cde")
 
 
 def test_fill_replaces_without_typing(bookmarks):
@@ -374,10 +390,17 @@ def test_wheel_scrolls_the_help_viewer(win):
     The bar has to be the viewer's, found by chaining beneath it. Picking the first scrollable
     bar in the window instead finds one belonging to a dock, which the viewer's wheel has no
     business moving -- and that reads as "wheel does nothing" when the wheel is working fine.
+
+    The viewer is found by its place, since its class changed: a QTextBrowser in Qt 5, a
+    QLiteHtmlWidget in Qt 6. Naming the second one kept this red on Qt 5.15 for no reason.
     """
-    viewer = win.locator("QLiteHtmlWidget")
+    if win.locator("CentralWidget QWebView").count:
+        pytest.skip("this Assistant shows its pages with QtWebKit, which draws its own bars")
+    viewer = win.locator("CentralWidget QAbstractScrollArea:visible")
     expect(viewer).to_be_visible()
-    bars = [b for b in viewer.locator("QScrollBar").all() if b["maximum"] > 0]
+    vertical = 2
+    bars = [b for b in viewer.locator("QScrollBar").all()
+            if b["orientation"] == vertical and b["maximum"] > 0]
     assert bars, "the help viewer has nothing to scroll; is a page loaded?"
     bar = bars[0]
 
@@ -419,17 +442,23 @@ def test_highlighting_does_not_change_what_selectors_see(win, bookmarks):
 
     The overlay is a real QWidget parented into the application, so without the internal-object
     exclusion it would show up in `*` counts, in `QWidget` searches and in `object.tree` -- and
-    the tool would be lying to the person using it to find out the truth. Counted *while the
+    the tool would be lying to the person using it to find out the truth. Looked for *while the
     marker is up*, which is what makes this meaningful: highlight() returns immediately and the
     overlay outlives the call.
+
+    What is new counts, and not how many there are: Assistant puts the progress bar of its index
+    away when that is done, and its status bar then has new layouts and fewer objects.
     """
-    before_all = win.locator("*").count
-    before_widgets = win.locator("QWidget").count
+    before = {selector: {found.resolve() for found in win.locator(selector).all()}
+              for selector in ("*", "QWidget")}
 
     bookmarks.highlight(duration=5.0)
 
-    assert win.locator("*").count == before_all, "the highlight overlay leaked into the tree"
-    assert win.locator("QWidget").count == before_widgets
+    for selector, known in before.items():
+        new = [found.class_name for found in win.locator(selector).all()
+               if found.resolve() not in known]
+        assert not [name for name in new if "Layout" not in name], (
+            f"the highlight overlay leaked into {selector!r}: {new}")
     assert win.locator("QWidget[objectName='__liberaqt_highlight']").count == 0
     assert win.locator("*[objectName='__liberaqt_highlight']").count == 0
 
@@ -485,16 +514,22 @@ def test_highlight_says_why_there_is_nothing_to_mark(win):
     assert "widget is hidden" in str(hidden)
 
 
-def test_nothing_is_marked_in_a_minimized_window(win):
+def test_nothing_is_marked_in_a_minimized_window(assistant, win):
     """Its widgets still answer `is_visible`, and there is nothing on the screen to look at."""
+    if assistant.info.get("platform") == "wayland":
+        pytest.skip("Wayland does not tell a window that it is minimized")
     restore = "showMaximized" if win["maximized"] else "showNormal"
     win.invoke("showMinimized")
     try:
         why = _why_not_marked(win.locator("QMenuBar"))
+        # On X11 a window manager does the minimizing, in its own time. One that got to it after
+        # the window was restored left it minimized for every test that followed.
+        time.sleep(0.5)
     finally:
         win.invoke(restore)
     assert isinstance(why, NotActionableError)
     assert "minimized" in str(why)
+    wait_until(lambda: not win["minimized"], timeout=10.0)
     win.locator("QMenuBar").highlight(duration=0.3)
 
 
@@ -505,6 +540,7 @@ def test_a_marker_stays_inside_the_scroll_area(widget_box):
     in view used to run on over what lies below the widget box, and the ones scrolled away were
     reported as marked with their box outside the window.
     """
+    widget_box.invoke("expandAll")          # Designer starts with those closed that were last time
     left, top, width, height = _marker(widget_box)
     marked, refused = 0, 0
     for category in widget_box.locator("qdesigner_internal::WidgetBoxCategoryListView").all():

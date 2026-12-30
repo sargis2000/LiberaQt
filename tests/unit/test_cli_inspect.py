@@ -5,6 +5,8 @@ that default and gave up: "UI did not become idle within 5000 ms", nothing inspe
 the real command against a scripted driver.
 """
 
+import time
+
 import pytest
 
 from liberaqt import IdleTimeoutError, cli
@@ -53,6 +55,7 @@ def driver(monkeypatch):
             return launched["app"]
 
     monkeypatch.setattr(cli, "LiberaQt", FakeLiberaQt)
+    monkeypatch.setattr(cli, "WINDOWS_QUIET", 0.0, raising=False)
     import liberaqt.suggest as suggest
     monkeypatch.setattr(suggest, "suggest_all", lambda *a, **k: [])
     monkeypatch.setattr(suggest, "format_table", lambda s: "")
@@ -127,7 +130,7 @@ def test_a_window_that_closes_meanwhile_is_skipped_when_listing(driver, monkeypa
     assert "stayed open long enough" in capsys.readouterr().err
 
 
-def test_listing_looks_again_until_a_window_stays(driver, capsys):
+def test_listing_looks_again_until_a_window_stays(driver, monkeypatch, capsys):
     class Live:
         def resolve(self):
             return "o7"
@@ -150,6 +153,8 @@ def test_listing_looks_again_until_a_window_stays(driver, capsys):
         def windows(self, value):
             pass
 
+    # Without the wait before it, which would do the first look here.
+    monkeypatch.setattr(cli, "_wait_for_windows", lambda app, timeout: None, raising=False)
     driver["app"] = Arriving(busy=False)
     assert cli.main(["inspect", "libero.exe", "--json", "--timeout", "5"]) == 0
     assert "<Window 'Information'>" in capsys.readouterr().out
@@ -216,9 +221,56 @@ def designer(monkeypatch):
 
     import liberaqt.suggest as suggest
     monkeypatch.setattr(cli, "LiberaQt", FakeLiberaQt)
+    monkeypatch.setattr(cli, "WINDOWS_QUIET", 0.0, raising=False)
     monkeypatch.setattr(suggest, "resolver_for",
                         lambda session, root: lambda selector: found[root].get(selector, []))
     return App
+
+
+@pytest.fixture
+def late_dialog(designer, monkeypatch):
+    """Designer from Qt 6.12 on: idle at once, and its New Form dialog opens 0.1 s later."""
+    main, new_form = designer.windows
+    idle = []
+
+    monkeypatch.setattr(designer, "wait_for_idle",
+                        lambda self, timeout=None: idle.append(time.monotonic()))
+    monkeypatch.setattr(designer, "windows", property(
+        lambda self: [main, new_form] if time.monotonic() - idle[-1] > 0.1 else [main]))
+    monkeypatch.setattr(cli, "WINDOWS_QUIET", 0.3, raising=False)
+
+
+def test_a_window_that_opens_just_after_the_start_is_listed(late_dialog, capsys):
+    """Designer asks for its dialog through a timer, and idle says nothing about a timer."""
+    assert cli.main(["inspect", "designer.exe"]) == 0
+    assert "=== <Window 'New Form'> ===" in capsys.readouterr().out
+
+
+def test_a_map_is_checked_against_the_windows_the_start_brings(late_dialog, tmp_path, capsys):
+    """Its first entries were checked before the dialog was there, and 102 of 103 were found."""
+    pytest.importorskip("yaml")
+    path = tmp_path / "objects.yaml"
+    path.write_text("a_form:\n  create: \"QPushButton[text='Create']\"\n"
+                    'b_form:\n  header_view: "QHeaderView"\n', encoding="utf-8")
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 0
+    assert "2/2 entries resolve uniquely" in capsys.readouterr().out
+
+
+def test_windows_that_never_settle_are_listed_as_they_are(designer, monkeypatch, capsys):
+    """An application that opens and closes something all the time is still worth seeing."""
+    main, new_form = designer.windows
+    looks = []
+
+    def windows(self):
+        looks.append(1)
+        return [main, new_form] if len(looks) % 2 else [main]
+
+    monkeypatch.setattr(designer, "windows", property(windows))
+    monkeypatch.setattr(cli, "WINDOWS_QUIET", 0.2, raising=False)
+    begun = time.monotonic()
+    assert cli.main(["inspect", "designer.exe", "--timeout", "0.4"]) == 0
+    assert "=== <Window 'Qt Designer'> ===" in capsys.readouterr().out
+    assert time.monotonic() - begun < 3
 
 
 def test_a_window_inside_another_is_left_out_of_its_table(designer, capsys):
@@ -294,6 +346,16 @@ def test_validate_reports_an_empty_or_broken_entry_and_goes_on(designer, tmp_pat
     assert "INVALID    main.empty" in out and "not a selector: None" in out
     assert "INVALID    main.broken" in out and "expected an identifier" in out
     assert "1/3 entries resolve uniquely" in out
+
+
+def test_validate_refuses_a_map_that_holds_nothing(designer, tmp_path, capsys):
+    """A file cut short, or the wrong one, was "0/0 entries resolve uniquely" and exit code 0."""
+    pytest.importorskip("yaml")
+    path = tmp_path / "objects.yaml"
+    path.write_text("# nothing here yet\n", encoding="utf-8")
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 1
+    said = capsys.readouterr()
+    assert f"{path} holds no entries" in said.err and "resolve uniquely" not in said.out
 
 
 def test_validate_accepts_an_entry_unique_in_one_window_and_repeated_in_another(designer,

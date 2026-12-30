@@ -11,8 +11,6 @@
 #include <QJsonObject>
 #include <QLoggingCategory>
 #include <QPointer>
-#include <QTcpServer>
-#include <QTcpSocket>
 
 Q_DECLARE_LOGGING_CATEGORY(lcAgent)
 
@@ -22,64 +20,59 @@ Server::Server(Dispatcher &dispatcher, QObject *parent)
     : QObject(parent)
     , m_dispatcher(dispatcher)
 {
+    connect(&m_listener, &Listener::connected, this, &Server::onConnected);
 }
 
 Server::~Server() = default;
 
-bool Server::listen(const QString &address, quint16 port, const QString &token)
+bool Server::listen(quint16 port, const QString &token)
 {
     m_token = token;
-    m_server = new QTcpServer(this);
-    connect(m_server, &QTcpServer::newConnection, this, &Server::onNewConnection);
-    // Loopback only, always. Never bind 0.0.0.0: the agent is a remote-code-execution surface.
-    return m_server->listen(QHostAddress(address), port);
+    return m_listener.listen(port);
 }
 
 void Server::close()
 {
-    if (m_client) {
-        m_client->disconnectFromHost();
-        m_client = nullptr;
-    }
-    if (m_server) {
-        m_server->close();
-    }
+    if (m_client)
+        m_client->finish();
+    dropClient();
+    m_listener.close();
 }
 
-quint16 Server::port() const
+void Server::onConnected(Connection *connection)
 {
-    return m_server ? m_server->serverPort() : 0;
-}
-
-QString Server::errorString() const
-{
-    return m_server ? m_server->errorString() : QStringLiteral("no server");
-}
-
-void Server::onNewConnection()
-{
-    auto *socket = m_server->nextPendingConnection();
     if (m_client) {
         // Exactly one driver at a time; a second connection is almost always a mistake.
-        socket->write("{\"type\":\"error\",\"message\":\"another client is already connected\"}\n");
-        socket->disconnectFromHost();
+        connection->write(
+            "{\"type\":\"error\",\"message\":\"another client is already connected\"}\n");
+        delete connection;
         return;
     }
-    m_client = socket;
+    connection->setParent(this);
+    m_client = connection;
     m_authenticated = false;
     m_buffer.clear();
 
-    connect(m_client, &QTcpSocket::readyRead, this, &Server::onReadyRead);
-    connect(m_client, &QTcpSocket::disconnected, this, [this] {
-        m_client = nullptr;
-        m_authenticated = false;
-        // A driver that went away mid-capture must not leave the application's links going
-        // nowhere: nobody is left to read what they opened.
-        UrlCapture::releaseIfActive();
-        InputSynth::releaseHeld();
-    });
+    connect(m_client, &Connection::received, this, &Server::onReceived);
+    connect(m_client, &Connection::closed, this, &Server::dropClient);
 
     sendHello();
+}
+
+void Server::dropClient()
+{
+    if (!m_client)
+        return;
+    m_client->disconnect(this);
+    m_client->close();
+    m_client->deleteLater();    // it may be what called this
+    m_client = nullptr;
+    m_authenticated = false;
+    m_buffer.clear();
+    // A driver that went away mid-capture must not leave the application's links going nowhere:
+    // nobody is left to read what they opened.
+    UrlCapture::releaseIfActive();
+    InputSynth::releaseHeld();
 }
 
 void Server::sendHello()
@@ -148,9 +141,9 @@ void Server::sendHello()
     writeMessage(hello);
 }
 
-void Server::onReadyRead()
+void Server::onReceived(const QByteArray &data)
 {
-    m_buffer += m_client->readAll();
+    m_buffer += data;
 
     // A handler can let the application run -- and therefore re-enter this slot through a nested
     // event loop. Only the outermost frame may consume the buffer; a nested one appends what it
@@ -193,7 +186,7 @@ void Server::handleLine(const QByteArray &line)
             err.insert(QStringLiteral("type"), QStringLiteral("error"));
             err.insert(QStringLiteral("message"), QStringLiteral("authentication failed"));
             writeMessage(err);
-            m_client->disconnectFromHost();
+            dropClient();
         }
         return;
     }
@@ -206,11 +199,12 @@ void Server::handleLine(const QByteArray &line)
         return;
     }
 
-    // The reply may be delivered long after handle() returns, so it is written through a guarded
-    // pointer: by then the client may well have gone away.
-    QPointer<Server> self(this);
-    m_dispatcher.handle(message, [self](const QVariantMap &response) {
-        if (self)
+    // The reply may be delivered long after handle() returns. By then the client may well have
+    // gone away, and another one be here that numbers its requests the same way.
+    const QPointer<Server> self(this);
+    const QPointer<Connection> client(m_client);
+    m_dispatcher.handle(message, [self, client](const QVariantMap &response) {
+        if (self && client && client == self->m_client)
             self->writeMessage(response);
     });
 }
@@ -220,9 +214,7 @@ void Server::writeMessage(const QVariantMap &message)
     if (!m_client)
         return;
     const QJsonDocument doc(QJsonObject::fromVariantMap(message));
-    m_client->write(doc.toJson(QJsonDocument::Compact));
-    m_client->write("\n");
-    m_client->flush();
+    m_client->write(doc.toJson(QJsonDocument::Compact) + '\n');
 }
 
 void Server::sendEvent(const QString &name, const QVariantMap &data)

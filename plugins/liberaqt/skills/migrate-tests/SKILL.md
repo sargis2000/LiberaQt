@@ -120,9 +120,10 @@ Say so in the migration table rather than forcing a port:
 
 - **OS-level input** (`nativeType`, `SendInput`, image or OCR clicks). LiberaQT delivers input
   through Qt. A step that needs the operating system's own input does not port.
-- **A native file dialog** on Windows. Start the application with
-  `env={"QT_QPA_PLATFORM": "windows:dialogs=none"}` so it shows Qt's own dialog, which can be
-  driven (`write-tests` → `references/recipes.md`).
+- **A native file dialog**, which Windows and GNOME have. Start the application so that it shows
+  Qt's own dialog, which can be driven: `env={"QT_QPA_PLATFORM": "windows:dialogs=none"}` on
+  Windows, `env={"XDG_CURRENT_DESKTOP": "X-Generic"}` on Linux (`write-tests` →
+  `references/recipes.md`).
 - **QML clicks**: in 0.1.x, mouse input at a Quick item raises. Port the discovery, the property
   checks, the typing and the screenshots, and mark the click steps as not portable yet. An agent
   from 0.1.0-dev.6 or older types somewhere else instead and matches a Qt Quick Controls item

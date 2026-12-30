@@ -6,13 +6,13 @@ Modern UI automation for Qt desktop applications. Python only, open source,
 **Documentation: <https://sargis2000.github.io/LiberaQt/>**
 
 Scoped deliberately narrowly: **Python** as the only test language,
-**Qt 5.15, 6.5 and 6.7** as the exercised versions, **Windows and Linux** as the platforms, and
+**Qt 5.15 and 6.5 to 6.13** as the exercised versions, **Windows and Linux** as the platforms, and
 **QWidget and QML** both supported from day one.
 
 > Status: pre-release (0.1.0-dev). Widget automation works, exercised against real applications:
-> Qt's own tools on Qt 6.5 and 6.7, and Libero SoC on Qt 5.15 (32-bit MSVC). In QML, finding
-> items, typing at them and screenshots work; the mouse, `quick.evaluate` and the recorder do not
-> yet.
+> Qt's own tools on Windows and [on Linux](https://sargis2000.github.io/LiberaQt/guide/linux/), and
+> Libero SoC on Windows (Qt 5.15, 32-bit MSVC). In QML, finding items, typing at them and
+> screenshots work; the mouse, `quick.evaluate` and the recorder do not yet.
 > [What is proven, and what is not](https://sargis2000.github.io/LiberaQt/#what-is-proven-and-what-is-not)
 > has the detail, and `app.capabilities["commands"]` asks the agent you are running.
 
@@ -57,8 +57,8 @@ liberaqt doctor ./build/myapp            # verify the pieces line up
 
 The agent is a Qt plugin, so it must match your application's Qt minor version, compiler and
 architecture. `agents install` reads all three from the application. Each release carries agents
-for Qt 5.15, 6.5 and 6.7, on Linux (gcc) and Windows (MSVC and MinGW). When none of them fits,
-`liberaqt agents build` compiles one from a checkout of this repository.
+that serve Qt 5.15 and Qt 6.5 and later, on Linux (gcc) and Windows (MSVC and MinGW). When none of
+them fits, `liberaqt agents build` compiles one from a checkout of this repository.
 
 Working on LiberaQT itself instead? `pip install -e ".[dev]"` from a checkout. The
 [install guide](https://sargis2000.github.io/LiberaQt/getting-started/install/) covers every form,

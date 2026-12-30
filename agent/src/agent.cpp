@@ -98,7 +98,7 @@ void Agent::start()
     const QByteArray token = qgetenv("LIBERAQT_TOKEN");
     const quint16 requested = static_cast<quint16>(qgetenv("LIBERAQT_PORT").toUShort());
 
-    if (!m_server->listen(QStringLiteral("127.0.0.1"), requested, QString::fromUtf8(token))) {
+    if (!m_server->listen(requested, QString::fromUtf8(token))) {
         qCCritical(lcAgent) << "failed to listen:" << m_server->errorString();
         return;
     }
@@ -169,6 +169,7 @@ void Agent::installWindowWatcher()
     gui->installEventFilter(new WindowEvents(this, *m_registry));
 
     QObject::connect(gui, &QCoreApplication::aboutToQuit, this, [this] {
+        m_dispatcher->answerInput();
         emitEvent(QStringLiteral("app.about_to_quit"), {});
         stop();
     });

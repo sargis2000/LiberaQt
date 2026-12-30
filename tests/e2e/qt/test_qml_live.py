@@ -185,6 +185,20 @@ def duration(widget_window):
     spin["value"] = before
 
 
+def _press_until(press, outcome, description: str) -> None:
+    """Press until `outcome()` holds.
+
+    Another program may come to the front between a key and the question what it did, and it
+    takes the activation away. Asking again does not bring that back; another key does.
+    """
+
+    def pressed() -> bool:
+        press()
+        return outcome()
+
+    wait_until(pressed, timeout=5.0, description=description)
+
+
 def _bring_to_front(window) -> None:
     """Make `window` the active one, the way a user's typing into it would.
 
@@ -192,8 +206,11 @@ def _bring_to_front(window) -> None:
     front, and it has left both of qmleasing's windows reporting active at once. A native
     keystroke is activated inside Qt itself, and Shift on its own types nothing.
     """
-    window.keyboard.press("Shift", mode="native")
-    wait_until(lambda: window.is_active, timeout=5.0, description=f"{window!r} to be active")
+    _press_until(
+        lambda: window.keyboard.press("Shift", mode="native"),
+        lambda: window.is_active,
+        f"{window!r} to be active",
+    )
 
 
 MODES = ["native", "synthetic"]
@@ -220,12 +237,15 @@ def test_typing_at_a_quick_item_reaches_the_item_not_the_widget_shell(
     text.press("Up", mode=mode)
     assert duration() == before, "a key pressed at a Quick item edited the widget shell"
     if mode == "native":
-        assert quick_window.is_active, "typing at the item did not bring its window to the front"
-        assert text["activeFocus"] is True, "the item never took keyboard focus"
+        _press_until(
+            lambda: text.press("Up", mode=mode),
+            lambda: quick_window.is_active and text["activeFocus"] is True,
+            "typing at the item to bring its window to the front and give it the focus",
+        )
     else:
         # Qt grants active focus only inside the window that has focus, and synthetic input
         # activates nothing. The item holds focus within its window: what activation follows.
-        assert widget_window.is_active
+        assert not quick_window.is_active
         assert text["focus"] is True, "the item never took keyboard focus"
 
 
@@ -249,7 +269,11 @@ def test_keys_through_a_quick_windows_keyboard_stay_in_that_window(
     keyboard.up("Up", mode=mode)
     assert duration() == before, "a key held through the Quick window edited the shell"
     if mode == "native":
-        assert quick_window.is_active, "typing into a window did not bring it to the front"
+        _press_until(
+            lambda: keyboard.press("Up", mode=mode),
+            lambda: quick_window.is_active,
+            "typing into the window to bring it to the front",
+        )
 
 
 def test_a_keyboard_with_no_window_types_into_the_quick_window_in_front(

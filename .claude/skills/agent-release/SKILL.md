@@ -1,6 +1,6 @@
 ---
 name: agent-release
-description: Build, install, version, update and publish liberaqt agent binaries, and make a release - the per-ABI CMake recipes for this machine (Linux, Windows MinGW for Qt 6.x, Windows MSVC 32-bit for Libero's Qt 5.15), liberaqt agents kits/build/install/update/list and what each update state means, the liberaqt-agent.json manifest and its configure-time revision, staged installs, the release archive URLs, the CI matrix that builds, smoke-tests and publishes eleven ABIs on a v* tag, the package version taken from that tag, and the upload to PyPI (release.yml, check_dist.py). Use whenever you need to rebuild or reinstall an agent after changing agent/ C++, get a fix onto other machines, edit agent_build.py, agent_install.py, the agents commands in cli.py, ci.yml, release.yml or the build settings in pyproject.toml, make or repeat a release, or work out why an installed agent shows as behind, damaged, "local build", "not managed" or "cannot tell".
+description: Build, install, version, update and publish liberaqt agent binaries, and make a release - the per-ABI CMake recipes for this machine (Linux, Windows MinGW for Qt 6.x, Windows MSVC 32-bit for Libero's Qt 5.15), the two plugins of every build, what a Linux agent may not ask of a system (glibc, OpenGL, a distribution's private Qt), building with a distribution's own Qt, liberaqt agents kits/build/install/update/list and what each update state means, the liberaqt-agent.json manifest and its configure-time revision, staged installs, the release archive URLs, the CI matrix that builds, smoke-tests and publishes eleven ABIs on a v* tag, the package version taken from that tag, and the upload to PyPI (release.yml, check_dist.py). Use whenever you need to rebuild or reinstall an agent after changing agent/ C++, get a fix onto other machines, edit agent_build.py, agent_install.py, the agents commands in cli.py, ci.yml, release.yml or the build settings in pyproject.toml, make or repeat a release, or work out why an installed agent shows as behind, damaged, "local build", "not managed" or "cannot tell".
 ---
 
 # Building and shipping agents
@@ -28,11 +28,54 @@ reported as `installed -> <the cache>`, through the cache's older copy, and a bu
 through a `LIBERAQT_AGENT_PATH` copy shadowing it. `--prefix` is one agent's directory, so `--all`
 refuses it (every kit used to be installed over the last), and `--dry-run` prints an MSVC
 build's script, where it used to print nothing. To try a build without touching the cache, use
-`--prefix <dir>/<tag>` and launch with `LIBERAQT_AGENT_PATH=<dir>`. Its MinGW matching (`find_mingw()` in `agent_build.py`) is narrower than it sounds: a kit
-whose name carries a version (`mingw81_64`) gets that MinGW, but Qt 6's plain `mingw_64` kit gets
-the *newest* `Tools/mingw*_64`. That is right here only while GCC 11.2 is the newest installed;
-install a newer MinGW and the Qt 6 agents silently link the wrong libstdc++. It writes the agent cache, so it is not
-pre-approved in `.claude/settings.json`; ask before running it.
+`--prefix <dir>/<tag>` and launch with `LIBERAQT_AGENT_PATH=<dir>`. Its MinGW matching
+(`find_mingw()` in `agent_build.py`) is narrower than it sounds: a kit whose name carries a version
+(`mingw81_64`) gets that MinGW, but Qt 6's plain `mingw_64` kit gets the *newest*
+`Tools/mingw*_64`. That is right here only while GCC 11.2 is the newest installed; install a newer
+MinGW and the Qt 6 agents silently link the wrong libstdc++. LLVM's kit takes
+`Tools/llvm-mingw*_64`, and no other kit does; its agent passes the live suites on that kit's own
+tools, with Clang's own remarks about Qt's logging macros as the only noise. It writes the agent
+cache, so it is not pre-approved in `.claude/settings.json`; ask before running it.
+
+**Every build is two plugins**, `liberaqt` and `liberaqt_widgets`: the same sources with Qt Quick and
+without, since the first cannot load into an application that ships no Qt Quick (`agent-loading`).
+Neither links QtNetwork, because an application without it would then get no agent; the sockets are
+in `loopback.cpp`. MinGW 8.1, which builds the Qt 5.15 agents, hides `WSAPoll` and `pollfd` and wants
+a non-const `timeval`, so that file uses `select()`.
+
+## What a Linux agent may not ask of a system
+
+The published agents are built on one Ubuntu, against Qt's installer kits, and have to load
+wherever that Qt version runs. A library or a version that is missing there refuses the plugin
+without a word. Until 0.1.0.dev8 the agents loaded on none of six distributions' own Assistants, and
+on nothing as old as Ubuntu 20.04. What tied them down, each now checked by `agent_smoke.py`:
+
+- **A newer glibc than Qt needs.** `std::shared_ptr` reads `__libc_single_threaded`, new in 2.32;
+  `agent_plugin.cpp` brings a copy. They need 2.14 now. A newer compiler can add another such
+  symbol, and the smoke test then names it.
+- **Private functions of the kit's own Qt.** A distribution versions them its own way
+  (`Qt_5.15.13_PRIVATE_API`, openSUSE `Qt_6.6.3_...`, Fedora `Qt_6.10_...`), so `PlatformInput` in
+  `compat.h` finds them by name when it loads. Call a new one through that struct, never directly.
+- **C++'s `operator delete` out of QtCore**, which the 5.15 kit exports and no distribution does:
+  `stdc++` is linked first.
+- **libOpenGL and libGLX**, which Qt 6's CMake files add to whatever links QtGui.
+- **Lazy lookup.** `-z now` has the loader refuse at once what would otherwise end the application
+  at the first click, on a function that its Qt has renamed.
+
+**A distribution's own Qt is a kit too** (`system_kits()`), once its development files are installed;
+for the Qt 6.2 and 6.4 of Ubuntu and Debian it is the only way to an agent. It is found by its
+`cmake/Qt6` directory, passed as `QT_DIR`, because CMake took Qt 5 for either when both were in
+`/usr`. Two things a build needs only on Linux: `cmake/FindXKB.cmake` answers for xkbcommon, which
+Qt 6 names and the agent does not use, and since Qt 6.10 the private headers are a CMake package of
+their own (`GuiPrivate`). The arm64 kits' agents are tagged `aarch64`, as a launch looks for them.
+Two systems have no published agent and take one that is built there: Alpine, whose C library is
+musl (its `samurai` is Ninja), and ARM64, tried on Ubuntu 24.04 in an emulator.
+
+## A debug agent, for a debug build with MSVC
+
+Only by hand, with `-DCMAKE_BUILD_TYPE=Debug` and into a folder of its own, which
+`LIBERAQT_AGENT_PATH` then names: `getting-started/install.md` has the recipe, `agent-loading` why.
+It has the same tag and key as the release one, so in the cache it would replace that.
 
 ## By hand, per ABI
 
@@ -178,9 +221,11 @@ run's last two jobs then start `release.yml`, which uploads the package to PyPI 
 The `agent` job builds eleven ABIs -- Linux gcc for 5.15, 6.5 and 6.7; Windows MSVC 5.15 x86
 and x86_64, 6.5 and 6.7; Windows MinGW 5.15 x86 and x86_64, 6.5 and 6.7 -- and packages every
 one as `<tag>.zip` plus `.sha256`. Each leg first runs `.github/scripts/agent_smoke.py`, which
-launches the kit's own Qt Assistant with the fresh agent and fails unless it attaches under the
-plugin key the tag implies and resolves selectors, so an agent that would not load is never
-uploaded. Nothing else of `agent/src/` is exercised in CI; input and waits are `tests/e2e/` only.
+launches the kit's own Qt Assistant with each of the build's two plugins and fails unless it attaches
+under the key the tag implies, resolves selectors, opens a dialog through the menu and types into a
+field. On Linux it also reads what the plugins ask of the system (above), and the 5.15 leg repeats
+it all with Ubuntu's own Assistant. So an agent that would not load is never uploaded. That is all
+of `agent/src/` that CI exercises; the rest of input, and the waits, are `tests/e2e/` only.
 
 Qt 6.5 and 6.7 MinGW were built with GCC 11.2 (their `mkspecs/qconfig.pri` says so), and an
 agent built with another GCC links a different libstdc++ than the application loads. aqt offers

@@ -57,7 +57,7 @@ Not every setting has every source:
 
 ```python
 def test_the_window_opens(win):
-    expect(win.locator("HelpViewer")).to_be_visible()
+    expect(win.locator("CentralWidget")).to_be_visible()
 
 
 def test_a_dock_is_present(app):

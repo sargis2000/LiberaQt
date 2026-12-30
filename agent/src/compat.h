@@ -8,26 +8,84 @@
 #include <QtGlobal>
 // QMetaProperty lives here; <QMetaObject> forwards to qobjectdefs.h, which only declares it.
 #include <QtCore/qmetaobject.h>
+#include <QCoreApplication>
+#include <QEvent>
+#include <QGuiApplication>
 #include <QKeySequence>
+#include <QPointer>
+#if defined(Q_OS_LINUX)
+#  include <QLibrary>
+#endif
 #include <QString>
 #include <QVariant>
 #include <QRegularExpression>
 #include <QWindow>
 
-// The one private header the agent uses. QWindowSystemInterface is the seam a platform plugin
+#include <algorithm>
+
+// The private headers the agent uses. QWindowSystemInterface is the seam a platform plugin
 // pushes real input through, so injecting here is the difference between "Qt behaved as if the
 // user did it" and "a widget's handler was called directly". Isolated in this file by the same
 // rule that isolates the version checks.
 #include <qpa/qwindowsysteminterface.h>
+#include <qpa/qwindowsysteminterface_p.h>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #  include <QMetaType>
 #  define LIBERAQT_QT6 1
 #else
+#  include <QApplication>
+#  include <QWidget>
 #  define LIBERAQT_QT6 0
 #endif
 
 namespace liberaqt::compat {
+
+#if !LIBERAQT_QT6
+// Closes every window as if the user had, and tells whether all of them went: what Qt 6 does
+// before it quits.
+inline bool closeWindows()
+{
+    QApplication::closeAllWindows();        // of widgets, and it stops at one that stays
+    const QWidgetList widgets = QApplication::topLevelWidgets();
+    for (const QWidget *widget : widgets) {
+        if (widget->isVisible() && widget->windowType() != Qt::Desktop
+            && !widget->testAttribute(Qt::WA_DontShowOnScreen))
+            return false;
+    }
+    // Then those of Qt Quick. The list is read again each time, since closing one may delete others.
+    for (;;) {
+        const QWindowList windows = QGuiApplication::topLevelWindows();
+        const auto open = std::find_if(windows.cbegin(), windows.cend(), [](const QWindow *window) {
+            return window->isVisible() && !window->inherits("QWidgetWindow");
+        });
+        if (open == windows.cend())
+            return true;
+        const QPointer<QWindow> window(*open);
+        if (!window->close() || (window && window->isVisible()))
+            return false;
+    }
+}
+#endif
+
+// Asks the application to quit as a user does, by closing its windows, and tells whether it is
+// going to: it stays when one of them does. Qt 6 does all that itself. QCoreApplication::quit()
+// sends the same event there, but keeps the answer to itself. In Qt 5 it ends the event loop with
+// every window open, so what an application does as its window closes was not done: Assistant kept
+// no change of its layout, and Libero crashed over the synthesis that it had running.
+inline bool quitApplication()
+{
+#if LIBERAQT_QT6
+    QEvent quit(QEvent::Quit);
+    QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
+    return quit.isAccepted();
+#else
+    if (!closeWindows())
+        return false;
+    QCoreApplication::quit();
+    return true;
+#endif
+}
 
 inline int variantTypeId(const QVariant &v)
 {
@@ -134,18 +192,123 @@ inline void firstChord(const QKeySequence &sequence, int *keyCode, Qt::KeyboardM
 //
 // The signatures below are identical on Qt 5.15 and Qt 6, hence no version guards; they are
 // wrapped anyway so that the private include stays in this file.
-
-inline void postMouse(QWindow *window, const QPointF &local, const QPointF &global,
-                      Qt::MouseButtons buttons, Qt::MouseButton button, QEvent::Type type,
-                      Qt::KeyboardModifiers mods)
+//
+// The one that reports a window coming to the front was renamed *within* Qt 6, not at the 5-to-6
+// boundary as this once assumed, and in 6.7 rather than the 6.6 it assumed next: read from the
+// headers and the libraries of 5.15.2, 6.5.3, 6.6.3, 6.7.3, 6.8.3 and 6.10.1. No version has both
+// names. So an agent built against 6.5 or 6.6 does not serve 6.7 or newer, although Qt promises
+// that much for its public interface; agent_registry.py keeps that boundary as
+// PRIVATE_API_CHANGES.
+struct PlatformInput
 {
-    QWindowSystemInterface::handleMouseEvent(window, local, global, buttons, button, type, mods);
+    using Delivery = QWindowSystemInterface::DefaultDelivery;
+
+    // Each cast names one overload, so a Qt whose header has another signature does not compile.
+    decltype(static_cast<bool (*)(QWindow *, ulong, const QPointF &, const QPointF &,
+                                  Qt::MouseButtons, Qt::MouseButton, QEvent::Type,
+                                  Qt::KeyboardModifiers, Qt::MouseEventSource)>(
+        &QWindowSystemInterface::handleMouseEvent<Delivery>)) mouse;
+    decltype(static_cast<bool (*)(QWindow *, QEvent::Type, int, Qt::KeyboardModifiers,
+                                  const QString &, bool, ushort)>(
+        &QWindowSystemInterface::handleKeyEvent<Delivery>)) key;
+    decltype(static_cast<void (*)(QWindow *, const QPointF &, const QPointF &)>(
+        &QWindowSystemInterface::handleEnterEvent<Delivery>)) enter;
+    decltype(static_cast<bool (*)(QWindow *, const QPointF &, const QPointF &, QPoint, QPoint,
+                                  Qt::KeyboardModifiers, Qt::ScrollPhase,
+                                  Qt::MouseEventSource)>(
+        &QWindowSystemInterface::handleWheelEvent)) wheel;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    decltype(static_cast<void (*)(QWindow *, Qt::FocusReason)>(
+        &QWindowSystemInterface::handleFocusWindowChanged<Delivery>)) activated;
+#else
+    decltype(static_cast<void (*)(QWindow *, Qt::FocusReason)>(
+        &QWindowSystemInterface::handleWindowActivated<Delivery>)) activated;
+#endif
+    const QElapsedTimer *clock;
+};
+
+// On Linux they are looked up by name in the QtGui that is there, because an agent linked with
+// them does not load everywhere. The loader wants a function in the version it had when the agent
+// was linked. Qt's own installer and most distributions file the private ones under
+// Qt_6_PRIVATE_API, but openSUSE names the exact release, Qt_6.6.3_PRIVATE_API, and Fedora the
+// minor one, Qt_6.10_PRIVATE_API. Where that differs the plugin is refused, and Qt says nothing.
+// QLibrary and not dlsym(), which asks for the glibc of the machine the agent was built on.
+inline const PlatformInput &platformInput()
+{
+#if defined(Q_OS_LINUX)
+    static const PlatformInput input = [] {
+        QLibrary gui(QStringLiteral("Qt" QT_STRINGIFY(QT_VERSION_MAJOR) "Gui"), QT_VERSION_MAJOR);
+        PlatformInput found{};
+        const auto look = [&gui](auto &function, const char *name) {
+            function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(
+                gui.resolve(name));
+        };
+        look(found.mouse,
+             "_ZN22QWindowSystemInterface16handleMouseEventINS_15DefaultDeliveryEEEbP7QWindowm"
+             "RK7QPointFS6_6QFlagsIN2Qt11MouseButtonEES9_N6QEvent4TypeES7_INS8_16KeyboardModifier"
+             "EENS8_16MouseEventSourceE");
+        look(found.key,
+             "_ZN22QWindowSystemInterface14handleKeyEventINS_15DefaultDeliveryEEEbP7QWindow"
+             "N6QEvent4TypeEi6QFlagsIN2Qt16KeyboardModifierEERK7QStringbt");
+        look(found.enter,
+             "_ZN22QWindowSystemInterface16handleEnterEventINS_15DefaultDeliveryEEEvP7QWindow"
+             "RK7QPointFS6_");
+        look(found.wheel,
+             "_ZN22QWindowSystemInterface16handleWheelEventEP7QWindowRK7QPointFS4_6QPointS5_"
+             "6QFlagsIN2Qt16KeyboardModifierEENS7_11ScrollPhaseENS7_16MouseEventSourceE");
+        look(found.activated,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+             "_ZN22QWindowSystemInterface24handleFocusWindowChangedINS_15DefaultDeliveryEEEv"
+#else
+             "_ZN22QWindowSystemInterface21handleWindowActivatedINS_15DefaultDeliveryEEEv"
+#endif
+             "P7QWindowN2Qt11FocusReasonE");
+        look(found.clock, "_ZN29QWindowSystemInterfacePrivate9eventTimeE");
+        return found;
+    }();
+#else
+    using Q = QWindowSystemInterface;
+    using D = PlatformInput::Delivery;
+    static const PlatformInput input{&Q::handleMouseEvent<D>, &Q::handleKeyEvent<D>,
+                                     &Q::handleEnterEvent<D>, &Q::handleWheelEvent,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+                                     &Q::handleFocusWindowChanged<D>,
+#else
+                                     &Q::handleWindowActivated<D>,
+#endif
+                                     &QWindowSystemInterfacePrivate::eventTime};
+#endif
+    return input;
+}
+
+// Whether this process's Qt has all of them. To be asked before any of the functions below.
+inline bool hasPlatformInput()
+{
+    const PlatformInput &input = platformInput();
+    return input.mouse && input.key && input.enter && input.wheel && input.activated
+           && input.clock;
+}
+
+// Milliseconds on the clock Qt stamps input with when the platform gives no time of its own.
+inline qint64 inputTime()
+{
+    return platformInput().clock->elapsed();
+}
+
+// `timestamp` is when the event happened, by inputTime(). It is what Qt tells a double click from
+// two clicks by, so it is the caller's to give.
+inline void postMouse(QWindow *window, ulong timestamp, const QPointF &local,
+                      const QPointF &global, Qt::MouseButtons buttons, Qt::MouseButton button,
+                      QEvent::Type type, Qt::KeyboardModifiers mods)
+{
+    platformInput().mouse(window, timestamp, local, global, buttons, button, type, mods,
+                          Qt::MouseEventNotSynthesized);
 }
 
 inline void postKey(QWindow *window, QEvent::Type type, int key, Qt::KeyboardModifiers mods,
                     const QString &text)
 {
-    QWindowSystemInterface::handleKeyEvent(window, type, key, mods, text);
+    platformInput().key(window, type, key, mods, text, false, 1);
 }
 
 // The pointer crossing into a window, which the platform reports as its own event rather than
@@ -154,33 +317,21 @@ inline void postKey(QWindow *window, QEvent::Type type, int key, Qt::KeyboardMod
 // never entered is silently discarded -- in both delivery modes, since neither generates it.
 inline void postEnter(QWindow *window, const QPointF &local, const QPointF &global)
 {
-    QWindowSystemInterface::handleEnterEvent(window, local, global);
+    platformInput().enter(window, local, global);
 }
 
 inline void postWheel(QWindow *window, const QPointF &local, const QPointF &global,
                       QPoint pixelDelta, QPoint angleDelta, Qt::KeyboardModifiers mods)
 {
-    QWindowSystemInterface::handleWheelEvent(window, local, global, pixelDelta, angleDelta, mods);
+    platformInput().wheel(window, local, global, pixelDelta, angleDelta, mods, Qt::NoScrollPhase,
+                          Qt::MouseEventNotSynthesized);
 }
 
 // What the platform reports when the user brings a window to the front. It is the only way an
 // injected click can leave the application genuinely active rather than merely poked.
-//
-// The call was renamed *within* Qt 6, not at the 5-to-6 boundary as this once assumed -- which is
-// what a Qt 6.5 build discovered, since gating on LIBERAQT_QT6 sent it to a function that does not
-// exist there. Verified by reading the shipped headers: 5.15 and 6.5.3 declare
-// handleWindowActivated, 6.7.3 declares handleFocusWindowChanged.
-//
-// The boundary is set at 6.6, where Qt introduced the new name. 6.6 itself is untested here --
-// only 6.5 and 6.7 were available -- but a wrong boundary fails loudly at compile time with
-// "is not a member of QWindowSystemInterface", not silently at run time.
 inline void postWindowActivated(QWindow *window)
 {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-    QWindowSystemInterface::handleFocusWindowChanged(window, Qt::ActiveWindowFocusReason);
-#else
-    QWindowSystemInterface::handleWindowActivated(window, Qt::ActiveWindowFocusReason);
-#endif
+    platformInput().activated(window, Qt::ActiveWindowFocusReason);
 }
 
 } // namespace liberaqt::compat

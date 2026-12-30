@@ -14,13 +14,15 @@ liberaqt doctor                      # the environment and installed agents
 liberaqt doctor "C:\Path\app.exe"    # ...and whether that binary can be driven
 ```
 
-It classifies a binary into three outcomes, and the distinction matters:
+Like `launch()`, it takes a path or the name of a program on `PATH`. It classifies a binary into
+four outcomes, and the distinction matters:
 
 | Outcome | Meaning |
 |---------|---------|
-| **dynamic Qt** | injectable — it then reports whether a matching agent exists, and names the toolchain when one does not |
+| **dynamic Qt** | injectable — it then reports whether a matching agent exists, and names the toolchain when one does not. Where one exists, it also names any library that the agent needs and the application does not bring |
 | **static Qt** | *never* injectable by any mode: no plugin loader, and a second Qt in one process is undefined behaviour |
 | **no Qt** | not a Qt application |
+| **cannot tell** | a script or an AppImage, which starts the application rather than being it. Name the application itself, or launch it with its Qt version: `launch(..., qt="6.7")` |
 
 None of it is guessed: linkage, version and compiler come from the `QLibraryInfo::build()` stamp
 Qt writes into whichever binary carries QtCore.
@@ -31,7 +33,7 @@ Qt writes into whichever binary carries QtCore.
   - qt5.15-windows-x86-msvc2019  ->  ...\liberaqt.dll   [STALE: no liberaqt_32 key]
 ```
 
-!!! note "A fourth outcome doctor cannot see"
+!!! note "An outcome doctor cannot see"
     A dynamically-linked Qt process that never constructs a `QGuiApplication` reads the injection
     environment and acts on none of it. See
     [Child processes](child-processes.md#when-a-child-cannot-be-reached).
@@ -48,7 +50,7 @@ liberaqt agents remove qt6.7-windows-x86_64-mingw
 
 | Option | Meaning |
 |--------|---------|
-| `<exe>` | the application: its Qt version, architecture and compiler decide the tag, as `doctor` reads them, and the command ends by saying whether a launch will load what it installed -- the reliable way. A Qt with no agent of its own gets the newest older one that loads into it (6.8 gets 6.7) |
+| `<exe>` | the application: its Qt version, architecture and compiler decide the tag, as `doctor` reads them, and the command ends by saying whether a launch will load what it installed -- the reliable way. A Qt with no agent of its own gets the newest older one that loads into it: 6.8 gets 6.7, and 6.6 gets 6.5 |
 | `--tag` | the full tag, as `liberaqt doctor <exe>` names it |
 | `--qt`, `--compiler` | with `<exe>`, fill in what the binary does not say; a `--compiler` it contradicts, or a `--qt` newer than its own, is refused, since that agent could never load. Without `<exe>`, build the tag from parts for *this machine's* architecture (so not for a 32-bit application on 64-bit Windows); `--compiler` is required on Windows |
 | `--from URL\|PATH` | install this archive, ignoring the base URL |
@@ -62,9 +64,10 @@ With nothing configured, archives come from
 on every tagged release. Set `LIBERAQT_AGENT_BASE_URL` to host your own -- a vendor-specific
 agent need not leave your network.
 
-Not every ABI is published: Qt 5.15 msvc2015 and the arm64 kits have no runner to build them on.
-For those, `liberaqt agents build` from a local Qt kit, which the install error names. It needs a
-checkout of the repository, since the installed package does not carry the agent's sources.
+Not every ABI is published: there is none for ARM, for Alpine, for LLVM's MinGW, for Qt 5.15
+msvc2015 or for Qt 6.0 to 6.4. For those, `liberaqt agents build` from a local Qt kit, which the
+install error names. It needs a checkout of the repository, since the installed package does not
+carry the agent's sources.
 
 ### update
 
@@ -139,7 +142,8 @@ qt6.7-windows-x86_64-msvc2022          -            C:\Qt\6.7.3\msvc2022_64
 ```
 
 Android, WebAssembly and WinRT kits are skipped — nothing this project drives could load an agent
-for them.
+for them. On Linux the Qt of the distribution is listed as well, as `/usr`, once its development
+packages are installed: [Linux](linux.md#build-an-agent-on-the-distribution-itself) names them.
 
 ### build
 
@@ -246,8 +250,10 @@ The summary under each table counts how the objects were told apart, how many ar
 many of Qt's own parts were left out. A dialog is a child of the window that opened it, so it is
 left out of that window's table, named in its summary, and given a table of its own.
 
-`inspect` sees the windows that are open once the application has started. For a dialog that
-only opens after a click, inspect it from Python, which prints the same table:
+`inspect` sees the windows that are open once the application has started: it waits until the
+application is idle and no window has opened or closed for half a second, so a dialog that greets
+the user is there too. For one that only opens after a click, inspect it from Python, which prints
+the same table:
 
 ```python
 dlg = app.wait_for_window(title="Preferences")
@@ -258,7 +264,8 @@ print(win.locator("QDockWidget#IndexWindow").inspect())   # just one part of a w
 `--map FILE` writes every unique selector as an [object map](object-maps.md) entry, one section
 per window, and leaves the positional ones as comments. The keys are a first draft: rename them
 to what they mean in your tests, then check the map whenever the application changes with
-`--validate FILE`.
+`--validate FILE`. That exits with 1 when an entry no longer finds exactly one object, or when the
+file holds no entries.
 
 `--interactive` is the fastest way to explore an unfamiliar application:
 

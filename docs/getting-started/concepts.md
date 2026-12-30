@@ -15,15 +15,17 @@ handful of environment variables on a copy of the environment:
 
 ```
 QT_PLUGIN_PATH=<agent prefix>/plugins       # plus every other installed agent's plugins dir
-QT_QPA_GENERIC_PLUGINS=<one key per installed agent>,liberaqt   # e.g. liberaqt_5_15_32_msvc,liberaqt_6_7_64_gnu,liberaqt
+QT_QPA_GENERIC_PLUGINS=<two keys per installed agent>,liberaqt   # e.g. liberaqt_6_7_64_gnu,liberaqt_6_7_64_gnu_widgets,liberaqt
 LIBERAQT_TOKEN=<per-launch random token>
 LIBERAQT_PORT=0                             # 0 => bind an ephemeral port
 LIBERAQT_PORT_DIR=<temp dir>                # each agent writes <pid>.port here
 LD_LIBRARY_PATH=<the application's Qt lib dir>   # Linux only, so the agent finds that same Qt
+QT_QPA_PLATFORM=xcb;wayland                 # Linux only, on a Wayland desktop: see the Linux page
 ```
 
 The agent stays completely dormant unless `LIBERAQT_TOKEN` is set, so an application that ships
-with the plugin present is inert.
+with the plugin present is inert. [Linux](../guide/linux.md#on-a-desktop) says why an application
+is started on X11 there.
 
 !!! danger "This is a remote-code-execution surface by design"
     Loopback only, token required, one client at a time, dormant without the token. It must never
@@ -141,8 +143,8 @@ Three things that are easy to rediscover the hard way:
 
 ## 5. Ask the agent what it can do
 
-The client knows more command names than any single agent registers, and an agent compiled
-without Qt Quick registers fewer still. Rather than trusting documentation, ask:
+The client knows more command names than an agent registers, and an older agent registers fewer
+still. Rather than trusting documentation, ask:
 
 ```python
 app.capabilities            # {'commands': [...], 'quick': False, 'abi': 64, ...}

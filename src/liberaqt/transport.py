@@ -9,6 +9,7 @@ synchronous while the wire protocol stays async.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import socket
@@ -25,7 +26,7 @@ from .errors import (
     TimeoutError,
     from_agent_error,
 )
-from .protocol import PROTOCOL_VERSION
+from .protocol import PROTOCOL_VERSION, Event
 
 #: A string longer than this is replaced in the *recorded* history (never on the wire).
 ELIDE_OVER = 2048
@@ -81,6 +82,9 @@ class Transport:
         self.token = token
         self.trace = trace
         self.hello: dict[str, Any] = {}
+        #: Whether the application has said that it is quitting. Its connection ends with that, as
+        #: it does in a crash, which says nothing.
+        self.has_quit = False
         # Attached to failure reports. The first `history_head` messages are kept for good -- the
         # handshake and whatever set up the state under test -- and the rest roll. A plain "last
         # 200" was exactly one default-timeout retry loop (5 s / 50 ms x request+response), so a
@@ -98,46 +102,45 @@ class Transport:
         self._listeners: dict[str, list[Callable[[dict], None]]] = {}
         self._buffer = b""
         self._failure: BaseException | None = None
+        #: What the agent said instead of a greeting, when it turned this client away.
+        self._refusal: str | None = None
 
     # ------------------------------------------------------------------ lifecycle
 
     def connect(self, timeout: float = 10.0) -> dict:
         """Connect to the agent, check protocol versions, and authenticate.
 
-        Retries the connection while the agent finishes starting up, then refuses to proceed on
+        Retries the connection while the agent finishes starting up, or while it still has a
+        client: one that has just left may not have been noticed yet. Then refuses to proceed on
         a protocol mismatch: an agent binary left over from an older install would otherwise fail
         later in a much more confusing way.
 
         Args:
-            timeout: Seconds to keep trying to connect.
+            timeout: Seconds to allow for all of it. The agent answers from the application's
+                event loop, so not while that is busy starting up.
 
         Returns:
             The agent's hello payload: protocol version, Qt version, process id.
 
         Raises:
-            ConnectionLostError: Nothing accepted a connection in time.
+            ConnectionLostError: Nothing accepted a connection or answered in time, or another
+                client has the agent.
             ProtocolError: The agent speaks a different protocol version.
         """
         deadline = time.monotonic() + timeout
-        last_err: Exception | None = None
-        while time.monotonic() < deadline:
+        while True:
+            self._open(deadline)
             try:
-                self._sock = socket.create_connection((self.host, self.port), timeout=2.0)
-                self._sock.settimeout(None)
+                self.hello = self._await_hello(max(deadline - time.monotonic(), 0.1))
                 break
-            except OSError as exc:               # agent not listening yet
-                last_err = exc
+            except ConnectionLostError:
+                if self._refusal is None or time.monotonic() >= deadline:
+                    self.close()        # or the agent keeps this client, and turns others away
+                    raise
                 time.sleep(0.05)
-        else:
-            raise ConnectionLostError(
-                f"could not connect to agent at {self.host}:{self.port}: {last_err}"
-            )
 
-        self._reader = threading.Thread(target=self._read_loop, name="liberaqt-reader", daemon=True)
-        self._reader.start()
-
-        self.hello = self._await_hello(timeout=5.0)
         if self.hello.get("protocol") != PROTOCOL_VERSION:
+            self.close()
             raise ProtocolError(
                 f"agent speaks protocol {self.hello.get('protocol')}, "
                 f"client speaks {PROTOCOL_VERSION}",
@@ -145,6 +148,36 @@ class Transport:
             )
         self._send({"type": "auth", "token": self.token, "protocol": PROTOCOL_VERSION})
         return self.hello
+
+    def _open(self, deadline: float) -> None:
+        """Connect the socket and start reading it.
+
+        Args:
+            deadline: When to stop trying, on the monotonic clock. There is always one attempt.
+
+        Raises:
+            ConnectionLostError: Nothing accepted a connection by then.
+        """
+        while True:
+            try:
+                sock = socket.create_connection((self.host, self.port), timeout=2.0)
+                break
+            except OSError as exc:               # agent not listening yet
+                if time.monotonic() >= deadline:
+                    raise ConnectionLostError(
+                        f"could not connect to agent at {self.host}:{self.port}: {exc}"
+                    ) from exc
+                time.sleep(0.05)
+        sock.settimeout(None)
+
+        if self._reader is not None:
+            self._reader.join(timeout=1.0)       # it ended with the connection before this one
+        self._sock, self._buffer = sock, b""
+        self._failure = self._refusal = None
+        self.has_quit = False
+        self._closed.clear()
+        self._reader = threading.Thread(target=self._read_loop, name="liberaqt-reader", daemon=True)
+        self._reader.start()
 
     def close(self) -> None:
         """Shut the socket down and stop the reader thread. Safe to call more than once."""
@@ -161,6 +194,11 @@ class Transport:
     def is_connected(self) -> bool:
         """Whether the socket is open and has not been closed."""
         return self._sock is not None and not self._closed.is_set()
+
+    @property
+    def was_dropped(self) -> bool:
+        """Whether the connection ended at the other end: the application quit, or crashed."""
+        return self._sock is not None and self._closed.is_set()
 
     # ------------------------------------------------------------------ requests
 
@@ -181,14 +219,15 @@ class Transport:
             The command's result payload.
 
         Raises:
-            ConnectionLostError: The socket is not open, or dropped before the reply arrived.
+            ConnectionLostError: The socket is not open, or dropped before the reply arrived: the
+                application has quit, or crashed.
             TimeoutError: No reply arrived -- either the AUT's GUI thread is blocked or
                 this process is not reading the socket. See :meth:`_timeout_hint`.
             LiberaQtError: The agent reported an error, translated to the matching subclass.
         """
         if not self.is_connected:
             raise ConnectionLostError(
-                "not connected to an agent",
+                "the application has quit" if self.has_quit else "not connected to an agent",
                 data={"failure": repr(self._failure)} if self._failure else None,
             )
 
@@ -226,8 +265,7 @@ class Transport:
             raise from_agent_error(response.get("error", {}), selector=selector)
         return response.get("result")
 
-    @staticmethod
-    def _lost(cmd: str, failure: BaseException | None) -> LiberaQtError:
+    def _lost(self, cmd: str, failure: BaseException | None) -> LiberaQtError:
         """The error for a request the reader stopped before answering.
 
         A dropped connection is one event, so it is one exception type, whichever way the
@@ -242,8 +280,11 @@ class Transport:
         Returns:
             The exception to raise, chained to ``failure`` by the caller's ``raise``.
         """
-        if failure is None or isinstance(failure, (OSError, ConnectionLostError)):
+        if self.has_quit:
             error: LiberaQtError = ConnectionLostError(
+                f"the application has quit, without an answer to {cmd}")
+        elif failure is None or isinstance(failure, (OSError, ConnectionLostError)):
+            error = ConnectionLostError(
                 f"the connection to the agent was lost while waiting for {cmd}: {failure}"
             )
         else:
@@ -309,8 +350,21 @@ class Transport:
         while time.monotonic() < deadline:
             if self.hello:
                 return self.hello
+            if self._closed.is_set():
+                where = f"the agent at {self.host}:{self.port}"
+                if self._refusal is not None:
+                    raise ConnectionLostError(
+                        f"{where} refused the connection: {self._refusal}",
+                        hint="An agent serves one client at a time. End the other one: a test "
+                             "run, a script or a `liberaqt inspect` that is still connected.")
+                raise ConnectionLostError(
+                    f"{where} closed the connection before it said hello",
+                    hint="The application is probably exiting.")
             time.sleep(0.01)
-        raise ProtocolError("agent never sent a hello banner")
+        raise ConnectionLostError(
+            f"the agent at {self.host}:{self.port} did not answer within {timeout:.0f}s",
+            hint="It answers from the application's event loop, so the application is busy or "
+                 "blocked. Give one that is slow to start longer: launch(timeout=...).")
 
     def _read_loop(self) -> None:
         try:
@@ -334,6 +388,9 @@ class Transport:
             for p in pending.values():
                 p.failure = exc
                 p.event.set()
+            # An application that is quitting waits for this, to know that it has been heard.
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
 
     def _dispatch(self, message: dict) -> None:
         self._record(message, outgoing=False)
@@ -342,6 +399,8 @@ class Transport:
             self.hello = message
             return
         if msg_type == "event":
+            if message.get("event") == Event.APP_ABOUT_TO_QUIT:
+                self.has_quit = True
             for cb in self._listeners.get(message.get("event", ""), []):
                 try:
                     cb(message.get("data", {}))
@@ -350,6 +409,8 @@ class Transport:
             return
         req_id = message.get("id")
         if req_id is None:
+            if msg_type == "error" and not self.hello:
+                self._refusal = str(message.get("message", ""))
             return
         with self._lock:
             pending = self._pending.pop(req_id, None)

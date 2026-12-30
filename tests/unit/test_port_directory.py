@@ -40,12 +40,12 @@ def _fake_pids_are_running(monkeypatch):
 class FakeAgentBuild:
     """Just enough of an AgentBuild for build_environment.
 
-    ``abi_key`` is part of that minimum: the launcher asks every installed agent for its own
-    plugin key, because one key cannot serve two ABIs.
+    ``plugin_keys`` is part of that minimum: the launcher asks every installed agent for its own
+    plugin keys, because one key cannot serve two ABIs.
     """
 
     plugin_dir = "/agents/qt6.7/plugins"
-    abi_key = "liberaqt_6_7_64_gnu"
+    plugin_keys = ["liberaqt_6_7_64_gnu", "liberaqt_6_7_64_gnu_widgets"]
 
 
 class FakePopen:
@@ -54,6 +54,12 @@ class FakePopen:
         self.returncode = returncode
 
     def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.returncode = 1
+
+    def wait(self, timeout=None):
         return self.returncode
 
 
@@ -166,6 +172,15 @@ def test_terminate_removes_the_whole_directory(tmp_path):
     _publish(tmp_path, 2000, 62158)
     LaunchedProcess(FakePopen(pid=1000, returncode=0), 62118, "tok", [], tmp_path).terminate()
     assert not tmp_path.exists()
+
+
+def test_kill_removes_the_directory_too(tmp_path):
+    """Nobody else would: each killed application used to leave its folder in the temp one."""
+    _publish(tmp_path, 1000, 62118)
+    process = LaunchedProcess(FakePopen(pid=1000), 62118, "tok", [], tmp_path)
+    assert process.kill() == 1
+    assert not tmp_path.exists()
+    assert process.child_agents() == []
 
 
 # ------------------------------------------------------------------ children that have exited

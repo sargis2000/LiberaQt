@@ -150,7 +150,7 @@ def designer(qt_tool):
 
 
 def _main(app):
-    return next(w for w in app.windows if w.title.startswith("Qt Designer"))
+    return next(w for w in app.windows if w.title.endswith("Designer"))
 
 
 def test_the_new_form_dialog_is_left_out_of_the_main_windows_table(designer):
@@ -193,6 +193,8 @@ def test_inspect_writes_an_object_map_that_validates(qt_tool, tmp_path):
     entries = len(list(ObjectMap.load(str(path)).items()))
     assert entries > 20, path.read_text(encoding="utf-8")[:500]
     assert f"wrote {entries} entries to" in written.stdout
+    # Its first dialog opens a moment after the start, and Qt 6.12 is idle before that.
+    assert "\nnew_form:" in path.read_text(encoding="utf-8")
 
     checked = _cli("inspect", exe, "--validate", str(path))
     assert checked.returncode == 0, checked.stdout[-1500:] + checked.stderr
@@ -203,6 +205,6 @@ def test_inspect_picks_a_window_and_filters_its_rows(qt_tool):
     result = _cli("inspect", str(qt_tool("designer")), "--window", "new form", "--grep", "create")
     assert result.returncode == 0, result.stdout[-500:] + result.stderr
     assert "<Window 'New Form'>" in result.stdout
-    assert "<Window 'Qt Designer'>" not in result.stdout
+    assert "Designer'>" not in result.stdout          # Qt 6.8 calls it "Qt Widgets Designer"
     assert "QPushButton[text='Create']" in result.stdout
     assert "rows mention 'create'" in result.stdout
