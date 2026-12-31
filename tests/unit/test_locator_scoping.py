@@ -15,6 +15,8 @@ a scoped child searches beneath a resolved handle rather than carrying a longer 
 
 import pytest
 
+from liberaqt.errors import ObjectNotFoundError
+from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.locator import Locator
 from liberaqt.selectors import parse
 from liberaqt.waits import TimeoutPolicy
@@ -205,3 +207,36 @@ def test_chaining_beneath_a_parent_scopes_to_it():
     parent = Locator(session, parse("QPushButton"), "win").parent()
     parent.locator("QLabel")._find()
     assert session.finds[-1]["root"] == "the-parent"
+
+
+# ------------------------------------------------------- inside an object that is not there
+
+
+def _in_a_dialog_that_is_not_open():
+    session = ScriptedSession(*([[]] * 50))
+    return session, Locator(session, parse("QDialog"), "win").first.locator("QPushButton")
+
+
+def test_nothing_exists_inside_an_object_that_is_not_there():
+    """Three questions with an answer, which raised a TimeoutError after the whole timeout.
+
+    ``exists`` promises not to wait and to be False for what is not there, and the other two answer
+    with none. Each looked for the parent as an action does: again and again, for the timeout of
+    the session.
+    """
+    session, buttons = _in_a_dialog_that_is_not_open()
+    assert buttons.exists is False
+    assert buttons.count == 0
+    assert buttons.all() == []
+    assert len(session.finds) == 3, "one look at the parent for each question"
+
+
+def test_a_single_attempt_beneath_a_parent_is_one_attempt():
+    """``timeout=0`` used to wait for the parent for the timeout of the session."""
+    session, buttons = _in_a_dialog_that_is_not_open()
+    with pytest.raises(LiberaQtTimeoutError) as excinfo:
+        buttons.click(timeout=0)
+    assert len(session.finds) == 1
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, ObjectNotFoundError), "the real error, one step from the timeout"
+    assert "QDialog" in str(cause), "the parent is what is missing"

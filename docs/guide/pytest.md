@@ -103,7 +103,10 @@ every command enough to watch.
 
 ## Failure diagnostics
 
-When a test fails, the plugin writes to `liberaqt-trace/` under the rootdir:
+A failing test prints its own lines and the reason, and leaves out the functions of LiberaQT that
+lie between them. `pytest --full-trace` prints those as well.
+
+The plugin also writes to `liberaqt-trace/` under the rootdir:
 
 - a **screenshot** of each of the application's windows at the moment of failure;
 - the **last protocol messages** exchanged.

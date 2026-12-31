@@ -210,7 +210,9 @@ class _Parser:
         while self.pos < len(self.text):
             c = self.text[self.pos]
             if quote:
-                if c == quote:
+                if c == "\\":
+                    self.pos += 1           # what follows it is not the end of the string
+                elif c == quote:
                     quote = ""
             elif c in "'\"":
                 quote = c
@@ -295,7 +297,13 @@ class _Parser:
                 st.states.append(name)
             return
         if name == "nth":
-            st.index = int(self.balanced())
+            start = self.pos
+            position = self.balanced()
+            try:
+                st.index = int(position)
+            except ValueError:
+                self.pos = start
+                raise self.error("':nth()' takes a number, and the first match is 0") from None
             return
         if name == "has":
             st.has = parse(self.balanced())
@@ -321,7 +329,10 @@ def from_kwargs(**kwargs: Any) -> Selector:
     st.object_name = kwargs.pop("objectName", None) or kwargs.pop("object_name", None)
     index = kwargs.pop("index", None)
     if index is not None:
-        st.index = int(index)
+        try:
+            st.index = int(index)
+        except (TypeError, ValueError):
+            raise InvalidSelectorError(f"index= takes a number, not {index!r}") from None
     for key, value in kwargs.items():
         if isinstance(value, bool) and key in STATE_PSEUDOS:
             if value:

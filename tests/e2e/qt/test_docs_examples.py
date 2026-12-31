@@ -179,12 +179,7 @@ def test_a_file_is_opened_as_the_actions_page_says(qt_tool, tmp_path):
 
 
 def test_a_missing_locator_surfaces_as_a_timeout(win):
-    """Documented in the troubleshooting page, and the exact chain matters.
-
-    An action wraps two retries, so its chain is ``TimeoutError -> TimeoutError ->
-    ObjectNotFoundError``; resolving directly gives one level. Asserting on ``__cause__`` alone
-    is right for one and wrong for the other.
-    """
+    """Documented in the troubleshooting page: the reason is at the end of the chain."""
     with pytest.raises(LiberaQtTimeoutError) as excinfo:
         win.locator("QPushButton#nope").click(timeout=1)
     assert isinstance(_root_cause(excinfo.value), ObjectNotFoundError)

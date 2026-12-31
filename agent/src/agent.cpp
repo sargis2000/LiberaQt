@@ -7,6 +7,7 @@
 #include "object_registry.h"
 #include "recorder.h"
 #include "server.h"
+#include "wayland_popups.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -167,6 +168,8 @@ void Agent::installWindowWatcher()
 
     // Show and Hide on every top-level, widget or Quick: what window.list lists, and when.
     gui->installEventFilter(new WindowEvents(this, *m_registry));
+
+    WaylandPopups::install(this);
 
     QObject::connect(gui, &QCoreApplication::aboutToQuit, this, [this] {
         m_dispatcher->answerInput();

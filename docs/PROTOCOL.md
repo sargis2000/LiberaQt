@@ -92,10 +92,15 @@ Such commands resolve later, from the event loop:
   click had been handled, which is exactly how a synthesised click ends up looking as though
   nothing happened. Two turns rather than one because whether the window-system queue is drained
   before or after zero-timers fire within a single pass is a property of the platform dispatcher.
+  Synthetic events are no exception: a timer sends them, not the handler, because what handles one
+  may open a modal dialog, and its answer would then come only once that is closed. Two of them
+  take longer: `input.type_text` with a `delay_ms` answers after its last character, and
+  `input.drag` after the drop.
 
-* `widget.select_item`, `widget.tab_select`, `widget.menu_trigger` — selecting *is* clicking on
-  the native path (§ Widgets), and a menu or combo needs several clicks with a popup appearing
-  between them, so these run as staged walks that resolve when the final click has been posted.
+* `widget.select_item`, `widget.tab_select`, `widget.menu_trigger`, `widget.menu_entries`,
+  `widget.context_menu`, `widget.context_menu_entries` — selecting *is* clicking on the native path
+  (§ Widgets), and a menu or combo needs several clicks with a popup appearing between them, so
+  these run as staged walks that resolve when the final click arrives in its popup.
 
 One more command avoids the same trap by *posting* its work and answering immediately, which
 necessarily discards the result: `object.invoke` with `"queued": true` — required for anything
@@ -110,10 +115,10 @@ Nothing else may block.
 | --- | --- |
 | `not_found` | Selector matched zero objects. |
 | `ambiguous` | Selector matched more than one and no index was given. |
-| `stale` | Handle refers to a destroyed object, or to a row or cell its view no longer has. |
-| `not_actionable` | Object exists but is hidden/disabled/zero-sized/obscured. |
+| `stale` | Handle refers to a destroyed object, or to a row or cell its view no longer has. With `data.typed`, a window closed while a text was being typed at it, and that many characters had been typed. |
+| `not_actionable` | Object exists but is hidden/disabled/zero-sized/obscured, or behind a modal dialog. With `data.disabled`, a menu entry of that name on the way is disabled. |
 | `unsupported` | Command not valid for this object type or Qt version. |
-| `invalid_params` | Malformed request. |
+| `invalid_params` | Malformed request. With `data.selector`, that part of the selector is what is malformed: a `~=` whose value is no regular expression. |
 | `internal` | Unexpected agent-side failure; `data.trace` carries detail. |
 | `timeout` | Handler exceeded `timeout_ms` (usually a blocked GUI thread). |
 
@@ -151,7 +156,7 @@ believes it is testing one thing and is testing another.
 | --- | --- | --- |
 | `object.find` | `{"selector": <SelectorNode>, "root": handle?, "limit": int}` | `{"handles": [...]}` |
 | `object.tree` | `{"root": handle?, "depth": int, "visual_only": bool}` | nested node dump |
-| `object.info` | `{"handle"}` | class, objectName, geometry, visible, enabled, key props; for what can be ticked, `checked` and `check_point`, where a click ticks it |
+| `object.info` | `{"handle", "reveal"?, "require_actionable"?, "mode"?, "pos"?, "part"?}` | class, objectName, geometry, visible, enabled, key props; for what can be ticked, `checked`, `partially_checked` when it shows the dash of a third state, and `check_point`, where a click ticks it |
 | `object.exists` | `{"handle"}` | `{"exists": bool}` — a question with a false answer, never an error |
 | `object.ancestor` | `{"handle", "selector": <SelectorNode>?}` | `{"handle"}` — the object above this one |
 | `window.list` | – | `[{handle, title, geometry, active, type: "widget"\|"quick"}]` |
@@ -203,7 +208,7 @@ unaffected.
 
 | Command | Params | Result |
 | --- | --- | --- |
-| `object.get_property` | `{"handle", "name"}` | `{"value": <JSON>}` |
+| `object.get_property` | `{"handle", "name"}` | `{"value": <JSON>, "exists": bool}` — `exists` is false when the object has neither a declared nor a dynamic property of that name, and `value` is null then |
 | `object.set_property` | `{"handle", "name", "value"}` | ok |
 | `object.list_properties` | `{"handle"}` | `{"properties": [{name, type, writable, readable, declared_in, value}]}` |
 | `object.accessible` | `{"handle", "depth": int}` | `{accessibility_active, supported, root: {name, role, rect, child_count, actions, children}}` |
@@ -303,8 +308,8 @@ prefix and handled before meta-object lookup:
 | `input.hover` | `{"handle", "pos"?}` |
 | `input.drag` | `{"handle", "to_handle"\|"to_pos", "from_pos"?, "steps"}` |
 | `input.wheel` | `{"handle", "dx", "dy", "modifiers"}` — one step is a wheel notch; positive `dy` scrolls down |
-| `input.key` | `{"handle"?, "key", "modifiers", "count"}` |
-| `input.type_text` | `{"handle"?, "text", "delay_ms"}` |
+| `input.key` | `{"handle"?, "key", "modifiers", "count"}` — `key` is a chord, or several with commas between them, pressed one after the other: `"Ctrl+K, Ctrl+C"` |
+| `input.type_text` | `{"handle"?, "text", "delay_ms"}` — the delay is between two characters |
 | `input.set_text` | `{"handle", "text"}` (fast path: clear + set + commit signals) |
 
 Every command above also accepts `"mode"`, overriding the session default for one call.
@@ -327,7 +332,10 @@ Consequences worth knowing:
 * A chord is pressed the way a hand presses it: modifiers down, key, key up, modifiers up.
 * `input.type_text` sends a key code as well as the text for each character, because widgets read
   whichever they need — a `QLineEdit` inserts `text()`, while shortcuts, type-ahead and every
-  `keyPressEvent` override switch on `key()`.
+  `keyPressEvent` override switch on `key()`. A character beyond U+FFFF, such as an emoji, is one
+  key. Qt 5 takes no such key, so there it is committed the way an input method does it.
+* Keys at a window that is not on screen are `not_actionable`: a closed dialog may still exist, and
+  used to take them.
 * `input.key` and `input.press` send the character a key enters along with it, where that is the
   same on every keyboard layout: not for Shift with a digit or a sign, nor with Ctrl, Alt or Meta.
 * No `MouseButtonDblClick` is ever sent: `"count": 2` queues two press/release pairs and lets Qt
@@ -340,12 +348,13 @@ Consequences worth knowing:
   is deliberately not consulted — it is null whenever the application is not the foreground one,
   which is the normal state of one under test.
 
-`synthetic` sends each event straight at one widget with `QApplication::sendEvent`. The widget's
-own handler runs, but none of the routing above does — most visibly, a click does not focus what
-it hits, so typing afterwards goes wherever focus already was. It is kept because it still reaches
-a target a user could not: one scrolled out of view, covered, or on a window parked off-screen
-(Qt does that to a tabified `QDockWidget` whose tab is not current, and such a widget still reports
-`isVisible()`).
+`synthetic` sends each event straight at one widget with `QApplication::sendEvent`, from the event
+loop (§1). The widget's own handler runs, but none of the routing above does — most visibly, a
+click does not focus what it hits, so typing afterwards goes wherever focus already was. It is kept
+because it still reaches a target a user could not: one scrolled out of view, covered, or on a
+window parked off-screen (Qt does that to a tabified `QDockWidget` whose tab is not current, and
+such a widget still reports `isVisible()`). What a synthetic button is pressed on gets every event
+until its release, as Qt's own grab would have it.
 
 `session.set_options({"input_mode": ...})` sets the session default.
 
@@ -355,31 +364,49 @@ refuses a read-only widget, because writing where a user could not type is a fal
 
 `input.press` and `input.release` carry both halves of the API deliberately: `Keyboard.down/up`
 sends `key`, `Mouse.down/up` sends `button`, and to the caller they are one idea — hold something
-down. The agent picks by which parameter is present. `input.drag` likewise accepts a target object
-(`Locator.drag_to`) or raw coordinates (`Mouse.drag`). Between two items of one view, both have to
-show at once, since the view is not scrolled between the press and the release: they are scrolled
-into view together, or the answer is `not_actionable`.
+down. The agent picks by which parameter is present. Only one chord can be held, so `input.press`
+of a sequence is `invalid_params`.
+
+`input.drag` likewise accepts a target object (`Locator.drag_to`) or raw coordinates
+(`Mouse.drag`). Between two items of one view, both have to show at once, since the view is not
+scrolled between the press and the release: they are scrolled into view together, or the answer is
+`not_actionable`. So it is, in native mode, when the target could not take a drop: hidden, covered,
+scrolled away or behind a modal dialog. The button is released only once the moves have been
+handled, since a widget may pick up what is dragged from the event loop.
+
+**A drag that the application makes with `QDrag` is carried out by the agent**, for the agent's own
+mouse, whichever command moves it. `QDrag::exec()` hands the drag to the platform, which follows
+the real mouse: on Windows the application stood still until somebody moved that, X11 dropped on
+whatever was in front at the real pointer, and the offscreen platform drags nothing. The moves the
+agent sends now reach the widgets as drag events, with the held modifiers, Escape calls the drag
+off, and the release drops it. A drag begun by somebody's own mouse goes to the platform as ever,
+and one under way when the client disconnects ends without a drop.
+
+Positions and sizes, here and in every answer, are in Qt's own pixels. In an application that Qt
+scales, each is more than one of the screen's, and the agent converts them where Qt wants the
+screen's. Only a picture is in the screen's own.
 
 Default click position is the widget's visual centre, mapped to window coordinates via
 `QWidget::mapTo` (a Qt Quick item takes no mouse input yet; see Quick below). When the handle
 names a row or a cell (see below), the view is scrolled to bring it on screen first, and the
 centre is that of the part of the cell that shows. `part` aims at a named
-sub-part instead — `"spin_up"` / `"spin_down"` for a spin box's arrows — located through the
-widget's `QStyle`, so the point is right for whatever style the application uses. An explicit
-`pos` wins over both, and is counted from the top left corner of whatever the handle names: a
-row's own for a row, never its view's.
+sub-part instead — `"spin_up"` / `"spin_down"` for a spin box's arrows, `"combo_arrow"` for a combo
+box's — located through the widget's `QStyle`, so the point is right for whatever style the
+application uses. An explicit `pos` wins over both, and is counted from the top left corner of
+whatever the handle names: a row's own for a row, never its view's.
 
 On the synthetic path `input.wheel` and mouse events are redirected to a scroll area's viewport,
-because `QAbstractScrollArea` ignores events sent to the frame. The native path needs no such
-special case: Qt hit-tests to the viewport itself.
+because `QAbstractScrollArea` ignores events sent to the frame, and mouse events at a window to the
+widget that shows at that point. The native path needs no such special case: Qt hit-tests to the
+viewport itself.
 
 With `require_actionable`, `object.info` also checks **reachability** when the delivery mode is
-native (the client forwards the action's `mode` so the probe matches the delivery): a modal
-dialog in front of the target's window, a covering widget at the interaction point, or a
-position outside the window's on-screen area (a tabified dock whose tab is not current) each
-fail with the culprit named. Same-window only — another application's window in front never
-counts, since an AUT is routinely covered by a terminal without being any less drivable.
-Synthetic delivery skips these checks deliberately.
+native. The client forwards the action's `mode`, `pos` and `part`, so what is checked is the very
+point that the action will use. A modal dialog in front of the target's window, a covering widget
+at that point, a point outside the widget, or one that does not show — scrolled out of view, or on
+a dock whose tab is not current — each fail with the culprit named, the dialog first. Same-window
+only — another application's window in front never counts, since an AUT is routinely covered by a
+terminal without being any less drivable. Synthetic delivery skips these checks deliberately.
 
 > Not yet true: obscured-centre *adjustment*. A partially covered target whose centre is under
 > the covering widget is refused rather than clicked on an uncovered part (`TODO(m1)`).
@@ -388,7 +415,8 @@ Synthetic delivery skips these checks deliberately.
 
 | Command | Params | Result |
 | --- | --- | --- |
-| `widget.item_rect` | `{"handle", "text"\|"row", "column"?}` | `{"handle", "row", "column", "text", "rect"}` |
+| `widget.item_rect` | `{"handle", "text"\|"row", "column"?, "match"?, "reveal"?}` | `{"handle", "row", "column", "text", "rect"}` |
+| `widget.header_rect` | `{"handle", "column"}` | `{"handle", "column", "text", "rect"}` — the header's own handle, and where in it the column's caption is: an `input.click` there is a click on the caption |
 | `widget.model_data` | `{"handle", "max_rows"?}` | `{"rows": [...], "headers": [...]}` |
 | `widget.select_item` | `{"handle", "text"\|"row"\|"index", "column"?, "mode"?}` | `{"row", "column", "text"}` (`{"index", "text"}` for a combo box) |
 | `widget.menu_trigger` | `{"window", "path", "probe"?, "mode"?}` | `{"enabled", "checked", "text", "clicked"\|"queued"}` |
@@ -400,8 +428,21 @@ Synthetic delivery skips these checks deliberately.
 | `widget.links` | `{"handle", "reveal"?}` | `{"links": [{"href", "text", "x", "y", "visible"}]}` |
 
 `column` accepts an index or a header caption, since a caller thinks in terms of "the Part Number
-column" rather than column 17. `text` lookups search the whole grid, recursively, and call
-`fetchMore` on the way down — a lazily populated tree reports no children until something asks.
+column" rather than column 17. A string is always a caption, also when it is a number such as a
+year. A column without one is called by its number, and where several have the same caption, the
+later ones get their number too: `Name`, `Name [2]`. The keys of `rows` are these names, and
+`headers` lists them in the order of the columns.
+
+**A `text` lookup** takes the first cell that reads the text, or that contains it with
+`"match": "contains"`. It looks through what the view has open first, top to bottom, and then
+beneath the rows that are closed, nearest first. A lazily populated model reports no children until
+something asks for them with `fetchMore`, and beneath a file tree is all of the disk, so one lookup
+loads at most 100 closed branches, asks at most 500 times for more of the rows that the view shows,
+and spends no more than 3 s at a time on it. When it stops there, the `not_found` says so.
+
+**Looking is not scrolling**, with `"reveal": false`: `widget.item_rect` and `object.info` then
+leave the view as it is, and `rect` is empty for a row in a closed branch. Without it they scroll
+the item into view, which opens the branch it is in, as every command that acts on an item does.
 
 **Selecting is clicking.** On the native path these three are user actions built out of real
 clicks, and only the aiming is programmatic:
@@ -409,21 +450,29 @@ clicks, and only the aiming is programmatic:
 * `widget.tab_select` clicks the tab's rectangle on its bar. A tab the bar has scrolled out of
   reach is refused rather than switched behind the user's back.
 * `widget.select_item` on a view scrolls the item into view and clicks it; the selection that
-  results is the view's own click policy. On a **combo box** it clicks the box open, waits for
-  the popup, and clicks the entry inside it — a staged walk, since the popup's view only exists
-  while it is open.
-* `widget.menu_trigger` walks a `>`-separated path from the window's menu bar (`"File > Import >
-  HDL Source Files"`, captions matched with any `&` accelerator removed) by clicking each menu
-  open and clicking the entry inside it — and it resolves each level only **after** its menu is
-  genuinely on screen, so entries a menu creates in `aboutToShow` ("Recent Files" lists) are
-  addressable on this path, and only on this path: `probe` and the synthetic trigger resolve
-  with the menus closed. The reply resolves once the final click is posted, not after its effect
-  — a menu entry routinely opens a modal dialog (§1).
+  results is the view's own click policy. On a **combo box** it clicks the box open — on its arrow
+  if the text can be edited — waits for the popup, and clicks the entry inside it — a staged walk,
+  since the popup's view only exists while it is open. An item or entry that is disabled is
+  `not_actionable`, and so is a left `input.click` on one, which would do nothing.
+* `widget.menu_trigger` walks a `>`-separated path from the window's menu bar (`"File > Import > HDL
+  Source Files"`, captions matched with any `&` accelerator removed) by clicking each menu open and
+  clicking the entry inside it — and it resolves each level only **after** its menu is genuinely on
+  screen, so entries a menu creates in `aboutToShow` ("Recent Files" lists) are addressable on this
+  path, and only on this path: `probe` and the synthetic trigger resolve with the menus closed. The
+  reply resolves once the final click arrives in the menu, not after its effect — a menu entry
+  routinely opens a modal dialog (§1). A click that does not arrive, because the menus closed
+  meanwhile, begins the walk again, up to three times. A menu or a list that is open when a walk
+  begins is closed first, and so it is for a context menu and a combo box. Every level but the last
+  is checked to be a submenu before it is clicked, because clicking an ordinary entry activates it:
+  `"File > Quit > X"` is `unsupported`, and quits nothing. A menu bar that cannot be clicked,
+  because a dialog is in front of it, is `not_actionable` after one second, with the dialog named.
 
 With `"mode": "synthetic"` each falls back to writing the state: `setCurrentIndex`, an explicit
 selection, a queued `QAction::trigger`. That still reaches what a user cannot — an entry scrolled
 out of an overlong menu, a tab past the bar's edge. `probe: true` on `menu_trigger` reports
-whether an entry is enabled without activating anything in either mode.
+whether an entry is enabled without activating anything in either mode. It opens nothing, so what
+the application works out as the menu opens is as it was the last time: `widget.menu_entries` on
+the menu above reads what a user would see.
 
 `widget.context_menu` right-clicks the handle — a widget, or the row or cell it names —
 and walks `path` inside the menu that appears, clicking all the way. It has no synthetic mode:
@@ -472,7 +521,7 @@ view's, followed by what was asked for:
 
 ```
 o17~4            view o17, the row at position 4
-o17~0/4~2        column 2 of row 4 beneath root row 0
+o17~0/4~2        column 2 of row 4 beneath row 0
 o17~t3           the row that a search by text found (the agent remembers which text)
 o17~t3/0~2       column 2 of the first row beneath that one
 ```
@@ -484,7 +533,9 @@ first that shows when that column is hidden.
 
 The row part is a **path**, not a single number, because a tree keeps its children under their
 parent — "row 4" is meaningless without knowing whose row 4 it is. A flat encoding silently
-resolved nested items to the wrong top-level row.
+resolved nested items to the wrong top-level row. The path starts at what the view shows, its
+`rootIndex()`, which need not be the top of its model: Qt's own file dialog shows one folder of the
+disk, and row 0 is the first entry of that folder.
 
 What it names is worked out by the agent **each time it is used**:
 
@@ -495,8 +546,8 @@ What it names is worked out by the agent **each time it is used**:
 * When there is no such row, the handle is `stale` and `object.exists` answers `false`. It is never
   taken for the view. Agents up to 0.1.0-dev.8 used the position a row was found at from then on,
   and the view itself once that was past the end, so a click landed on another row and succeeded.
-* A row or cell that is there but hidden has no place: `rect` is empty, and input to it is
-  `not_actionable`.
+* A row or cell that is there but hidden has no place: `rect` is empty, `visible` is false, and
+  input to it is `not_actionable`. One in a closed branch reads the same until something acts on it.
 
 So two handles can name one row, if it was asked for in two ways.
 
@@ -587,10 +638,11 @@ A handle that has died is `stale`, never "no handle": that fallback once answere
 a closed dialog with the main window's picture. A widget or a widget's window is grabbed with
 `QWidget::grab`, and a Qt Quick window with `QQuickWindow::grabWindow()`. A Qt Quick item is the
 part of its window's picture it covers, so whatever is drawn over it is in the picture, as on the
-screen. A row or a cell is the part of its view's viewport it takes up, scrolled into view first. The picture is in device pixels, and `size` is its size. An item in a scene drawn inside
-a `QQuickWidget` is `unsupported`, since that scene's window is never shown; the `QQuickWidget`
-is a widget, and its picture shows the scene. Anything else given is `unsupported`, with its
-class in the message.
+screen. A row or a cell is the part of its view's viewport it takes up, scrolled into view first.
+The picture is in device pixels, and `size` is its size. An item in a scene drawn inside a
+`QQuickWidget` is `unsupported`, since that scene's window is never shown; the `QQuickWidget` is a
+widget, and its picture shows the scene. Anything else given is `unsupported`, with its class in the
+message.
 
 #### Highlighting
 

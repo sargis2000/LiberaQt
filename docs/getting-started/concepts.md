@@ -19,6 +19,7 @@ QT_QPA_GENERIC_PLUGINS=<two keys per installed agent>,liberaqt   # e.g. liberaqt
 LIBERAQT_TOKEN=<per-launch random token>
 LIBERAQT_PORT=0                             # 0 => bind an ephemeral port
 LIBERAQT_PORT_DIR=<temp dir>                # each agent writes <pid>.port here
+QT_ENABLE_HIGHDPI_SCALING=0                 # unless it is set already: see below
 LD_LIBRARY_PATH=<the application's Qt lib dir>   # Linux only, so the agent finds that same Qt
 QT_QPA_PLATFORM=xcb;wayland                 # Linux only, on a Wayland desktop: see the Linux page
 ```
@@ -26,6 +27,15 @@ QT_QPA_PLATFORM=xcb;wayland                 # Linux only, on a Wayland desktop: 
 The agent stays completely dormant unless `LIBERAQT_TOKEN` is set, so an application that ships
 with the plugin present is inert. [Linux](../guide/linux.md#on-a-desktop) says why an application
 is started on X11 there.
+
+Qt does not scale an application that is started this way to the screen. On a laptop set to 125% or
+150% it can be smaller than when you start it yourself: Qt 6 scales by itself, and Qt 5 when the
+application asks for it. To test it as your users see it there, switch the scaling on, for one launch
+as here, or in the environment of the whole test run:
+
+```python
+app = lq.launch(exe, env={"QT_ENABLE_HIGHDPI_SCALING": "1"})
+```
 
 !!! danger "This is a remote-code-execution surface by design"
     Loopback only, token required, one client at a time, dormant without the token. It must never
@@ -101,14 +111,6 @@ error rather than a silent pick of the first. Choose deliberately with `.first`,
     assert isinstance(root_cause(excinfo.value), ObjectNotFoundError)
     ```
 
-    **The chain depth varies**, so walk it rather than assuming. An action nests two retries --
-    the action's around the resolution's -- while resolving directly nests one:
-
-    | Call | Chain |
-    |------|-------|
-    | `loc.click()` | `TimeoutError -> TimeoutError -> ObjectNotFoundError` |
-    | `loc.resolve()` | `TimeoutError -> ObjectNotFoundError` |
-
     `timeout=0` gives exactly one attempt, which is what you want when you *expect* a failure.
 
 ## 4. Selecting is clicking
@@ -122,7 +124,7 @@ So the convenience methods are genuinely clicks:
 
 | Method | What it really does |
 |--------|---------------------|
-| `select_tab` | clicks the tab's rectangle on the bar |
+| `select_tab` | clicks the tab on its bar |
 | `select_item` | clicks the row |
 | `select_option` | clicks the combo open, then clicks the entry in its popup |
 | `menu().trigger()` | walks the path, clicking each menu open |

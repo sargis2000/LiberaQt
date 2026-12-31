@@ -19,6 +19,7 @@ and in Libero, ``catalog.item("Tamper").last`` returned the whole view. ``exists
 
 import pytest
 
+from liberaqt.errors import StaleObjectError
 from liberaqt.locator import Locator
 from liberaqt.selectors import parse
 from liberaqt.waits import TimeoutPolicy
@@ -26,14 +27,15 @@ from liberaqt.window import Window
 
 
 class ScriptedSession:
-    """Answers object.find from a queue, object.exists from a set of live handles."""
+    """Answers object.find from a queue, and what exists or is shown from sets of handles."""
 
-    def __init__(self, *finds, alive=()):
+    def __init__(self, *finds, alive=(), hidden=()):
         self.timeouts = TimeoutPolicy(0.5)
         self.slowmo = 0.0
         self.calls = []
         self._finds = list(finds)
         self.alive = set(alive)
+        self.hidden = set(hidden)
 
     def call(self, cmd, params=None, timeout=None, selector=None):
         params = params or {}
@@ -42,6 +44,10 @@ class ScriptedSession:
             return {"handles": list(self._finds.pop(0))}
         if cmd == "object.exists":
             return {"exists": params["handle"] in self.alive}
+        if cmd == "object.info":
+            if params["handle"] not in self.alive:
+                raise StaleObjectError(f"{params['handle']} is gone")
+            return {"visible": params["handle"] not in self.hidden}
         if cmd == "widget.item_rect":
             return {"handle": "view~3/2~0"}
         raise AssertionError(f"unexpected command {cmd}")
@@ -115,3 +121,17 @@ def test_a_closed_window_does_not_exist_rather_than_raising():
     assert not dlg.exists
     assert dlg.count == 0
     assert dlg.first is dlg
+
+
+def test_a_dialog_that_was_hidden_is_closed_too():
+    """Many an application hides a dialog to show it again, and its object lives on.
+
+    Measured on Qt Linguist's Find dialog: ``not dlg.exists``, which the guide teaches, was never
+    true, because ``exists`` asked whether the object was alive.
+    """
+    session = ScriptedSession(alive={"w1"}, hidden={"w1"})
+    dlg = Window(session, "w1")
+    assert not dlg.exists
+    assert dlg.count == 0
+    session.hidden.clear()                  # shown again
+    assert dlg.exists

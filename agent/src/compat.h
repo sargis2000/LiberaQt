@@ -12,6 +12,7 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QKeySequence>
+#include <QMouseEvent>
 #include <QPointer>
 #if defined(Q_OS_LINUX)
 #  include <QLibrary>
@@ -19,6 +20,7 @@
 #include <QString>
 #include <QVariant>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QWindow>
 
 #include <algorithm>
@@ -27,6 +29,7 @@
 // pushes real input through, so injecting here is the difference between "Qt behaved as if the
 // user did it" and "a widget's handler was called directly". Isolated in this file by the same
 // rule that isolates the version checks.
+#include <private/qhighdpiscaling_p.h>
 #include <qpa/qwindowsysteminterface.h>
 #include <qpa/qwindowsysteminterface_p.h>
 
@@ -167,20 +170,68 @@ inline QByteArray parameterTypeName(const QMetaMethod &method, int index)
 
 // ---- key sequences -------------------------------------------------------------------------
 
-// The first chord of a key sequence, split into a key code and its modifiers. Qt 6 models a chord
-// as QKeyCombination; Qt 5 packs both into one int.
-inline void firstChord(const QKeySequence &sequence, int *keyCode, Qt::KeyboardModifiers *mods)
+// One chord of a key sequence, split into a key code and its modifiers. Qt 6 models a chord as
+// QKeyCombination; Qt 5 packs both into one int.
+inline void chordAt(const QKeySequence &sequence, int index, int *keyCode,
+                    Qt::KeyboardModifiers *mods)
 {
 #if LIBERAQT_QT6
-    const QKeyCombination combo = sequence[0];
+    const QKeyCombination combo = sequence[uint(index)];
     *keyCode = combo.key();
     *mods = combo.keyboardModifiers();
 #else
-    const int raw = sequence[0];
+    const int raw = sequence[uint(index)];                  // 0 where there is none
     *keyCode = raw & ~Qt::KeyboardModifierMask;
     *mods = Qt::KeyboardModifiers(raw & Qt::KeyboardModifierMask);
 #endif
 }
+
+// Whether a text field takes a character beyond U+FFFF, two units of a QString, from a key event.
+// Qt 5 looks at the first unit alone, which is no character, and drops the key.
+inline constexpr bool keysCarryPairs()
+{
+    return LIBERAQT_QT6;
+}
+
+// ---- mouse events --------------------------------------------------------------------------
+
+inline QPoint globalPosition(const QMouseEvent *event)
+{
+#if LIBERAQT_QT6
+    return event->globalPosition().toPoint();
+#else
+    return event->globalPos();
+#endif
+}
+
+// For an event that is to be delivered once more.
+inline QMouseEvent *copyOf(const QMouseEvent *event)
+{
+#if LIBERAQT_QT6
+    return event->clone();
+#else
+    return new QMouseEvent(*event);
+#endif
+}
+
+// ---- private parts of QtGui ----------------------------------------------------------------
+
+#if defined(Q_OS_LINUX)
+// A private function or variable of the QtGui that is there, by its mangled name, or null.
+//
+// Looked up, because an agent linked with them does not load everywhere. The loader wants a
+// function in the version it had when the agent was linked. Qt's own installer and most
+// distributions file the private ones under Qt_6_PRIVATE_API, but openSUSE names the exact
+// release, Qt_6.6.3_PRIVATE_API, and Fedora the minor one, Qt_6.10_PRIVATE_API. Where that differs
+// the plugin is refused, and Qt says nothing. QLibrary and not dlsym(), which asks for the glibc
+// of the machine the agent was built on.
+inline QFunctionPointer privateGuiSymbol(const char *name)
+{
+    static QLibrary gui(QStringLiteral("Qt" QT_STRINGIFY(QT_VERSION_MAJOR) "Gui"),
+                        QT_VERSION_MAJOR);
+    return gui.resolve(name);
+}
+#endif
 
 // ---- window-system input -------------------------------------------------------------------
 //
@@ -224,24 +275,19 @@ struct PlatformInput
     decltype(static_cast<void (*)(QWindow *, Qt::FocusReason)>(
         &QWindowSystemInterface::handleWindowActivated<Delivery>)) activated;
 #endif
+    decltype(static_cast<QPoint (*)(const QPoint &, const QPlatformScreen *)>(
+        &QHighDpiScaling::mapPositionToNative)) toNative;
     const QElapsedTimer *clock;
 };
 
-// On Linux they are looked up by name in the QtGui that is there, because an agent linked with
-// them does not load everywhere. The loader wants a function in the version it had when the agent
-// was linked. Qt's own installer and most distributions file the private ones under
-// Qt_6_PRIVATE_API, but openSUSE names the exact release, Qt_6.6.3_PRIVATE_API, and Fedora the
-// minor one, Qt_6.10_PRIVATE_API. Where that differs the plugin is refused, and Qt says nothing.
-// QLibrary and not dlsym(), which asks for the glibc of the machine the agent was built on.
 inline const PlatformInput &platformInput()
 {
 #if defined(Q_OS_LINUX)
     static const PlatformInput input = [] {
-        QLibrary gui(QStringLiteral("Qt" QT_STRINGIFY(QT_VERSION_MAJOR) "Gui"), QT_VERSION_MAJOR);
         PlatformInput found{};
-        const auto look = [&gui](auto &function, const char *name) {
+        const auto look = [](auto &function, const char *name) {
             function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(
-                gui.resolve(name));
+                privateGuiSymbol(name));
         };
         look(found.mouse,
              "_ZN22QWindowSystemInterface16handleMouseEventINS_15DefaultDeliveryEEEbP7QWindowm"
@@ -263,6 +309,8 @@ inline const PlatformInput &platformInput()
              "_ZN22QWindowSystemInterface21handleWindowActivatedINS_15DefaultDeliveryEEEv"
 #endif
              "P7QWindowN2Qt11FocusReasonE");
+        look(found.toNative,
+             "_ZN15QHighDpiScaling19mapPositionToNativeERK6QPointPK15QPlatformScreen");
         look(found.clock, "_ZN29QWindowSystemInterfacePrivate9eventTimeE");
         return found;
     }();
@@ -276,6 +324,7 @@ inline const PlatformInput &platformInput()
 #else
                                      &Q::handleWindowActivated<D>,
 #endif
+                                     &QHighDpiScaling::mapPositionToNative,
                                      &QWindowSystemInterfacePrivate::eventTime};
 #endif
     return input;
@@ -286,7 +335,7 @@ inline bool hasPlatformInput()
 {
     const PlatformInput &input = platformInput();
     return input.mouse && input.key && input.enter && input.wheel && input.activated
-           && input.clock;
+           && input.toNative && input.clock;
 }
 
 // Milliseconds on the clock Qt stamps input with when the platform gives no time of its own.
@@ -295,13 +344,54 @@ inline qint64 inputTime()
     return platformInput().clock->elapsed();
 }
 
+// How many of the platform's pixels one of Qt's is on a screen: 1.5 at a scale of 150%.
+//
+// Not QScreen::devicePixelRatio(), which also counts what the platform scales by itself, as
+// Wayland does. Asked for a point far away, because Qt answers in whole pixels.
+inline qreal platformPixels(const QScreen *screen)
+{
+    constexpr int distance = 1 << 20;
+    if (!screen)
+        return 1;
+    const QPoint origin = screen->geometry().topLeft();
+    const QPoint native = platformInput().toNative(origin + QPoint(distance, 0), screen->handle());
+    return qreal(native.x() - origin.x()) / distance;
+}
+
+// Where in a window, and where on the screen, something happened, as the platform tells Qt: in the
+// platform's own pixels, which Qt turns into its own.
+//
+// They are the same at a scale of 100%, and for as long as nothing here ran at another one, Qt's
+// own were handed over. At 125% every click then landed a fifth of the way back to the corner of
+// its window, on whatever was there, and reported success.
+struct PlatformPosition
+{
+    QPointF local;
+    QPointF global;
+
+    PlatformPosition(const QWindow *window, const QPointF &inWindow, const QPointF &onScreen)
+    {
+        const QScreen *screen = window->screen();
+        local = inWindow * platformPixels(screen);
+        // Qt goes by the screen a position is on, which for a window that reaches into the next
+        // screen is not always the window's.
+        if (!screen || !screen->geometry().contains(onScreen.toPoint())) {
+            if (const QScreen *under = QGuiApplication::screenAt(onScreen.toPoint()))
+                screen = under;
+        }
+        const QPointF origin = screen ? screen->geometry().topLeft() : QPoint();
+        global = (onScreen - origin) * platformPixels(screen) + origin;
+    }
+};
+
 // `timestamp` is when the event happened, by inputTime(). It is what Qt tells a double click from
-// two clicks by, so it is the caller's to give.
+// two clicks by, so it is the caller's to give. Positions are Qt's own, here and below.
 inline void postMouse(QWindow *window, ulong timestamp, const QPointF &local,
                       const QPointF &global, Qt::MouseButtons buttons, Qt::MouseButton button,
                       QEvent::Type type, Qt::KeyboardModifiers mods)
 {
-    platformInput().mouse(window, timestamp, local, global, buttons, button, type, mods,
+    const PlatformPosition at(window, local, global);
+    platformInput().mouse(window, timestamp, at.local, at.global, buttons, button, type, mods,
                           Qt::MouseEventNotSynthesized);
 }
 
@@ -317,14 +407,16 @@ inline void postKey(QWindow *window, QEvent::Type type, int key, Qt::KeyboardMod
 // never entered is silently discarded -- in both delivery modes, since neither generates it.
 inline void postEnter(QWindow *window, const QPointF &local, const QPointF &global)
 {
-    platformInput().enter(window, local, global);
+    const PlatformPosition at(window, local, global);
+    platformInput().enter(window, at.local, at.global);
 }
 
 inline void postWheel(QWindow *window, const QPointF &local, const QPointF &global,
                       QPoint pixelDelta, QPoint angleDelta, Qt::KeyboardModifiers mods)
 {
-    platformInput().wheel(window, local, global, pixelDelta, angleDelta, mods, Qt::NoScrollPhase,
-                          Qt::MouseEventNotSynthesized);
+    const PlatformPosition at(window, local, global);
+    platformInput().wheel(window, at.local, at.global, pixelDelta, angleDelta, mods,
+                          Qt::NoScrollPhase, Qt::MouseEventNotSynthesized);
 }
 
 // What the platform reports when the user brings a window to the front. It is the only way an

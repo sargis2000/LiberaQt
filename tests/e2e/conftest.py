@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from liberaqt import LiberaQt, agent_build, agent_registry
+from liberaqt.errors import NotActionableError
 
 EXE = ".exe" if sys.platform == "win32" else ""
 AGENT_SOURCES = Path(__file__).resolve().parents[2] / "agent"
@@ -190,3 +191,49 @@ def widget_box(driver, qt_tool):
     main = next(w for w in app.windows if w.title.endswith("Designer"))
     yield main.locator("qdesigner_internal::WidgetBoxTreeWidget")
     app.kill()      # close() would have it keep which categories are open for its next start
+
+
+@pytest.fixture(scope="module")
+def form_designer(request, driver, qt_tool, tmp_path_factory):
+    """Designer with a copy of ``qt/form.ui`` open in it.
+
+    For one module, and closed rather than killed. A Designer that has had a form open for three
+    minutes keeps a copy of it, and until it quits by itself, every other one that starts asks
+    whether to load that: the later tests' own, and whoever uses this machine.
+
+    A module may ask Qt to scale it, by an indirect parameter: ``"1.25"`` for 125%.
+    """
+    scale = getattr(request, "param", None)
+    form = tmp_path_factory.mktemp("form") / "form.ui"
+    shutil.copy(Path(__file__).parent / "qt" / "form.ui", form)
+    app = driver.launch(str(qt_tool("designer")), args=[str(form)], timeout=90.0,
+                        env={"QT_SCALE_FACTOR": scale} if scale else None)
+    app.wait_for_idle(timeout=30.0)
+    try:
+        if scale and app.info.get("platform") == "wayland" and app.qt_version.startswith("5."):
+            pytest.skip("Qt 5 on Wayland makes the windows of a scaled application too small")
+        yield app
+    finally:
+        app.close()
+        form.unlink()   # Designer drops a file that has gone from its list of recent ones
+
+
+@pytest.fixture
+def form(form_designer):
+    """A new preview of ``qt/form.ui``, for what no program of Qt's has in a window.
+
+    A box with three states, a row that is switched off, two lists to drag between, more tabs than
+    their bar has room for, a combo box with nothing chosen. Designer shows the form itself, so they
+    are Qt's own widgets, made by Qt's own loader.
+    """
+    main = next(w for w in form_designer.windows if "Designer" in w.title)
+    preview = main.menu("Form > Preview...")
+    try:
+        preview.trigger()
+    except NotActionableError as error:
+        if "scrolled out of its menu" not in str(error):
+            raise
+        preview.trigger(mode="synthetic")   # the screen is too low: 800 pixels are 400 at 200%
+    window = form_designer.wait_for_window(title="One of each - [Preview]", timeout=20.0)
+    yield window
+    window.close()

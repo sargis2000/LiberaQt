@@ -23,7 +23,8 @@ class ObjectMap:
     """Symbolic name to selector string, so a UI change is a one-line fix.
 
     Nested YAML is flattened with dots, so ``login: {submit: ...}`` is reached as
-    ``"login.submit"``.
+    ``"login.submit"``. Every name and selector is text, the ``yes`` and ``no`` of a message box
+    included, which YAML would otherwise read as true and false.
 
     Args:
         mapping: Nested or flat name-to-selector mapping. Empty when omitted.
@@ -43,10 +44,12 @@ class ObjectMap:
                 for tests that use inline selectors.
 
         Returns:
-            The loaded map.
+            The loaded map. An entry that is not a selector does not stop it from loading;
+            :meth:`resolve` and ``liberaqt inspect --validate`` say what is wrong with it.
 
         Raises:
-            LiberaQtError: The file is missing, or PyYAML is not installed.
+            LiberaQtError: The file is missing, is not YAML, or is not a mapping of names; or
+                PyYAML is not installed.
         """
         if not path:
             return cls()
@@ -58,8 +61,24 @@ class ObjectMap:
             raise LiberaQtError(
                 "object maps need PyYAML", hint="pip install 'liberaqt[yaml]'"
             ) from exc
-        with open(path, encoding="utf-8") as fh:
-            return cls(yaml.safe_load(fh) or {})
+
+        class TextLoader(yaml.SafeLoader):
+            """Reads every scalar as text, and knows of the others only ``<<``, which merges."""
+
+            yaml_implicit_resolvers = {
+                first: [entry for entry in entries if entry[0].endswith(":merge")]
+                for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+
+        try:
+            with open(path, encoding="utf-8") as fh:
+                mapping = yaml.load(fh, Loader=TextLoader)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise LiberaQtError(f"the object map {path} cannot be read: {exc}") from exc
+        if mapping is not None and not isinstance(mapping, dict):
+            raise LiberaQtError(
+                f"the object map {path} does not map names to selectors",
+                hint="give each selector a name, as in  save: \"QPushButton#save\"")
+        return cls(mapping)
 
     def _flatten(self, mapping: dict, prefix: str) -> None:
         for key, value in mapping.items():
@@ -79,17 +98,24 @@ class ObjectMap:
             The selector string.
 
         Raises:
-            LiberaQtError: No such entry. The hint lists names sharing the same first segment,
-                which catches most typos.
+            LiberaQtError: No such entry, or one without a selector. The hint lists names sharing
+                the same first segment, which catches most typos.
         """
         try:
-            return self._flat[name]
+            selector = self._flat[name]
         except KeyError as exc:
             close = [k for k in self._flat if name.split(".")[0] in k][:5]
             raise LiberaQtError(
                 f"'{name}' is not in the object map",
                 hint=f"did you mean one of: {close}" if close else "check objects.yaml",
             ) from exc
+        if not isinstance(selector, str) or not selector.strip():
+            raise LiberaQtError(
+                f"'{name}' in the object map is "
+                f"{repr(selector) if selector else 'empty'}, not a selector",
+                hint="put the selector in quotes: without them, YAML reads  #name  as a comment "
+                     "and  [text='OK']  as a list")
+        return selector
 
     def __len__(self) -> int:
         return len(self._flat)

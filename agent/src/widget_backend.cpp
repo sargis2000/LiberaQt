@@ -25,6 +25,7 @@
 #include <QComboBox>
 #include <QDockWidget>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QMainWindow>
 #include <QRadioButton>
 #include <QStyleOptionButton>
@@ -35,11 +36,14 @@
 #include <QMetaProperty>
 #include <QScrollArea>
 #include <QStyle>
+#include <QStyleOptionComboBox>
 #include <QStyleOptionGroupBox>
 #include <QStyleOptionSpinBox>
 #include <QStyleOptionViewItem>
 #include <QTabBar>
+#include <QTableView>
 #include <QTabWidget>
+#include <QTreeView>
 #include <QGuiApplication>
 #include <QRect>
 #include <QPoint>
@@ -54,6 +58,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <optional>
 
 namespace liberaqt {
 
@@ -95,7 +100,8 @@ QVariantList WidgetBackend::listWindows(ObjectRegistry &registry)
     return out;
 }
 
-QVariant WidgetBackend::synthetic(QObject *object, const QString &name, const QVariantList &)
+QVariant WidgetBackend::synthetic(QObject *object, const QString &name, const QString &handle,
+                                  const ObjectRegistry &registry)
 {
     QVariantMap out;
     out.insert(QStringLiteral("value"), QVariant());
@@ -125,16 +131,29 @@ QVariant WidgetBackend::synthetic(QObject *object, const QString &name, const QV
                                QStringLiteral("%1 is not a widget, so it cannot be scrolled to")
                                    .arg(QString::fromUtf8(object->metaObject()->className())));
         }
-        // Every scroll area on the way up gets asked, innermost first, because the target can be
-        // nested -- a field inside a form inside a scrolled page. Item-view *cells* never come
-        // through here: their locators carry composite handles, and every cell interaction
-        // scrolls its view itself (widget.item_rect, interactionPointFor).
+        // A row or a cell is scrolled to within its view first, and from there on it is that part
+        // of the view which has to show.
         bool scrolled = false;
+        QRect part;
+        if (ItemHandles::isItem(handle)) {
+            part = shownItem(object, handle, registry);
+            part.moveTopLeft(qobject_cast<QAbstractItemView *>(object)->viewport()->mapTo(
+                widget, part.topLeft()));
+            scrolled = true;
+        }
+        // Every scroll area on the way up gets asked, innermost first, because the target can be
+        // nested -- a field inside a form inside a scrolled page.
         bool sawForeignArea = false;
         for (QWidget *parent = widget->parentWidget(); parent;
              parent = parent->parentWidget()) {
             if (auto *area = qobject_cast<QScrollArea *>(parent)) {
-                area->ensureWidgetVisible(widget);
+                if (part.isEmpty()) {
+                    area->ensureWidgetVisible(widget);
+                } else {
+                    const QPoint middle = widget->mapTo(area->widget(), part.center());
+                    area->ensureVisible(middle.x(), middle.y(), part.width() / 2,
+                                        part.height() / 2);
+                }
                 scrolled = true;
             } else if (qobject_cast<QAbstractScrollArea *>(parent)) {
                 sawForeignArea = true;
@@ -155,29 +174,51 @@ QVariant WidgetBackend::synthetic(QObject *object, const QString &name, const QV
 }
 
 namespace {
-// Defined with the other item-view helpers, below.
-QModelIndex scopeOf(const ObjectRegistry &registry, const QString &handle);
-} // namespace
 
-QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle,
-                                     const ObjectRegistry &registry, int maxRows)
+// Whether a parameter was given. The client sends the ones it leaves out as null.
+bool given(const QVariant &param)
+{
+    return param.isValid() && !param.isNull();
+}
+
+QAbstractItemView *asView(QObject *object)
 {
     auto *view = qobject_cast<QAbstractItemView *>(object);
     if (!view) {
         throw CommandError(ErrorCode::Unsupported,
-                           QStringLiteral("%1 is not a model-backed item view")
+                           QStringLiteral("%1 is not an item view")
                                .arg(QString::fromUtf8(object->metaObject()->className())));
     }
-    QAbstractItemModel *model = view->model();
-    if (!model)
+    if (!view->model())
         throw CommandError(ErrorCode::Unsupported, QStringLiteral("the view has no model"));
+    return view;
+}
 
-    const int columns = model->columnCount();
-    QStringList headers;
-    headers.reserve(columns);
+// What a command looks beneath: a row, when the call was chained off one -- the children of
+// `view.item("Arithmetic")` are what its to_records() reads -- or else what the view shows, which
+// need not be all of its model (see ItemHandles).
+QModelIndex scopeOf(const QAbstractItemView *view, const QString &handle,
+                    const ObjectRegistry &registry)
+{
+    // Children hang off column 0, whichever cell of the row the handle names.
+    return ItemHandles::isItem(handle) ? registry.item(handle).siblingAtColumn(0)
+                                       : view->rootIndex();
+}
+
+// What the columns of a view are called: by their captions, or by their zero-based numbers where
+// they have none. Each name stands for one column. Where several have the same caption the first
+// keeps it, and each later one gets its number too, as in "Name [2]": under one name, a record
+// had only the last of them.
+QStringList columnNames(const QAbstractItemView *view)
+{
+    const QAbstractItemModel *model = view->model();
+    const int columns = model->columnCount(view->rootIndex());
+    QStringList names;
+    names.reserve(columns);
+    QSet<QString> taken;
     for (int c = 0; c < columns; ++c) {
         const QVariant raw = model->headerData(c, Qt::Horizontal, Qt::DisplayRole);
-        QString header = raw.toString();
+        QString name = raw.toString();
         // QAbstractItemModel's *default* headerData returns the 1-based section number as an
         // int, so a model that sets no headers -- most QListViews, any bare QStandardItemModel
         // -- yields "1", "2", ... That is never what a caller means by a column key, it is
@@ -185,13 +226,27 @@ QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle,
         // column), which is 0-based. The int type is what distinguishes Qt's default from a
         // model that genuinely captions a column "1".
         const bool qtDefault = raw.userType() == QMetaType::Int && raw.toInt() == c + 1;
-        if (header.isEmpty() || qtDefault)
-            header = QString::number(c);
-        headers.append(header);
+        if (name.isEmpty() || qtDefault)
+            name = QString::number(c);
+        while (taken.contains(name))
+            name = QStringLiteral("%1 [%2]").arg(name, QString::number(c));
+        taken.insert(name);
+        names.append(name);
     }
+    return names;
+}
 
-    const QModelIndex parent = scopeOf(registry, handle);
-    if (parent.isValid() && model->canFetchMore(parent))
+} // namespace
+
+QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle,
+                                     const ObjectRegistry &registry, int maxRows)
+{
+    const QAbstractItemView *view = asView(object);
+    QAbstractItemModel *model = view->model();
+    const QStringList headers = columnNames(view);
+    const QModelIndex parent = scopeOf(view, handle, registry);
+    // The view has seen to the rows it shows, but not to those beneath a row it has not opened.
+    if (ItemHandles::isItem(handle) && model->canFetchMore(parent))
         model->fetchMore(parent);
     int rowCount = model->rowCount(parent);
     if (maxRows >= 0 && maxRows < rowCount)
@@ -200,9 +255,12 @@ QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle,
     QVariantList rows;
     for (int r = 0; r < rowCount; ++r) {
         QVariantMap row;
-        for (int c = 0; c < columns; ++c) {
-            const QModelIndex cell = model->index(r, c, parent);
-            row.insert(headers.at(c), ValueCodec::encode(model->data(cell, Qt::DisplayRole)));
+        for (int c = 0; c < headers.size(); ++c) {
+            // Beneath a row there can be fewer columns than the view has.
+            const QVariant value = model->hasIndex(r, c, parent)
+                                       ? model->index(r, c, parent).data(Qt::DisplayRole)
+                                       : QVariant();
+            row.insert(headers.at(c), ValueCodec::encode(value));
         }
         rows.append(row);
     }
@@ -212,6 +270,17 @@ QVariantMap WidgetBackend::modelData(QObject *object, const QString &handle,
     out.insert(QStringLiteral("headers"), QVariant(headers));
     return out;
 }
+
+namespace {
+
+void insertCheckState(QVariantMap &info, Qt::CheckState state)
+{
+    info.insert(QStringLiteral("checked"), state == Qt::Checked);
+    if (state == Qt::PartiallyChecked)
+        info.insert(QStringLiteral("partially_checked"), true);
+}
+
+} // namespace
 
 QVariantMap WidgetBackend::describe(QObject *object, ObjectRegistry &registry)
 {
@@ -252,9 +321,8 @@ QVariantMap WidgetBackend::describe(QObject *object, ObjectRegistry &registry)
         info.insert(QStringLiteral("enabled"), object->property("enabled"));
     }
 
-    const QVariant checked = object->property("checked");
-    if (checked.isValid())
-        info.insert(QStringLiteral("checked"), checked.toBool());
+    if (const auto state = SelectorEngine::checkState(object))
+        insertCheckState(info, *state);
     const QVariant value = object->property("value");
     if (value.isValid())
         info.insert(QStringLiteral("value"), value);
@@ -290,9 +358,130 @@ QString outsideWindowProblem(QWidget *widget)
                           "(is it in a dock whose tab is not current?)");
 }
 
+// The part of `rect`, given in the coordinates of `widget`, that is left once everything it is
+// drawn inside has cut it down, in the window's coordinates. Empty when nothing is left, and
+// `cutBy` is then the ancestor that took the last of it.
+QRect shownPart(QWidget *widget, QRect rect, QWidget **cutBy)
+{
+    QWidget *at = widget;
+    rect &= at->rect();
+    while (!rect.isEmpty() && !at->isWindow() && at->parentWidget()) {
+        rect.translate(at->pos());
+        at = at->parentWidget();
+        rect &= at->rect();
+    }
+    *cutBy = at;
+    return rect;
+}
+
+// Why nothing of a widget that answers isVisible() shows, given what shownPart() found.
+QString nothingShowsProblem(QWidget *widget, QWidget *cutBy)
+{
+    if (cutBy->isWindow())
+        return outsideWindowProblem(widget);
+    auto *area = qobject_cast<QAbstractScrollArea *>(cutBy->parentWidget());
+    if (area && area->viewport() == cutBy) {
+        const QString hint = qobject_cast<QScrollArea *>(area)
+                                 ? QStringLiteral("; scroll_into_view() brings it back")
+                                 : QString();
+        return QStringLiteral("the widget is scrolled out of view in %1%2")
+            .arg(describeCulprit(area), hint);
+    }
+    return QStringLiteral("the widget lies outside %1, which it is drawn in")
+        .arg(describeCulprit(cutBy));
+}
+
+// The modal dialog that keeps input from a widget, or nothing.
+//
+// A modal dialog disables input to every other window, and Qt drops native events aimed past it.
+// Reporting which dialog beats reporting nothing while the click quietly vanishes: an unexpected
+// modal is Libero's favourite failure mode.
+//
+// ...unless the target is inside the active popup. Qt routes input to a popup ahead of everything
+// else, which is exactly how a combo box list or a completer dropdown stays usable while a modal
+// dialog is up. Found on Libero: the Import Files dialog is modal and its completer dropdown is a
+// separate top-level popup, so the test below called a dropdown entry unreachable when a user can
+// plainly click it.
+QString modalProblem(const QWidget *widget)
+{
+    const QWidget *popup = QApplication::activePopupWidget();
+    if (popup && (popup == widget || popup == widget->window() || popup->isAncestorOf(widget)))
+        return {};
+    const QWidget *modal = QApplication::activeModalWidget();
+    if (!modal || !WidgetBackend::isBehindModal(widget->window()->windowHandle()))
+        return {};
+    const QString title = modal->windowTitle();
+    return QStringLiteral("input is blocked by the modal dialog %1 (%2)")
+        .arg(title.isEmpty() ? QStringLiteral("<untitled>") : QStringLiteral("'%1'").arg(title),
+             describeCulprit(modal));
+}
+
 } // namespace
 
-QString WidgetBackend::actionabilityProblem(QObject *object, const QString &handle,
+bool WidgetBackend::isBehindModal(const QWindow *window)
+{
+    const QWindow *modal = QGuiApplication::modalWindow();
+    return modal && window && modal != window
+           && !modal->isAncestorOf(window, QWindow::IncludeTransients);
+}
+
+namespace {
+
+// The widget that would receive a click at a point of another one instead of it, or none.
+const QWidget *coverOf(const QWidget *widget, const QPoint &point)
+{
+    // Same-window only, which is the deliberate limit: childAt() is pure widget-tree arithmetic,
+    // whereas asking the window system drags every OTHER application's windows into the answer --
+    // and an application under test is routinely covered by a terminal without being any less
+    // drivable.
+    const QWidget *top = widget->window();
+    const QWidget *hit = top->childAt(widget->mapTo(top, point));
+    if (!hit || hit == widget || widget->isAncestorOf(hit) || hit->isAncestorOf(widget))
+        return nullptr;
+    return hit;
+}
+
+} // namespace
+
+QString WidgetBackend::reachProblem(QWidget *widget, const QPoint &point)
+{
+    if (!widget->rect().contains(point)) {
+        return QStringLiteral("the point (%1, %2) is outside the widget, which is %3 x %4")
+            .arg(point.x()).arg(point.y()).arg(widget->width()).arg(widget->height());
+    }
+    QWidget *cutBy = nullptr;
+    if (shownPart(widget, QRect(point, QSize(1, 1)), &cutBy).isEmpty())
+        return nothingShowsProblem(widget, cutBy);
+    const QWidget *cover = coverOf(widget, point);
+    return cover ? QStringLiteral("the widget's interaction point is covered by %1")
+                       .arg(describeCulprit(cover))
+                 : QString();
+}
+
+QString WidgetBackend::dropProblem(QWidget *widget, const QPoint &point, const QWidget *dragged)
+{
+    if (!widget->isVisible())
+        return QStringLiteral("it is hidden");
+    const QString blocked = modalProblem(widget);
+    if (!blocked.isEmpty())
+        return blocked;
+    const QWidget *cover = widget->rect().contains(point) ? coverOf(widget, point) : nullptr;
+    if (cover && (cover == dragged || dragged->isAncestorOf(cover)))
+        return {};
+    return reachProblem(widget, point);
+}
+
+QString WidgetBackend::clickProblem(QWidget *widget, const QPoint &point)
+{
+    if (!widget->isVisible())
+        return QStringLiteral("it is hidden");
+    if (!widget->isEnabled())
+        return QStringLiteral("it is disabled");
+    const QString blocked = modalProblem(widget);
+    return blocked.isEmpty() ? reachProblem(widget, point) : blocked;
+}
+
+QString WidgetBackend::actionabilityProblem(QObject *object, const QVariantMap &params,
                                             const ObjectRegistry &registry, bool nativeInput)
 {
     auto *widget = qobject_cast<QWidget *>(object);
@@ -318,51 +507,10 @@ QString WidgetBackend::actionabilityProblem(QObject *object, const QString &hand
     if (!nativeInput)
         return {};
 
-    // A modal dialog disables input to every other window, and Qt drops native events aimed
-    // past it. Reporting which dialog beats reporting nothing while the click quietly vanishes:
-    // an unexpected modal is Libero's favourite failure mode.
-    // ...unless the target is inside the active popup. Qt routes input to a popup ahead of
-    // everything else, which is exactly how a combo box list or a completer dropdown stays
-    // usable while a modal dialog is up. Found on Libero: the Import Files dialog is modal and
-    // its completer dropdown is a separate top-level popup, so the test below called a dropdown
-    // entry unreachable when a user can plainly click it.
-    QWidget *activePopup = QApplication::activePopupWidget();
-    const bool insidePopup = activePopup
-                             && (activePopup == widget || activePopup == widget->window()
-                                 || activePopup->isAncestorOf(widget));
-
-    if (QWidget *modal = insidePopup ? nullptr : QApplication::activeModalWidget()) {
-        if (modal->window() != widget->window() && !modal->isAncestorOf(widget)) {
-            const QString title = modal->windowTitle();
-            return QStringLiteral("input is blocked by the modal dialog %1 (%2)")
-                .arg(title.isEmpty() ? QStringLiteral("<untitled>")
-                                     : QStringLiteral("'%1'").arg(title),
-                     describeCulprit(modal));
-        }
-    }
-
-    // Where the click will go: for a row or a cell that is on the item, not on the view's centre.
-    QPoint point;
-    if (!interactionPointFor(object, handle, registry, {}, &point))
-        return {};
-    QWidget *top = widget->window();
-    const QPoint inWindow = widget->mapTo(top, point);
-
-    if (!top->rect().contains(inWindow))
-        return outsideWindowProblem(widget);
-
-    // Who would really receive a click at the interaction point. Same-window only, which is the
-    // deliberate limit: childAt() is pure widget-tree arithmetic, whereas asking the window
-    // system drags every OTHER application's windows into the answer -- and an application
-    // under test is routinely covered by a terminal without being any less drivable.
-    QWidget *hit = top->childAt(inWindow);
-    if (!hit)
-        hit = top;
-    if (hit != widget && !widget->isAncestorOf(hit) && !hit->isAncestorOf(widget))
-        return QStringLiteral("the widget's interaction point is covered by %1")
-            .arg(describeCulprit(hit));
-
-    return {};
+    // The dialog first: working out where an item is scrolls its view, which a user could not do.
+    const QString blocked = modalProblem(widget);
+    return blocked.isEmpty() ? reachProblem(widget, inputPoint(widget, params, registry))
+                             : blocked;
 }
 
 bool WidgetBackend::interactionPoint(QObject *object, QPoint *out)
@@ -551,42 +699,42 @@ QVariantMap WidgetBackend::dumpTree(QObject *root, const QString &handle,
 
 namespace {
 
-QAbstractItemView *asView(QObject *object)
+// Resolves a column given either a number or a header caption, which is how tests usually think
+// of one ("the Part Number column", not "column 17"). A caption that is a number, as a year is,
+// has to come as a string and is never taken for a position.
+int columnFor(const QAbstractItemView *view, const QVariant &column)
 {
-    auto *view = qobject_cast<QAbstractItemView *>(object);
-    if (!view) {
-        throw CommandError(ErrorCode::Unsupported,
-                           QStringLiteral("%1 is not an item view")
-                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    if (!given(column))
+        return 0;
+    if (column.userType() == QMetaType::QString) {
+        const QStringList names = columnNames(view);
+        const int named = names.indexOf(column.toString());
+        if (named < 0) {
+            throw CommandError(ErrorCode::NotFound,
+                               QStringLiteral("no column headed '%1'; there is: %2")
+                                   .arg(column.toString(), names.join(QStringLiteral(", "))));
+        }
+        return named;
     }
-    return view;
+    // Unchecked, model->index(r, 99) is simply invalid and data() on it is empty, so
+    // cell(0, 99).text answered "" forever -- a test that keeps passing after the column
+    // it names has gone. The row path already reports this properly; mirror it.
+    const int index = column.toInt();
+    const int columns = view->model()->columnCount(view->rootIndex());
+    if (index < 0 || index >= columns) {
+        throw CommandError(ErrorCode::NotFound,
+                           QStringLiteral("column %1 is out of range; the view has %2")
+                               .arg(index).arg(columns));
+    }
+    return index;
 }
 
-// Resolves a column given either an index or a header caption, which is how tests usually think
-// of one ("the Part Number column", not "column 17").
-int columnFor(QAbstractItemModel *model, const QVariant &column)
+// Whether a command that only reads an item is to scroll to it, which opens the branch it is in
+// as well. Looking a row up did, so reading a tree changed it. A client older than this parameter
+// counts on it.
+bool revealed(const QVariantMap &params)
 {
-    if (!column.isValid() || column.isNull())
-        return 0;
-    bool numeric = false;
-    const int index = column.toInt(&numeric);
-    if (numeric) {
-        // Unchecked, model->index(r, 99) is simply invalid and data() on it is empty, so
-        // cell(0, 99).text answered "" forever -- a test that keeps passing after the column
-        // it names has gone. The row path already reports this properly; mirror it.
-        if (index < 0 || index >= model->columnCount()) {
-            throw CommandError(ErrorCode::NotFound,
-                               QStringLiteral("column %1 is out of range; the view has %2")
-                                   .arg(index).arg(model->columnCount()));
-        }
-        return index;
-    }
-    const QString caption = column.toString();
-    for (int c = 0; c < model->columnCount(); ++c) {
-        if (model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString() == caption)
-            return c;
-    }
-    throw CommandError(ErrorCode::NotFound, QStringLiteral("no column headed '%1'").arg(caption));
+    return params.value(QStringLiteral("reveal"), true).toBool();
 }
 
 // row(has_text=) means containing; item(text) and select_item(text=) mean exactly.
@@ -598,51 +746,41 @@ bool wantsContaining(const QVariantMap &params)
 QModelIndex findIndex(QAbstractItemView *view, const QVariantMap &params,
                       const ObjectRegistry &registry)
 {
-    QAbstractItemModel *model = view->model();
-    if (!model)
-        throw CommandError(ErrorCode::Unsupported, QStringLiteral("the view has no model"));
-
+    const QString handle = params.value(QStringLiteral("handle")).toString();
     const QVariant text = params.value(QStringLiteral("text"));
     const QVariant row = params.value(QStringLiteral("row"));
-    const int column = columnFor(model, params.value(QStringLiteral("column")));
-    const QModelIndex parent =
-        scopeOf(registry, params.value(QStringLiteral("handle")).toString());
-    if (parent.isValid() && model->canFetchMore(parent))
-        model->fetchMore(parent);
-    const QString within =
-        parent.isValid() ? QStringLiteral("that row") : QStringLiteral("the view");
+    const int column = columnFor(view, params.value(QStringLiteral("column")));
+    const bool inRow = ItemHandles::isItem(handle);
+    const QString within = inRow ? QStringLiteral("that row") : QStringLiteral("the view");
 
-    if (text.isValid() && !text.isNull()) {
-        const QString wanted = text.toString();
-        const QModelIndex found =
-            ItemHandles::search(model, parent, wanted, wantsContaining(params));
-        if (found.isValid())
-            return found;
-        throw CommandError(ErrorCode::NotFound,
-                           QStringLiteral("no item in %1 reads '%2'").arg(within, wanted));
+    if (given(text)) {
+        QString why;
+        const QModelIndex found = registry.items().search(view, handle, text.toString(),
+                                                          wantsContaining(params), within, &why);
+        if (!found.isValid())
+            throw CommandError(ErrorCode::NotFound, why);
+        return found;
     }
-
-    if (row.isValid() && !row.isNull()) {
-        const int r = row.toInt();
-        if (r < 0 || r >= model->rowCount(parent)) {
-            throw CommandError(ErrorCode::NotFound,
-                               QStringLiteral("row %1 is out of range; %2 has %3")
-                                   .arg(r).arg(within).arg(model->rowCount(parent)));
+    if (given(row)) {
+        QAbstractItemModel *model = view->model();
+        const QModelIndex parent = scopeOf(view, handle, registry);
+        ItemSearch::loadUpTo(model, parent, row.toInt());
+        if (!model->hasIndex(row.toInt(), column, parent)) {
+            throw CommandError(
+                ErrorCode::NotFound,
+                ItemHandles::outOfRange(model, row.toInt(), column, parent, within));
         }
-        return model->index(r, column, parent);
+        return model->index(row.toInt(), column, parent);
     }
+    const bool columnAlone = given(params.value(QStringLiteral("column")));
+    if (inRow && columnAlone)
+        return registry.item(ItemHandles::cellOf(handle, column));
 
     throw CommandError(ErrorCode::InvalidParams,
-                       QStringLiteral("give either 'text' or 'row' to identify an item"));
-}
-
-// The index a lookup works beneath: the root for a view's own handle, or the row an item's handle
-// names when the call was chained off a row -- `view.item("Arithmetic").to_records()` reads that
-// row's children. Chaining used to ignore the row and answer for the whole view.
-QModelIndex scopeOf(const ObjectRegistry &registry, const QString &handle)
-{
-    // Children hang off column 0, whichever cell of the row the handle names.
-    return registry.item(handle).siblingAtColumn(0);
+                       columnAlone
+                           ? QStringLiteral("a column alone is a cell of one row, so ask a row for "
+                                            "it, or give the row as well")
+                           : QStringLiteral("give either 'text' or 'row' to identify an item"));
 }
 
 // Where an item is drawn, in the coordinates of its view's viewport.
@@ -669,13 +807,11 @@ void scrollIntoView(QAbstractItemView *view, const QModelIndex &index)
         view->scrollTo(index, QAbstractItemView::PositionAtBottom);
 }
 
-// The middle of what shows of an item, since the middle of one wider than its view lies outside
-// it. False when nothing does.
-bool middleOfShown(const QAbstractItemView *view, const QRect &item, QPoint *out)
+// What shows of an item. Its middle is where to click, since the middle of an item that is wider
+// than its view lies outside the view.
+QRect shownOf(const QAbstractItemView *view, const QRect &item)
 {
-    const QRect shown = item & view->viewport()->rect();
-    *out = shown.center();
-    return !shown.isEmpty();
+    return item & view->viewport()->rect();
 }
 
 // Scrolls an item into view, unless told not to, and says where it is. Both rects are empty when
@@ -683,8 +819,8 @@ bool middleOfShown(const QAbstractItemView *view, const QRect &item, QPoint *out
 ItemPlace placeOf(QAbstractItemView *view, const QModelIndex &index, bool wholeRow,
                   bool scroll = true)
 {
-    // Scrolling first is not optional for input: visualRect() of an off-screen row is empty, so a
-    // click computed from it would land on whatever happens to occupy that corner of the viewport.
+    // Scrolling first is not optional for input: an off-screen row has no point in the viewport to
+    // click, and one in a closed branch has no rect at all until scrolling opens the branch.
     const auto reveal = [view, scroll](const QModelIndex &cell) {
         if (scroll)
             scrollIntoView(view, cell);
@@ -737,8 +873,8 @@ QPoint pointToClick(const QAbstractItemView *view, const ItemPlace &place)
 {
     if (place.whole.isEmpty())
         throw noPlaceError();
-    QPoint point;
-    if (!middleOfShown(view, place.cell, &point)) {
+    const QRect shown = shownOf(view, place.cell);
+    if (shown.isEmpty()) {
         const QSize size = view->viewport()->size();
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("nothing of the item shows: it is at (%1, %2), and its "
@@ -746,15 +882,15 @@ QPoint pointToClick(const QAbstractItemView *view, const ItemPlace &place)
                                .arg(place.cell.x()).arg(place.cell.y())
                                .arg(size.width()).arg(size.height()));
     }
-    return point;
+    return shown.center();
 }
 
 } // namespace
 
-bool WidgetBackend::itemPoint(QAbstractItemView *view, const QModelIndex &index, QPoint *out)
+QRect WidgetBackend::revealItem(QAbstractItemView *view, const QModelIndex &index)
 {
     scrollIntoView(view, index);
-    return middleOfShown(view, view->visualRect(index), out);
+    return shownOf(view, view->visualRect(index));
 }
 
 QVariantMap WidgetBackend::itemRect(QObject *object, const QVariantMap &params,
@@ -767,15 +903,16 @@ QVariantMap WidgetBackend::itemRect(QObject *object, const QVariantMap &params,
     // by its text, a row at a position, or -- given a column -- one cell.
     const QString scope = params.value(QStringLiteral("handle")).toString();
     const QVariant text = params.value(QStringLiteral("text"));
-    const QVariant column = params.value(QStringLiteral("column"));
+    const QVariant row = params.value(QStringLiteral("row"));
+    const bool wholeRow = !given(params.value(QStringLiteral("column")));
     QString handle;
-    if (text.isValid() && !text.isNull()) {
+    if (given(text))
         handle = registry.items().withText(scope, text.toString(), wantsContaining(params), index);
-    } else {
-        const bool wholeRow = !column.isValid() || column.isNull();
+    else if (given(row))
         handle = ItemHandles::at(scope, index.row(), wholeRow ? -1 : index.column());
-    }
-    const QRect rect = placeOf(view, index, ItemHandles::isRow(handle)).whole;
+    else
+        handle = ItemHandles::cellOf(scope, index.column());
+    const QRect rect = placeOf(view, index, ItemHandles::isRow(handle), revealed(params)).whole;
 
     QVariantMap out;
     out.insert(QStringLiteral("handle"), handle);
@@ -787,11 +924,32 @@ QVariantMap WidgetBackend::itemRect(QObject *object, const QVariantMap &params,
     return out;
 }
 
+QPoint WidgetBackend::inputPoint(QWidget *widget, const QVariantMap &params,
+                                 const ObjectRegistry &registry)
+{
+    const QVariant pos = params.value(QStringLiteral("pos"));
+    const QString part = params.value(QStringLiteral("part")).toString();
+    QPoint point;
+    if (!part.isEmpty() && !given(pos)) {
+        if (!partPoint(widget, part, &point)) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("%1 has no clickable part '%2'")
+                                   .arg(QString::fromUtf8(widget->metaObject()->className()),
+                                        part));
+        }
+    } else if (!interactionPointFor(widget, params.value(QStringLiteral("handle")).toString(),
+                                    registry, pos, &point)) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("cannot compute an interaction point"));
+    }
+    return point;
+}
+
 bool WidgetBackend::interactionPointFor(QObject *object, const QString &handle,
                                         const ObjectRegistry &registry, const QVariant &pos,
                                         QPoint *out)
 {
-    const bool named = pos.isValid() && !pos.isNull();
+    const bool named = given(pos);
     const QVariantList xy = pos.toList();
     const QPoint offset(xy.value(0).toInt(), xy.value(1).toInt());
 
@@ -811,7 +969,7 @@ bool WidgetBackend::interactionPointFor(QObject *object, const QString &handle,
         throw noPlaceError();
     const QPoint point =
         named ? place.whole.topLeft() + offset : pointToClick(view, place);
-    if (!(place.whole & view->viewport()->rect()).contains(point)) {
+    if (!shownOf(view, place.whole).contains(point)) {
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("the item does not show at (%1, %2) from its corner; it "
                                           "is %3 x %4")
@@ -833,19 +991,17 @@ bool WidgetBackend::pointWithoutScrolling(QObject *object, const QString &handle
         return interactionPoint(object, out);
     QAbstractItemView *view = asView(object);
     const ItemPlace place = placeOf(view, index, ItemHandles::isRow(handle), false);
-    QPoint point;
-    const bool shows = middleOfShown(view, place.cell, &point);
-    *out = view->viewport()->mapTo(view, point);
-    return shows;
+    const QRect shown = shownOf(view, place.cell);
+    *out = view->viewport()->mapTo(view, shown.center());
+    return !shown.isEmpty();
 }
 
 QRect WidgetBackend::shownItem(QObject *object, const QString &handle,
                                const ObjectRegistry &registry)
 {
     QAbstractItemView *view = asView(object);
-    const QRect whole =
-        placeOf(view, registry.item(handle), ItemHandles::isRow(handle)).whole;
-    const QRect shown = whole & view->viewport()->rect();
+    const QRect shown =
+        shownOf(view, placeOf(view, registry.item(handle), ItemHandles::isRow(handle)).whole);
     if (shown.isEmpty())
         throw noPlaceError();
     return shown;
@@ -942,38 +1098,6 @@ QVariantMap WidgetBackend::accessibleTree(QObject *object, int depth)
     return out;
 }
 
-namespace {
-
-// The part of `rect`, given in the coordinates of `widget`, that is left once everything it is
-// drawn inside has cut it down, in the window's coordinates. Empty when nothing is left, and
-// `cutBy` is then the ancestor that took the last of it.
-QRect shownPart(QWidget *widget, QRect rect, QWidget **cutBy)
-{
-    QWidget *at = widget;
-    rect &= at->rect();
-    while (!rect.isEmpty() && !at->isWindow() && at->parentWidget()) {
-        rect.translate(at->pos());
-        at = at->parentWidget();
-        rect &= at->rect();
-    }
-    *cutBy = at;
-    return rect;
-}
-
-// Why nothing of a widget that answers isVisible() shows, given what shownPart() found.
-QString nothingShowsProblem(QWidget *widget, QWidget *cutBy)
-{
-    if (cutBy->isWindow())
-        return outsideWindowProblem(widget);
-    auto *area = qobject_cast<QAbstractScrollArea *>(cutBy->parentWidget());
-    if (area && area->viewport() == cutBy)
-        return QStringLiteral("the widget is scrolled out of view in %1").arg(describeCulprit(area));
-    return QStringLiteral("the widget lies outside %1, which it is drawn in")
-        .arg(describeCulprit(cutBy));
-}
-
-} // namespace
-
 QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle,
                                      const ObjectRegistry &registry, QWidget **topLevel)
 {
@@ -1016,15 +1140,16 @@ QRect WidgetBackend::highlightTarget(QObject *object, const QString &handle,
     return shown;
 }
 
-QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,
+QVariantMap WidgetBackend::describeItem(QObject *object, const QVariantMap &params,
                                         ObjectRegistry &registry)
 {
+    const QString handle = params.value(QStringLiteral("handle")).toString();
     const QModelIndex index = registry.item(handle);
     if (!index.isValid())
         return describe(object, registry);
 
     QAbstractItemView *view = asView(object);
-    const QRect rect = placeOf(view, index, ItemHandles::isRow(handle)).whole;
+    const QRect rect = placeOf(view, index, ItemHandles::isRow(handle), revealed(params)).whole;
 
     QVariantMap info;
     info.insert(QStringLiteral("handle"), handle);
@@ -1035,14 +1160,14 @@ QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,
     info.insert(QStringLiteral("column"), index.column());
     info.insert(QStringLiteral("geometry"),
                 QVariantList{rect.x(), rect.y(), rect.width(), rect.height()});
-    // An item counts as visible only when the view is showing and it is inside the viewport.
-    info.insert(QStringLiteral("visible"),
-                view->isVisible() && view->viewport()->rect().intersects(rect));
+    // Hidden, its column hidden, or in a closed branch, it has no place in the view. One that is
+    // only scrolled away has, and is as visible as a widget that is.
+    info.insert(QStringLiteral("visible"), view->isVisible() && !rect.isEmpty());
     info.insert(QStringLiteral("enabled"),
                 view->isEnabled() && index.flags().testFlag(Qt::ItemIsEnabled));
     const QVariant check = index.data(Qt::CheckStateRole);
     if (check.isValid())
-        info.insert(QStringLiteral("checked"), check.toInt() == Qt::Checked);
+        insertCheckState(info, static_cast<Qt::CheckState>(check.toInt()));
     // From the item's own corner, which is where a click's position is counted from.
     const QRect box = tickBoxOf(view, index);
     if (!box.isEmpty()) {
@@ -1054,8 +1179,19 @@ QVariantMap WidgetBackend::describeItem(QObject *object, const QString &handle,
 
 int WidgetBackend::comboEntry(QComboBox *combo, const QVariantMap &params)
 {
+    // Clicked, a disabled entry leaves the popup open and the combo box as it was.
+    const auto enabled = [combo](int entry) {
+        const QModelIndex index =
+            combo->model()->index(entry, combo->modelColumn(), combo->rootModelIndex());
+        if (!index.flags().testFlag(Qt::ItemIsEnabled)) {
+            throw CommandError(ErrorCode::NotActionable,
+                               QStringLiteral("the entry '%1' is disabled")
+                                   .arg(combo->itemText(entry)));
+        }
+        return entry;
+    };
     const QVariant text = params.value(QStringLiteral("text"));
-    if (text.isValid() && !text.isNull()) {
+    if (given(text)) {
         const int target = combo->findText(text.toString());
         if (target < 0) {
             QStringList available;
@@ -1068,18 +1204,25 @@ int WidgetBackend::comboEntry(QComboBox *combo, const QVariantMap &params)
             throw CommandError(ErrorCode::NotFound,
                                QStringLiteral("no entry '%1'; %2").arg(text.toString(), there));
         }
-        return target;
+        return enabled(target);
     }
     const QVariant index = params.value(QStringLiteral("index"));
-    const int target = index.isValid() && !index.isNull()
-                           ? index.toInt()
-                           : params.value(QStringLiteral("row"), -1).toInt();
+    const int target = given(index) ? index.toInt()
+                                    : params.value(QStringLiteral("row"), -1).toInt();
     if (target < 0 || target >= combo->count()) {
         throw CommandError(ErrorCode::NotFound,
                            QStringLiteral("entry %1 is out of range; there are %2")
                                .arg(target).arg(combo->count()));
     }
-    return target;
+    return enabled(target);
+}
+
+void WidgetBackend::requireEnabledItem(const QModelIndex &item)
+{
+    if (item.isValid() && !item.flags().testFlag(Qt::ItemIsEnabled)) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("the item at row %1 is disabled").arg(item.row()));
+    }
 }
 
 QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params,
@@ -1089,13 +1232,9 @@ QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params
     // because their view only exists while the popup is open.
     QAbstractItemView *view = asView(object);
     const QModelIndex index = findIndex(view, params, registry);
-    if (!index.flags().testFlag(Qt::ItemIsEnabled)) {
-        throw CommandError(ErrorCode::NotActionable,
-                           QStringLiteral("the item at row %1 is disabled").arg(index.row()));
-    }
+    requireEnabledItem(index);
 
-    const QVariant column = params.value(QStringLiteral("column"));
-    const ItemPlace place = placeOf(view, index, !column.isValid() || column.isNull());
+    const ItemPlace place = placeOf(view, index, !given(params.value(QStringLiteral("column"))));
     if (InputSynth::modeOf(params) == InputSynth::Mode::Native) {
         // Selecting is what happens when a user clicks the item, so that is what this does --
         // which selection the click produces (row, cell, toggle) is the view's own policy,
@@ -1113,6 +1252,64 @@ QVariantMap WidgetBackend::selectItem(QObject *object, const QVariantMap &params
     out.insert(QStringLiteral("row"), index.row());
     out.insert(QStringLiteral("column"), index.column());
     out.insert(QStringLiteral("text"), index.data(Qt::DisplayRole).toString());
+    return out;
+}
+
+namespace {
+
+// Scrolls a view sideways until one of its columns shows, or as much of it as there is room for.
+void scrollToColumn(const QAbstractItemView *view, const QHeaderView *header, int column)
+{
+    QScrollBar *bar = view->horizontalScrollBar();
+    const bool byPixel = view->horizontalScrollMode() == QAbstractItemView::ScrollPerPixel;
+    // A bar that counts columns takes one step for each; one that counts pixels takes one in all.
+    for (int step = 0; step <= header->count(); ++step) {
+        const int left = header->sectionPosition(column) - header->offset();
+        const int beyond = left + header->sectionSize(column) - header->viewport()->width();
+        const int off = left < 0 ? left : qMin(left, qMax(0, beyond));
+        if (!off)
+            return;
+        bar->setValue(bar->value() + (byPixel ? off : off < 0 ? -1 : 1));
+    }
+}
+
+} // namespace
+
+QVariantMap WidgetBackend::headerRect(QObject *object, const QVariantMap &params,
+                                      ObjectRegistry &registry)
+{
+    const QAbstractItemView *view = asView(object);
+    const auto *table = qobject_cast<const QTableView *>(view);
+    const auto *tree = qobject_cast<const QTreeView *>(view);
+    QHeaderView *header = table ? table->horizontalHeader() : tree ? tree->header() : nullptr;
+    if (!header) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("%1 has no column headers")
+                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    }
+    const int column = columnFor(view, params.value(QStringLiteral("column")));
+    const QString name = columnNames(view).at(column);
+    if (!header->isVisible()) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("the view does not show its column headers"));
+    }
+    if (header->isSectionHidden(column)) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("the column '%1' is hidden").arg(name));
+    }
+    scrollToColumn(view, header, column);
+    const QWidget *viewport = header->viewport();
+    const QRect rect = QRect(header->sectionViewportPosition(column), 0,
+                             header->sectionSize(column), viewport->height())
+                       & viewport->rect();
+    const QPoint corner = viewport->mapTo(header, rect.topLeft());
+
+    QVariantMap out;
+    out.insert(QStringLiteral("handle"), registry.handleFor(header));
+    out.insert(QStringLiteral("column"), column);
+    out.insert(QStringLiteral("text"), name);
+    out.insert(QStringLiteral("rect"),
+               QVariantList{corner.x(), corner.y(), rect.width(), rect.height()});
     return out;
 }
 
@@ -1205,16 +1402,40 @@ QVariantMap WidgetBackend::links(QObject *object, int reveal)
     return result;
 }
 
+namespace {
+
+// The bar that has the tabs of a widget. Either half of the pair is accepted: tests say "the tab
+// widget", and which one a selector lands on is an implementation detail of the application.
+QTabBar *tabBarOf(QObject *object)
+{
+    const auto *tabs = qobject_cast<QTabWidget *>(object);
+    QTabBar *bar = tabs ? tabs->tabBar() : qobject_cast<QTabBar *>(object);
+    if (!bar) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("%1 is neither a QTabWidget nor a QTabBar, so it has no "
+                                          "tabs")
+                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    }
+    return bar;
+}
+
+// What a user reads on a tab: its caption, without the '&' of an accelerator.
+QString tabCaption(const QTabBar *bar, int index)
+{
+    return bar->tabText(index).remove(QLatin1Char('&'));
+}
+
+} // namespace
+
 QVariantMap WidgetBackend::entries(QObject *object, const QString &kind)
 {
-    const QString className = QString::fromUtf8(object->metaObject()->className());
     QVariantList entries;
     if (kind == QLatin1String("options")) {
         auto *combo = qobject_cast<QComboBox *>(object);
         if (!combo) {
             throw CommandError(ErrorCode::Unsupported,
                                QStringLiteral("%1 is not a QComboBox, so it has no options")
-                                   .arg(className));
+                                   .arg(QString::fromUtf8(object->metaObject()->className())));
         }
         for (int i = 0; i < combo->count(); ++i) {
             const QModelIndex index =
@@ -1226,26 +1447,13 @@ QVariantMap WidgetBackend::entries(QObject *object, const QString &kind)
             entries.append(entry);
         }
     } else if (kind == QLatin1String("tabs")) {
-        // Either half of the pair, as for tabSelect.
-        auto *bar = qobject_cast<QTabBar *>(object);
-        auto *tabs = qobject_cast<QTabWidget *>(object);
-        if (!bar && !tabs) {
-            throw CommandError(ErrorCode::Unsupported,
-                               QStringLiteral("%1 is neither a QTabWidget nor a QTabBar, so it "
-                                              "has no tabs")
-                                   .arg(className));
-        }
-        const int count = bar ? bar->count() : tabs->count();
-        for (int i = 0; i < count; ++i) {
-            QString label = bar ? bar->tabText(i) : tabs->tabText(i);
+        const QTabBar *bar = tabBarOf(object);
+        for (int i = 0; i < bar->count(); ++i) {
             QVariantMap entry;
-            entry.insert(QStringLiteral("text"), label.remove(QLatin1Char('&')));
-            entry.insert(QStringLiteral("enabled"),
-                         bar ? bar->isTabEnabled(i) : tabs->isTabEnabled(i));
-            entry.insert(QStringLiteral("visible"),
-                         bar ? bar->isTabVisible(i) : tabs->isTabVisible(i));
-            entry.insert(QStringLiteral("current"),
-                         i == (bar ? bar->currentIndex() : tabs->currentIndex()));
+            entry.insert(QStringLiteral("text"), tabCaption(bar, i));
+            entry.insert(QStringLiteral("enabled"), bar->isTabEnabled(i));
+            entry.insert(QStringLiteral("visible"), bar->isTabVisible(i));
+            entry.insert(QStringLiteral("current"), i == bar->currentIndex());
             entries.append(entry);
         }
     } else {
@@ -1257,37 +1465,54 @@ QVariantMap WidgetBackend::entries(QObject *object, const QString &kind)
     return out;
 }
 
+namespace {
+
+// Where to click a tab: its middle, or else the largest part of it that its bar shows and nothing
+// lies on. Null when there is no such part.
+//
+// A bar with more tabs than width has two arrows at its end, over the tabs there, and a tab may have
+// a close button of its own. A click in the middle of such a tab pressed the arrow instead, and
+// reported success.
+std::optional<QPoint> tabPoint(const QTabBar *bar, int index)
+{
+    const QRect tab = bar->tabRect(index);
+    QRegion free(tab & bar->rect());
+    const auto parts = bar->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+    for (const QWidget *part : parts) {
+        if (part->isVisible())
+            free -= part->geometry();
+    }
+    if (free.contains(tab.center()))
+        return tab.center();
+    QRect largest;
+    for (const QRect &part : free) {
+        if (part.width() * part.height() > largest.width() * largest.height())
+            largest = part;
+    }
+    // A sliver is not worth aiming at: a position may be rounded on a scaled screen.
+    if (largest.width() < 4 || largest.height() < 4)
+        return std::nullopt;
+    return largest.center();
+}
+
+} // namespace
+
 QVariantMap WidgetBackend::tabSelect(QObject *object, const QVariantMap &params)
 {
-    // Either half of the pair is accepted: tests say "the tab widget", but the tabs live on its
-    // bar, and which one a selector lands on is an implementation detail of the application.
-    auto *bar = qobject_cast<QTabBar *>(object);
-    auto *tabs = qobject_cast<QTabWidget *>(object);
-    if (!bar && !tabs) {
-        throw CommandError(ErrorCode::Unsupported,
-                           QStringLiteral("%1 is neither a QTabWidget nor a QTabBar")
-                               .arg(QString::fromUtf8(object->metaObject()->className())));
-    }
-    const int count = bar ? bar->count() : tabs->count();
+    QTabBar *bar = tabBarOf(object);
+    const int count = bar->count();
 
     const QVariant text = params.value(QStringLiteral("text"));
     int target = -1;
-    if (text.isValid() && !text.isNull()) {
+    if (given(text)) {
         const QString wanted = text.toString();
-        for (int i = 0; i < count; ++i) {
-            QString label = bar ? bar->tabText(i) : tabs->tabText(i);
-            // Tab captions carry '&' accelerators that the user never sees.
-            if (label.remove(QLatin1Char('&')) == wanted) {
-                target = i;
-                break;
-            }
-        }
+        QStringList available;
+        for (int i = 0; i < count; ++i)
+            available.append(tabCaption(bar, i));
+        target = int(available.indexOf(wanted));
         if (target < 0) {
             // Listing what is there turns a failed lookup into a usable diagnosis, the same way
             // the menu walker does.
-            QStringList available;
-            for (int i = 0; i < count; ++i)
-                available.append(bar ? bar->tabText(i) : tabs->tabText(i));
             const QString there =
                 available.isEmpty()
                     ? QStringLiteral("there are no tabs")
@@ -1304,32 +1529,27 @@ QVariantMap WidgetBackend::tabSelect(QObject *object, const QVariantMap &params)
         }
     }
 
-    // From here on the bar is what matters even when the caller named the QTabWidget: the tabs
-    // a user sees and clicks live on it.
-    QTabBar *clickBar = bar ? bar : tabs->tabBar();
-    if (!clickBar->isTabEnabled(target)) {
+    if (!bar->isTabEnabled(target)) {
         throw CommandError(ErrorCode::NotActionable,
-                           QStringLiteral("the tab '%1' is disabled")
-                               .arg(clickBar->tabText(target).remove(QLatin1Char('&'))));
+                           QStringLiteral("the tab '%1' is disabled").arg(tabCaption(bar, target)));
     }
 
     if (InputSynth::modeOf(params) == InputSynth::Mode::Native) {
-        const QRect rect = clickBar->tabRect(target);
         // A bar with more tabs than width scrolls, and a tab beyond the scrolled region has a
         // geometry the user cannot click. Saying so beats quietly switching behind their back.
-        if (!clickBar->isVisible() || rect.isEmpty()
-            || !clickBar->rect().contains(rect.center())) {
+        const std::optional<QPoint> point = tabPoint(bar, target);
+        const QString why = point ? clickProblem(bar, *point)
+                                  : QStringLiteral("the bar does not show it where it is scrolled "
+                                                   "to now");
+        if (!why.isEmpty()) {
             throw CommandError(ErrorCode::NotActionable,
-                               QStringLiteral("the tab '%1' is not clickable where the bar "
-                                              "currently shows it; select_tab(mode='synthetic') "
-                                              "reaches it anyway")
-                                   .arg(clickBar->tabText(target).remove(QLatin1Char('&'))));
+                               QStringLiteral("the tab '%1' cannot be clicked: %2; "
+                                              "select_tab(mode='synthetic') reaches it anyway")
+                                   .arg(tabCaption(bar, target), why));
         }
-        InputSynth::clickNative(clickBar, rect.center());
-    } else if (bar) {
-        bar->setCurrentIndex(target);
+        InputSynth::clickNative(bar, *point);
     } else {
-        tabs->setCurrentIndex(target);
+        bar->setCurrentIndex(target);
     }
 
     QVariantMap out;
@@ -1403,7 +1623,10 @@ QList<QAction *> WidgetBackend::menuPath(QObject *window, const QVariantMap &par
             QMenu *submenu = found->menu();
             if (!submenu) {
                 throw CommandError(ErrorCode::Unsupported,
-                                   QStringLiteral("'%1' is not a submenu").arg(wanted));
+                                   QStringLiteral("'%1' is an entry, not a submenu, so there is "
+                                                  "no '%2' beneath it")
+                                       .arg(walked.join(QStringLiteral(" > ")),
+                                            path.at(depth + 1).trimmed()));
             }
             actions = submenu->actions();
         }
@@ -1428,6 +1651,21 @@ bool WidgetBackend::partPoint(QWidget *widget, const QString &part, QPoint *out)
         option.subControls = QStyle::SC_All;
         const QRect rect = spin->style()->subControlRect(QStyle::CC_SpinBox, &option,
                                                          control, spin);
+        if (rect.isEmpty())
+            return false;
+        *out = rect.center();
+        return true;
+    }
+    if (auto *combo = qobject_cast<QComboBox *>(widget)) {
+        if (part != QLatin1String("combo_arrow"))
+            return false;
+        QStyleOptionComboBox option;
+        option.initFrom(combo);
+        option.editable = combo->isEditable();
+        option.frame = combo->hasFrame();
+        option.subControls = QStyle::SC_All;
+        const QRect rect = combo->style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                          QStyle::SC_ComboBoxArrow, combo);
         if (rect.isEmpty())
             return false;
         *out = rect.center();

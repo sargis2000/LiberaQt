@@ -18,6 +18,7 @@ from liberaqt.errors import (
     ObjectNotFoundError,
     ProtocolError,
     UnsupportedOperationError,
+    from_agent_error,
 )
 from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.waits import retry
@@ -73,6 +74,19 @@ def test_transient_error_that_clears_still_succeeds():
 
     assert retry(flaky, timeout=2.0, poll=0.01, description="flaky") == "ready"
     assert len(calls) == 3
+
+
+def test_a_broken_regular_expression_is_an_invalid_selector():
+    """It used to be "not found", and only after the whole timeout.
+
+    The agent has to say so: Qt reads the expression, and Python's rules are not quite the same.
+    """
+    error = from_agent_error({
+        "code": "invalid_params", "data": {"selector": "[text~='(']"},
+        "message": "[text~='('] is not a regular expression: missing closing parenthesis"})
+    assert type(error) is InvalidSelectorError and error.retryable is False
+    assert str(error).startswith("[text~='('] is not a regular expression")
+    assert type(from_agent_error({"code": "invalid_params", "message": "no"})) is ProtocolError
 
 
 def test_base_error_is_retryable_by_default():

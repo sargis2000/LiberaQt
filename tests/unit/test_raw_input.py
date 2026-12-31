@@ -25,9 +25,11 @@ class RecordingSession:
         self.timeouts = TimeoutPolicy(0.5)
         self.slowmo = 0.0
         self.calls = []
+        self.waited = []
 
     def call(self, cmd, params=None, timeout=None, selector=None):
         self.calls.append((cmd, params or {}))
+        self.waited.append(timeout)
         return {}
 
     def wait_for_idle(self, **kw):
@@ -143,6 +145,28 @@ def test_split_chords_decides_what_is_a_chord(text, expected):
 
 def test_locator_and_keyboard_agree_on_the_same_string():
     """The whole reason the splitter is shared: one string, one meaning."""
-    from liberaqt.locator import split_chords as from_locator
+    from liberaqt.keyboard import keystrokes
+    from liberaqt.locator import keystrokes as from_locator
 
-    assert from_locator is split_chords
+    assert from_locator is keystrokes
+
+
+def test_a_delay_is_kept_within_a_text_and_beside_a_chord(monkeypatch):
+    """``type("ab", delay=0.1)`` typed both at once: the delay was between two *commands*."""
+    from liberaqt import keyboard
+
+    slept = []
+    monkeypatch.setattr(keyboard.time, "sleep", slept.append)
+    assert list(keyboard.keystrokes("ab<Ctrl+A>c", 0.1)) == [
+        ("input.type_text", {"text": "ab", "delay_ms": 100}, 0.2),
+        ("input.key", {"key": "Ctrl+A"}, 0.0),
+        ("input.type_text", {"text": "c", "delay_ms": 100}, 0.1),
+    ]
+    assert slept == [0.1, 0.1], "one between each two of the three commands"
+
+
+def test_the_answer_to_slow_typing_is_waited_for_as_long_as_it_takes(session):
+    Keyboard(session, "win").type("abcd", delay=2)
+    cmd, params = session.calls[-1]
+    assert (cmd, params["text"], params["delay_ms"]) == ("input.type_text", "abcd", 2000)
+    assert session.waited == [session.timeouts.default + 8]

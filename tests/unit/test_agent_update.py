@@ -8,6 +8,7 @@ answerable without downloading anything.
 """
 
 import json
+import os
 
 import pytest
 
@@ -208,3 +209,19 @@ def test_list_marks_only_the_shadowed_copy(cache, tmp_path, monkeypatch, capsys)
     assert len(user_copy) == 1 and "shadowed" not in user_copy[0], rows
     assert len(cached_copy) == 1 and "shadowed" in cached_copy[0], rows
     assert not any("shadowed" in row for row in rows if row.startswith(other)), rows
+
+
+def test_list_says_which_of_two_agents_for_the_same_applications_is_not_used(cache, capsys):
+    """An old local msvc2015 build ran instead of the release that ``agents list`` showed too."""
+    from liberaqt import cli
+
+    tags = [f"qt5.15-windows-x86_64-msvc{year}" for year in (2015, 2019)]
+    for tag, made in zip(tags, (1_000_000_000, 2_000_000_000), strict=True):
+        library = agent_registry.build_for(tag, cache / "agents" / tag).library
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"..liberaqt_5_15_64_msvc..")
+        os.utime(library, (made, made))
+    assert cli.main(["agents", "list"]) == 0
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("qt")]
+    assert [row.split()[0] for row in rows] == tags[::-1]
+    assert "not used" not in rows[0] and f"(not used: {tags[1]} loads instead)" in rows[1]

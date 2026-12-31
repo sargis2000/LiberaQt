@@ -8,15 +8,23 @@ tests do not need explicit sleeps. Failure messages carry the actual value and t
 
 from __future__ import annotations
 
+import difflib
 import re
+import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .errors import LiberaQtError, ObjectNotFoundError, StaleObjectError
-from .waits import retry
+from .errors import (
+    LiberaQtError,
+    ObjectNotFoundError,
+    StaleObjectError,
+    UnsupportedOperationError,
+)
+from .protocol import POLL_INTERVAL, check_state, decode_value
 
 if TYPE_CHECKING:
     from .locator import Locator
-    from .window import Window
+    from .window import MenuAction, Window
 
 
 def _normalise(text: str) -> str:
@@ -26,9 +34,8 @@ def _normalise(text: str) -> str:
 def _root_cause(exc: BaseException) -> BaseException:
     """The original failure behind a chain of re-raises.
 
-    ``retry`` re-raises a retryable error as ``TimeoutError`` with the real one on ``__cause__``,
-    and an action nests two of those. The wrapper's name says only that time ran out; the root
-    says what was actually wrong.
+    ``retry`` re-raises a retryable error as ``TimeoutError`` with the real one on ``__cause__``.
+    The wrapper's name says only that time ran out; the root says what was actually wrong.
 
     Args:
         exc: The exception caught.
@@ -43,12 +50,33 @@ def _root_cause(exc: BaseException) -> BaseException:
     return exc
 
 
+def _lacking(what: str) -> UnsupportedOperationError:
+    """The error for an object that has nothing of the kind an assertion is about.
+
+    Args:
+        what: What it lacks, as a sentence about "it".
+
+    Returns:
+        An error that is retried, unlike the rest of its kind: a model may still be filling a row
+        in, and a dynamic property appears when the application first sets it.
+    """
+    error = UnsupportedOperationError(what)
+    error.retryable = True
+    return error
+
+
 class LocatorAssertions:
     """Assertions about an object, each retried until it holds or the timeout expires.
 
     Every assertion re-reads the value on each attempt, so an application that updates a label
     asynchronously needs no sleep in the test. Failures raise ``AssertionError`` so pytest
     reports them as assertion failures rather than driver errors.
+
+    What cannot be read passes no assertion, negated or not. When the object is not there, when
+    the selector matches several, or when it has no such state at all, ``not_.to_have_text(...)``
+    fails just as ``to_have_text(...)`` does, and the message says why. The assertions about its
+    being there are the exception, since for them that is an answer: an object that is not there
+    is hidden, and does not exist. A crashed application fails every assertion at once.
 
     Args:
         locator: The locator to assert about.
@@ -64,66 +92,95 @@ class LocatorAssertions:
 
     @property
     def not_(self) -> LocatorAssertions:
-        """Invert the next assertion, as in ``expect(loc).not_.to_be_visible()``.
+        """Invert the next assertion, as in ``expect(label).not_.to_have_text("Loading")``.
 
-        The condition must hold in the negative for the whole poll, so this waits for the
-        timeout when the assertion is going to fail.
+        It waits for the condition to stop holding, and passes as soon as it does not hold. The
+        object still has to be there to be read. For one that should not be there, assert that:
+        ``not_.to_exist()``, or ``to_be_hidden()`` for one that may also be there and not show.
         """
-        return LocatorAssertions(self._loc, self._timeout, not self._negated)
+        return type(self)(self._loc, self._timeout, not self._negated)
 
     # -- engine ---------------------------------------------------------------
-    def _check(self, description: str, probe, expected=None, timeout: float | None = None):
+    def _check(self, description: str, probe: Callable[[], tuple[bool, Any]], expected: Any = None,
+               timeout: float | None = None, absent: bool | None = None) -> None:
         """Poll ``probe`` until it agrees with the expected sense, then raise if it never does.
 
-        Errors from reading the value are treated as "not yet true" rather than propagated: an
-        object that does not exist yet is the normal case this whole class exists for.
+        A value that could not be read settles nothing in either sense, so it is asked for again,
+        since an object that does not exist yet is the normal case this whole class exists for.
+        It used to count as "does not hold", which made every negated assertion pass at once on a
+        misspelt selector, an ambiguous one, and an application that had crashed.
 
         Args:
             description: Phrase completing "expected <locator> ...", used in the message.
-            probe: Callable returning ``(ok, actual)``.
+            probe: Callable returning ``(holds, actual)``.
             expected: Expected value, shown in the failure message when given.
             timeout: Seconds to keep retrying. Falls back to this instance's, then the session's.
+            absent: Whether the condition holds of an object that is not there. ``None`` when its
+                absence says nothing about it.
 
         Raises:
             AssertionError: The condition never held, with the last actual value and the timeout.
         """
-        timeout = timeout if timeout is not None else (
-            self._timeout if self._timeout is not None else self._loc._session.timeouts.default
-        )
-
-        state: dict[str, Any] = {"actual": "<never evaluated>", "cause": None}
-
-        def once():
+        timeouts = self._loc._session.timeouts
+        if timeout is None:
+            timeout = timeouts.resolve(self._timeout)
+        deadline = time.monotonic() + timeout
+        while True:
+            unread: BaseException | None = None
             try:
-                # The loop below owns the waiting. Without this the probe's own resolve() would
-                # retry for the *session* timeout on every poll, so a single poll outlasts the
-                # deadline this call was given -- `timeout=` would be printed but not honoured.
-                with self._loc._session.timeouts.override(0):
-                    ok, actual = probe()
+                holds, actual = self._look(probe)
             except LiberaQtError as exc:
-                root = _root_cause(exc)
-                state["cause"] = root
-                ok, actual = False, f"<{type(root).__name__}>"
-            state["actual"] = actual
-            if ok is not self._negated:
-                return True
-            raise _Retry()
+                unread = _root_cause(exc) if exc.retryable else exc
+                holds, actual = None, f"<{type(unread).__name__}>"
+                if isinstance(unread, (ObjectNotFoundError, StaleObjectError)):
+                    holds = absent
+                final = not exc.retryable       # a dead application does not come back
+            else:
+                final = False
+            if holds is not None and bool(holds) is not self._negated:
+                return
+            if final or time.monotonic() >= deadline:
+                break
+            time.sleep(POLL_INTERVAL)
 
-        try:
-            retry(once, timeout=timeout, retry_on=(_Retry,), description=description)
-        except Exception as exc:  # noqa: BLE001 - re-raised as an assertion below
-            neg = "not " if self._negated else ""
-            # The agent's own diagnostic -- near misses, the ambiguity list with geometries --
-            # is the most useful thing in a red run, and a type name alone threw it away.
-            cause = state["cause"]
-            msg = (
-                f"expected {self._loc!r} {neg}{description}"
-                + (f"\n  expected: {expected!r}" if expected is not None else "")
-                + f"\n  actual:   {state['actual']!r}"
-                + (f"\n  cause:    {cause}" if cause is not None else "")
-                + f"\n  timeout:  {timeout:.1f}s"
-            )
-            raise AssertionError(msg) from exc
+        # The agent's own diagnostic -- near misses, the ambiguity list with geometries -- is the
+        # most useful thing in a red run, and a type name alone threw it away.
+        lines = [f"expected {self._loc!r} {'not ' if self._negated else ''}{description}"]
+        if expected is not None:
+            lines.append(f"  expected: {expected!r}")
+        lines.append(f"  actual:   {actual!r}")
+        if unread is not None:
+            lines.append(f"  cause:    {unread}")
+        if self._negated and holds is None and isinstance(unread, ObjectNotFoundError):
+            lines.append("  hint:     nothing can be read from an object that is not there; if it "
+                         "should not be, assert not_.to_exist()")
+        lines.append(f"  timeout:  {timeout:.1f}s")
+        raise AssertionError("\n".join(lines)) from unread
+
+    def _look(self, probe: Callable[[], tuple[bool, Any]]) -> tuple[bool, Any]:
+        # The loop that asks owns the waiting. Without this the probe's own resolve() would retry
+        # for the *session* timeout on every poll, so a single poll outlasts the deadline that
+        # the call was given -- `timeout=` would be printed but not honoured.
+        with self._loc._session.timeouts.override(0):
+            return probe()
+
+    def _state(self, key: str, lacking: str) -> Any:
+        """One thing the agent says about the object, read once.
+
+        Args:
+            key: The entry of ``object.info``.
+            lacking: What to say when the object has no such thing.
+
+        Returns:
+            The entry.
+
+        Raises:
+            UnsupportedOperationError: The object has no such thing.
+        """
+        state = self._loc._info().get(key)
+        if state is None:
+            raise _lacking(lacking)
+        return state
 
     # -- assertions -----------------------------------------------------------
     def to_be_visible(self, timeout: float | None = None):
@@ -132,31 +189,25 @@ class LocatorAssertions:
         Args:
             timeout: Seconds to keep retrying.
         """
-        self._check("to be visible", lambda: (self._loc.is_visible, self._loc.is_visible),
-                    timeout=timeout)
+        def probe():
+            visible = self._visible()
+            return visible, visible
+        self._check("to be visible", probe, timeout=timeout, absent=False)
 
     def to_be_hidden(self, timeout: float | None = None):
-        """Assert the object is not visible.
+        """Assert the object is not visible, or not there at all.
 
         Args:
             timeout: Seconds to keep retrying.
         """
         def probe():
-            try:
-                visible = self._loc.is_visible
-            except LiberaQtError as exc:
-                # An object that is not there is not visible. Without this, `to_be_hidden` and
-                # `not_.to_be_visible` disagreed about a destroyed object: the negated form
-                # passed and this one retried until it timed out.
-                #
-                # The root cause, not the exception: resolve() re-raises a not-found as
-                # TimeoutError, so matching on the outer type catches nothing.
-                if isinstance(_root_cause(exc), (ObjectNotFoundError, StaleObjectError)):
-                    return True, "<not present>"
-                raise
+            visible = self._visible()
             return not visible, visible
+        self._check("to be hidden", probe, timeout=timeout, absent=True)
 
-        self._check("to be hidden", probe, timeout=timeout)
+    def _visible(self) -> bool:
+        return self._state("visible", "it is neither visible nor hidden: it is not something that "
+                                      "shows, such as a widget")
 
     def to_be_enabled(self, timeout: float | None = None):
         """Assert the object accepts input.
@@ -164,8 +215,10 @@ class LocatorAssertions:
         Args:
             timeout: Seconds to keep retrying.
         """
-        self._check("to be enabled", lambda: (self._loc.is_enabled, self._loc.is_enabled),
-                    timeout=timeout)
+        def probe():
+            enabled = self._enabled()
+            return enabled, enabled
+        self._check("to be enabled", probe, timeout=timeout)
 
     def to_be_disabled(self, timeout: float | None = None):
         """Assert the object rejects input.
@@ -173,19 +226,41 @@ class LocatorAssertions:
         Args:
             timeout: Seconds to keep retrying.
         """
-        self._check("to be disabled", lambda: (not self._loc.is_enabled, self._loc.is_enabled),
-                    timeout=timeout)
+        def probe():
+            enabled = self._enabled()
+            return not enabled, enabled
+        self._check("to be disabled", probe, timeout=timeout)
+
+    def _enabled(self) -> bool:
+        return self._state("enabled", "it is neither enabled nor disabled: it takes no input")
 
     def to_be_checked(self, checked: bool = True, timeout: float | None = None):
-        """Assert a checkable object is in the given state.
+        """Assert that something that can be ticked is ticked, or with ``False`` that it is not.
+
+        A box with three states that shows the dash of the third is neither, so it passes neither
+        ``to_be_checked()`` nor ``to_be_checked(False)``; :meth:`to_be_partially_checked` is for it.
 
         Args:
             checked: Expected state.
             timeout: Seconds to keep retrying.
         """
-        self._check(f"to be checked={checked}",
-                    lambda: (self._loc.is_checked == checked, self._loc.is_checked),
-                    expected=checked, timeout=timeout)
+        self._check_state("checked" if checked else "unchecked", timeout)
+
+    def to_be_partially_checked(self, timeout: float | None = None):
+        """Assert that a box with three states shows the dash of the third one.
+
+        Args:
+            timeout: Seconds to keep retrying.
+        """
+        self._check_state("partially checked", timeout)
+
+    def _check_state(self, wanted: str, timeout: float | None) -> None:
+        def probe():
+            actual = check_state(self._loc._info())
+            if actual is None:
+                raise _lacking("it cannot be checked or unchecked: it has no such state")
+            return actual == wanted, actual
+        self._check(f"to be {wanted}", probe, timeout=timeout)
 
     def to_exist(self, timeout: float | None = None):
         """Assert at least one object matches the selector.
@@ -193,7 +268,10 @@ class LocatorAssertions:
         Args:
             timeout: Seconds to keep retrying.
         """
-        self._check("to exist", lambda: (self._loc.count > 0, self._loc.count), timeout=timeout)
+        def probe():
+            count = self._loc.count
+            return count > 0, count
+        self._check("to exist", probe, timeout=timeout, absent=False)
 
     def to_have_text(self, expected: str, timeout: float | None = None):
         """Assert the display text matches exactly, ignoring whitespace and mnemonics.
@@ -223,9 +301,11 @@ class LocatorAssertions:
         self._check("to contain text", probe, expected=expected, timeout=timeout)
 
     def to_match_text(self, pattern: str, timeout: float | None = None):
-        """Assert the display text matches a regular expression.
+        """Assert the display text matches a regular expression, anywhere in it.
 
-        Searches rather than anchoring, and matches the raw text without normalisation.
+        The text is what :attr:`Locator.text <liberaqt.locator.Locator.text>` reads: runs of
+        whitespace, line breaks included, are one space, and there are no ``&`` accelerator
+        markers. So ``^`` and ``$`` match only at the two ends of the text.
 
         Args:
             pattern: Regular expression.
@@ -239,15 +319,28 @@ class LocatorAssertions:
         self._check("to match text pattern", probe, expected=pattern, timeout=timeout)
 
     def to_have_property(self, name: str, expected: Any, timeout: float | None = None):
-        """Assert a ``Q_PROPERTY`` equals a value.
+        """Assert a property equals a value: a ``Q_PROPERTY``, or a dynamic property.
+
+        An object without such a property passes neither this nor its negation, so a misspelt name
+        is reported. Expect ``None`` to assert that a dynamic property is not set.
 
         Args:
             name: Property name.
             expected: Expected value.
             timeout: Seconds to keep retrying.
         """
+        missing: list[str] = []
+
         def probe():
-            actual = self._loc[name]
+            known, actual = self._loc._property(name)
+            if not known and expected is not None:
+                if not missing:         # worked out once: it takes reading every property
+                    names = [entry["name"] for entry in self._loc.properties()]
+                    close = difflib.get_close_matches(name, names)
+                    missing.append(f"it has no property {name!r}"
+                                   + (f"; close to that: {', '.join(map(repr, close))}"
+                                      if close else ""))
+                raise _lacking(missing[0])
             return actual == expected, actual
         self._check(f"to have property {name}", probe, expected=expected, timeout=timeout)
 
@@ -261,32 +354,35 @@ class LocatorAssertions:
         def probe():
             actual = self._loc.count
             return actual == expected, actual
-        self._check("to have count", probe, expected=expected, timeout=timeout)
+        self._check("to have count", probe, expected=expected, timeout=timeout,
+                    absent=expected == 0)
 
     def to_have_value(self, expected: Any, timeout: float | None = None):
-        """Assert a value-bearing widget holds this value.
+        """Assert a value-bearing widget, such as a slider or a spin box, holds this value.
 
         Args:
             expected: Expected value.
             timeout: Seconds to keep retrying.
         """
         def probe():
-            actual = self._loc.value
+            actual = decode_value(self._loc._info().get("value"))
+            if actual is None and expected is not None:
+                raise _lacking("it has no value, as a slider or a spin box has one")
             return actual == expected, actual
         self._check("to have value", probe, expected=expected, timeout=timeout)
 
 
-class WindowAssertions:
-    """Assertions about a window rather than an object inside it.
+class WindowAssertions(LocatorAssertions):
+    """Assertions about a window: those about any object, its title, and its being in front.
+
+    A window that has closed is hidden and does not exist, whether the application destroyed it
+    or only hid it, so ``expect(dialog).to_be_hidden()`` waits for one to close.
 
     Args:
-        window: The window to assert about.
+        locator: The window to assert about.
         timeout: Seconds to keep retrying. Defaults to the session timeout.
+        negated: Whether the sense of every assertion is inverted.
     """
-
-    def __init__(self, window: Window, timeout: float | None = None):
-        self._win = window
-        self._timeout = timeout
 
     def to_have_title(self, expected: str, timeout: float | None = None):
         """Assert the window title matches exactly.
@@ -295,10 +391,10 @@ class WindowAssertions:
             expected: Expected title.
             timeout: Seconds to keep retrying.
         """
-        LocatorAssertions(self._win, timeout or self._timeout)._check(
-            "to have title", lambda: (self._win.title == expected, self._win.title),
-            expected=expected, timeout=timeout,
-        )
+        def probe():
+            title = self._loc._info().get("title", "")
+            return title == expected, title
+        self._check("to have title", probe, expected=expected, timeout=timeout)
 
     def to_be_active(self, timeout: float | None = None):
         """Assert the window has window-manager focus.
@@ -309,28 +405,69 @@ class WindowAssertions:
         Args:
             timeout: Seconds to keep retrying.
         """
-        LocatorAssertions(self._win, timeout or self._timeout)._check(
-            "to be active", lambda: (self._win.is_active, self._win.is_active), timeout=timeout,
-        )
+        def probe():
+            active = bool(self._loc._info().get("active"))
+            return active, active
+        self._check("to be active", probe, timeout=timeout, absent=False)
 
 
-class _Retry(Exception):
-    """Internal signal that a probe did not hold yet. Never escapes :meth:`_check`."""
+class MenuAssertions(LocatorAssertions):
+    """Assertions about a menu entry: that it can be chosen, is ticked, or is there at all.
 
-
-def expect(target: Locator | Window,
-           timeout: float | None = None) -> LocatorAssertions | WindowAssertions:
-    """Begin an assertion about a locator or a window.
+    Its menu is opened for every look at it and closed again, as for :attr:`MenuAction.is_enabled
+    <liberaqt.window.MenuAction.is_enabled>`. An entry has no text, count, value or property to
+    assert about; for what a menu offers there is :meth:`MenuAction.entries
+    <liberaqt.window.MenuAction.entries>`.
 
     Args:
-        target: A :class:`~liberaqt.locator.Locator` or :class:`~liberaqt.window.Window`.
+        locator: The menu entry to assert about.
+        timeout: Seconds to keep retrying. Defaults to the session timeout.
+        negated: Whether the sense of every assertion is inverted.
+    """
+
+    def _look(self, probe: Callable[[], tuple[bool, Any]]) -> tuple[bool, Any]:
+        # Nothing here retries by itself, and the menu that was opened needs its time to close.
+        return probe()
+
+    def _enabled(self) -> bool:
+        return self._loc.is_enabled         # False as well when a menu on the way to it is not
+
+    def to_exist(self, timeout: float | None = None):
+        """Assert that the entry is in its menu.
+
+        Args:
+            timeout: Seconds to keep retrying.
+        """
+        def probe():
+            there = self._visible()
+            return there, there
+        self._check("to exist", probe, timeout=timeout, absent=False)
+
+
+def expect(target: Locator | Window | MenuAction,
+           timeout: float | None = None) -> LocatorAssertions | WindowAssertions | MenuAssertions:
+    """Begin an assertion about a locator, a window or a menu entry.
+
+    Args:
+        target: A :class:`~liberaqt.locator.Locator`, a :class:`~liberaqt.window.Window`, or the
+            :class:`~liberaqt.window.MenuAction` that ``win.menu("Edit > Paste")`` returns.
         timeout: Seconds to keep retrying. Defaults to the session timeout.
 
     Returns:
-        :class:`WindowAssertions` for a window, otherwise :class:`LocatorAssertions`.
+        :class:`WindowAssertions` for a window, :class:`MenuAssertions` for a menu entry,
+        otherwise :class:`LocatorAssertions`.
+
+    Raises:
+        TypeError: The target is something else, such as a text that was read from a locator. It
+            could not be read again, so there would be nothing to wait for.
     """
-    from .window import Window
+    from .window import MenuAction, Window
 
     if isinstance(target, Window):
         return WindowAssertions(target, timeout)
+    if isinstance(target, MenuAction):
+        return MenuAssertions(target, timeout)
+    if not hasattr(target, "_info"):
+        raise TypeError(f"expect() takes a locator, a window or a menu entry, not {target!r}: pass "
+                        "the object itself rather than what was read from it, or use assert")
     return LocatorAssertions(target, timeout)

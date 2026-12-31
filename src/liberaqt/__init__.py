@@ -118,7 +118,9 @@ class LiberaQt:
             args: Arguments passed to the application itself.
             cwd: Working directory for the new process.
             env: Variables to set for the application, laid over the current environment, e.g.
-                ``{"QT_DEBUG_PLUGINS": "1"}``. The injection variables are added on top.
+                ``{"QT_DEBUG_PLUGINS": "1"}``. The injection variables are added on top. Qt does
+                not scale the application to the screen unless ``QT_ENABLE_HIGHDPI_SCALING`` is
+                ``"1"`` in one of the two.
             qt: Force a Qt version such as ``"6.7"`` instead of detecting it from the binary.
                 Needed when the file says nothing about Qt, as a script that starts the real
                 application does.
@@ -134,9 +136,11 @@ class LiberaQt:
             LaunchError: The executable is missing, exited early, or no agent reported from it.
             AgentMismatchError: No installed agent matches the application's Qt build.
             ConnectionLostError: The application was still too busy starting to answer.
+            LiberaQtError: The object map cannot be read. Nothing has been started then.
         """
         from .launcher import launch as _launch
 
+        names = ObjectMap.load(object_map)
         deadline = time.monotonic() + timeout
         process = _launch(executable, args=args, cwd=cwd, env=env, qt=qt,
                           timeout=timeout, headless=headless, record=record)
@@ -149,13 +153,14 @@ class LiberaQt:
             if ended is not None:
                 raise ended from exc
             raise
-        session = Session(transport, ObjectMap.load(object_map),
-                          default_timeout=self.default_timeout, slowmo=self.slowmo)
+        session = Session(transport, names, default_timeout=self.default_timeout,
+                          slowmo=self.slowmo)
         app = Application(session, process)
         self._register(app)
         return app
 
-    def connect(self, port: int, token: str = "", object_map: str | None = None) -> Application:
+    def connect(self, port: int, token: str = "", object_map: str | None = None,
+                timeout: float = 10.0) -> Application:
         """Attach to an agent that is already listening.
 
         For applications that embed the agent themselves rather than being launched by us; see
@@ -166,17 +171,22 @@ class LiberaQt:
             port: Loopback port the agent is listening on.
             token: Value of ``LIBERAQT_TOKEN`` the agent was started with.
             object_map: Path to a YAML object map.
+            timeout: Seconds to wait for the agent to answer. It cannot while the application is
+                busy, as many are while they start.
 
         Returns:
             A connected :class:`~liberaqt.application.Application`.
 
         Raises:
-            ConnectionLostError: Nothing is listening, or the token was rejected.
+            ConnectionLostError: Nothing is listening, nothing answered in time, or the token was
+                rejected.
+            LiberaQtError: The object map cannot be read.
         """
+        names = ObjectMap.load(object_map)
         transport = Transport(port=port, token=token, trace=self.trace)
-        transport.connect(timeout=10.0)
-        session = Session(transport, ObjectMap.load(object_map),
-                          default_timeout=self.default_timeout, slowmo=self.slowmo)
+        transport.connect(timeout=timeout)
+        session = Session(transport, names, default_timeout=self.default_timeout,
+                          slowmo=self.slowmo)
         app = Application(session)
         self._register(app)
         return app

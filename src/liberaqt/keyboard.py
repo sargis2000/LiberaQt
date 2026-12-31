@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,27 @@ def split_chords(text: str) -> Iterator[tuple[str, str]]:
         yield ("chord", token.group("chord")) if token else ("text", segment)
 
 
+def keystrokes(text: str, delay: float) -> Iterator[tuple[str, dict, float]]:
+    """The commands that type a text, each sent when the one before it has been answered.
+
+    Args:
+        text: Text with optional ``<Key>`` chords embedded.
+        delay: Seconds between keystrokes. The agent keeps them within one command, and this
+            between two.
+
+    Yields:
+        The command, its parameters, and the seconds it takes the agent to carry it out.
+    """
+    for number, (kind, value) in enumerate(split_chords(text)):
+        if number and delay > 0:
+            time.sleep(delay)
+        if kind == "chord":
+            yield Cmd.KEY, {"key": value}, 0.0
+        else:
+            yield (Cmd.TYPE_TEXT, {"text": value, "delay_ms": round(delay * 1000)},
+                   delay * len(value))
+
+
 class Keyboard:
     """Raw keyboard input aimed at a window rather than a specific widget.
 
@@ -63,7 +85,8 @@ class Keyboard:
         """Press and release a key or chord, then wait for the UI to settle.
 
         Args:
-            key: Key name or chord, e.g. ``"Ctrl+S"``, ``"Enter"``, ``"F5"``, ``"Alt+Shift+Tab"``.
+            key: Key name or chord, e.g. ``"Ctrl+S"``, ``"Enter"``, ``"F5"``, ``"Alt+Shift+Tab"``,
+                or several to press one after the other: ``"Ctrl+K, Ctrl+C"``.
             count: How many times to press it.
             mode: ``"native"`` or ``"synthetic"`` for this call only, overriding the session
                 default set by :meth:`~liberaqt.application.Application.set_input_mode`.
@@ -83,14 +106,9 @@ class Keyboard:
             delay: Seconds between keystrokes, for applications that debounce input.
             mode: ``"native"`` or ``"synthetic"`` for this call only.
         """
-        for kind, value in split_chords(text):
-            if kind == "chord":
-                self._session.call(Cmd.KEY, self._params(key=value, mode=mode))
-            else:
-                self._session.call(
-                    Cmd.TYPE_TEXT,
-                    self._params(text=value, delay_ms=int(delay * 1000), mode=mode),
-                )
+        for cmd, params, takes in keystrokes(text, delay):
+            self._session.call(cmd, self._params(mode=mode, **params),
+                               timeout=self._session.timeouts.default + takes)
         settle(self._session, f"typing {text!r}")
 
     def down(self, key: str, mode: str | None = None) -> None:

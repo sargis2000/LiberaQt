@@ -180,6 +180,61 @@ def test_a_pressed_key_enters_its_character(win, bookmarks, mode):
     expect(bookmarks).to_have_text("aB5 .Cde")
 
 
+@pytest.mark.parametrize("mode", ["native", "synthetic"])
+def test_every_character_arrives(bookmarks, mode):
+    """One outside the basic plane, an emoji say, is two units of UTF-16, and both were dropped."""
+    text = "a\u00d6\u6f22b\U0001F642\U00020BB7c"
+    bookmarks.click()
+    bookmarks.type(text, mode=mode)
+    expect(bookmarks).to_have_text(text)
+
+
+def test_typing_keeps_the_pace_it_is_asked_for(win, bookmarks):
+    """``delay`` is for a field that waits for a pause, and only the documentation knew of it."""
+    for type_text in (bookmarks.type, win.keyboard.type):
+        bookmarks.fill("")
+        bookmarks.click()
+        began = time.monotonic()
+        type_text("abcde", delay=0.1)
+        assert 0.4 <= time.monotonic() - began < 5
+        expect(bookmarks).to_have_text("abcde")
+
+
+def test_keys_are_pressed_one_after_the_other(bookmarks):
+    """``"Ctrl+K, Ctrl+C"`` is how Qt writes such a shortcut, and only its first key was pressed."""
+    bookmarks.click()
+    bookmarks.type("abc")
+    bookmarks.press("Home, Shift+Right, Delete")
+    expect(bookmarks).to_have_text("bc")
+    bookmarks.press("Ctrl+A, x, ,")
+    expect(bookmarks).to_have_text("x,")
+
+
+@pytest.mark.parametrize("down, up", [("PageDown", "PageUp"), ("PgDown", "PgUp")])
+def test_a_page_key_has_either_name(form, down, up):
+    """Qt knows the short one only, and every keyboard has the long one on it."""
+    text = form.locator("#text")
+    text.fill("\n".join(str(line) for line in range(300)))
+    text.click()
+    text.press("Ctrl+Home")
+    text.press(down)
+    text.type("X")
+    assert not text["plainText"].startswith("X"), "the caret is still on the first page"
+    text.press(up)
+    text.press("Home")
+    text.type("Y")
+    assert text["plainText"].startswith("Y"), "and has not come back to it"
+
+
+@pytest.mark.parametrize("mode", ["native", "synthetic"])
+def test_a_text_is_typed_with_the_keys_in_it(form, mode):
+    """Sent straight to the field, a line break and a backspace were typed as characters."""
+    text = form.locator("#text")
+    text.click()
+    text.type("a\nb\tcX\bd", mode=mode)
+    assert text["plainText"] == "a\nb\tcd"
+
+
 def test_fill_replaces_without_typing(bookmarks):
     """`fill` writes the property in one shot -- the documented non-input escape hatch."""
     bookmarks.fill("written directly")
@@ -374,11 +429,68 @@ def test_tabs_and_options_are_read_in_index_order(win):
     assert len(combo.options()) == combo["count"]
 
 
+def test_a_tab_beneath_an_arrow_of_its_bar_is_clicked_where_it_shows(form):
+    """A bar with more tabs than width has two arrows over its end, and they took the click.
+
+    It was aimed at the middle of the tab. The bar scrolled on, the tab stayed as it was, and
+    select_tab() reported success.
+    """
+    bar = form.locator("#many QTabBar")
+    tabs = len(bar.tabs())
+    chosen = 0
+    for start in range(tabs):
+        for wanted in range(start + 1, min(start + 3, tabs)):
+            bar["currentIndex"] = start          # and the bar scrolls until that one shows
+            try:
+                bar.select_tab(index=wanted, timeout=0)
+            except LiberaQtError as refusal:
+                assert "the bar does not show it" in str(refusal)
+            else:
+                assert bar["currentIndex"] == wanted, f"from tab {start}"
+                chosen += 1
+    assert chosen
+
+
+def test_a_tab_is_named_without_the_mark_of_its_accelerator(form):
+    """The list of what there is said "&Tab 1", and a name copied from there matched no tab."""
+    tabs = form.locator("#many")
+    with pytest.raises(LiberaQtError, match="there is: Tab 1, Tab 2, "):
+        tabs.select_tab("Tab", timeout=0)
+    tabs.select_tab("Tab 2")
+    tabs.select_tab("Tab 1")
+    assert tabs["currentIndex"] == 0
+
+
 def test_listing_the_wrong_kind_of_widget_says_what_it_needs(win):
     with pytest.raises(UnsupportedOperationError, match="neither a QTabWidget nor a QTabBar"):
         win.locator("QHelpContentWidget").tabs()
     with pytest.raises(UnsupportedOperationError, match="not a QComboBox"):
         win.locator("QHelpContentWidget").options()
+
+
+# ------------------------------------------------------------------ a combo box one can type in
+
+
+@pytest.fixture
+def font(win, assistant):
+    """The list of fonts in Assistant's preferences, which takes a name that is typed as well."""
+    win.menu("Edit > Preferences...").trigger()
+    dialog = assistant.wait_for_window(title="Preferences", timeout=20.0)
+    dialog.locator("QTabWidget#tabWidget").select_tab("Fonts")
+    dialog.locator("FontPanel:visible").first.check()
+    yield dialog.locator("QFontComboBox:visible").first
+    dialog.locator("QPushButton[text='Cancel']").click()
+
+
+@pytest.mark.parametrize("mode", ["native", "synthetic"])
+def test_an_option_is_chosen_where_one_can_also_type(font, mode):
+    """Only its arrow opens the list, and it was clicked in the middle, which is the text."""
+    assert font["editable"], "control: this is such a box"
+    options = font.options()
+    other = options[len(options) // 2]
+    assert other != font.text, "control: that one is not chosen yet"
+    font.select_option(other, mode=mode)
+    assert font.text == other
 
 
 # ------------------------------------------------------------------ scrolling
@@ -411,6 +523,53 @@ def test_wheel_scrolls_the_help_viewer(win):
 
     viewer.wheel(dy=-5)
     assert bar["value"] < after, "scrolling back up did not move the bar"
+
+
+def test_a_widget_scrolled_out_of_sight_says_how_to_reach_it(form):
+    """It said that the widget is outside its window, which is no help in finding it again."""
+    far = form.locator("#far")
+    with pytest.raises(LiberaQtTimeoutError, match=r"scrolled out of view in QScrollArea 'area'; "
+                                                   r"scroll_into_view\(\) brings it back"):
+        far.click(timeout=0.2)
+    far.scroll_into_view()
+    far.click()
+
+
+# ------------------------------------------------------------------ synthetic input
+
+
+@pytest.fixture
+def add_filter(win, assistant):
+    """A button in Assistant's preferences that asks for a name, in a dialog of its own."""
+    win.menu("Edit > Preferences...").trigger()
+    dialog = assistant.wait_for_window(title="Preferences", timeout=20.0)
+    dialog.locator("QTabWidget#tabWidget").select_tab("Filters")
+    yield dialog.locator("QToolButton#addButton")
+    for title in ("Add Filter", "Preferences"):
+        for window in assistant.windows:
+            if window.title == title:
+                window.close()
+
+
+@pytest.mark.parametrize("act", [
+    pytest.param(lambda button: button.click(mode="synthetic"), id="click"),
+    pytest.param(lambda button: button.press("Space", mode="synthetic"), id="press"),
+    pytest.param(lambda button: button.type(" ", mode="synthetic"), id="type"),
+])
+def test_what_opens_a_dialog_is_answered_all_the_same(assistant, add_filter, act):
+    """The handler returns once the dialog is closed, which a test that waits for it cannot do."""
+    began = time.monotonic()
+    act(add_filter)
+    assert time.monotonic() - began < 5
+    assistant.wait_for_window(title="Add Filter", timeout=5.0).close()
+
+
+def test_the_window_passes_a_click_on_to_what_is_there(form):
+    """``win.mouse`` has no object to aim at. The window itself got its events, and dropped them."""
+    box = form.locator("#tristate")
+    x, y, _, height = box.geometry
+    form.mouse.click(x + 5, y + height // 2, mode="synthetic")
+    assert box.is_partially_checked
 
 
 # ------------------------------------------------------------------ highlighting
@@ -634,18 +793,26 @@ def test_the_marker_is_actually_drawn(win):
 
 
 @pytest.fixture
-def closed_about(assistant, win):
-    """Assistant's About box, opened and closed again: a ``Window`` whose window is gone.
-
-    Closing destroys it (measured), so its handle is dead rather than hidden -- the case the
-    agent used to treat exactly like "no handle given".
-    """
+def about(assistant, win):
+    """Assistant's About box, which is modal, and which Return closes."""
     entry = next(e for e in win.menu("Help").entries() if e.lower().startswith("about"))
     before = {w._handle for w in assistant.windows}
     win.menu(f"Help > {entry}").trigger()
     wait_until(lambda: any(w._handle not in before for w in assistant.windows), timeout=10.0,
                description="the About box to open")
-    about = next(w for w in assistant.windows if w._handle not in before)
+    box = next(w for w in assistant.windows if w._handle not in before)
+    yield box
+    if box.exists:
+        box.close()
+
+
+@pytest.fixture
+def closed_about(about):
+    """The About box, closed again: a ``Window`` whose window is gone.
+
+    Closing destroys it (measured), so its handle is dead rather than hidden -- the case the
+    agent used to treat exactly like "no handle given".
+    """
     about.close()
     wait_until(lambda: not about.exists, timeout=10.0, description="the About box to go away")
     return about
@@ -672,4 +839,14 @@ def test_typing_at_a_closed_window_raises_and_types_nowhere(closed_about, bookma
     bookmarks.click()
     with pytest.raises(StaleObjectError):
         closed_about.keyboard.type("zz")
+    expect(bookmarks).to_have_text("")
+
+
+def test_typing_ends_with_the_window_it_is_meant_for(about, bookmarks):
+    """The Return closes the box. What came after it went to the window behind, or nowhere."""
+    bookmarks.fill("")
+    bookmarks.click(mode="synthetic")
+    with pytest.raises(StaleObjectError, match="when 1 of the 4 characters had been typed"):
+        about.keyboard.type("\nabc", delay=0.1)
+    assert not about.exists
     expect(bookmarks).to_have_text("")

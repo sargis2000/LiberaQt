@@ -20,10 +20,11 @@ else's screen for no reason at all.
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
-from liberaqt.errors import LiberaQtError
+from liberaqt.errors import InvalidSelectorError, LiberaQtError
 
 # ------------------------------------------------------------------ the four rules
 
@@ -416,6 +417,16 @@ def test_a_type_typo_leads_with_the_nearest_class(win):
     assert misses[0]["class"] == "QToolButton", misses
     assert misses[0]["text"] == "Zoom in", misses
     assert misses[0]["failed_predicates"] == ["type"], misses
+
+
+@pytest.mark.parametrize("selector", [
+    "QToolButton[text~='(']", "QToolBar:has(QToolButton[text~='('])"])
+def test_a_broken_regular_expression_is_the_fault_of_the_selector(win, selector):
+    """It matched nothing, for the whole timeout, and the error then spoke of no such object."""
+    began = time.monotonic()
+    with pytest.raises(InvalidSelectorError, match=r"\[text~='\('\] is not a regular expression"):
+        win.locator(selector).click(timeout=10)
+    assert time.monotonic() - began < 5, "it can only be waited for in vain"
 
 
 def test_an_empty_menu_says_so(win):

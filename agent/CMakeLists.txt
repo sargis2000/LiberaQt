@@ -38,11 +38,13 @@ set(LIBERAQT_SOURCES
   src/loopback.cpp
   src/dispatcher.cpp
   src/item_handles.cpp
+  src/item_search.cpp
   src/object_registry.cpp
   src/meta_invoke.cpp
   src/selector_engine.cpp
   src/widget_backend.cpp
   src/input_synth.cpp
+  src/drag_and_drop.cpp
   src/menu_walker.cpp
   src/screenshot.cpp
   src/recorder.cpp
@@ -50,6 +52,7 @@ set(LIBERAQT_SOURCES
   src/signal_waiter.cpp
   src/url_capture.cpp
   src/value_codec.cpp
+  src/wayland_popups.cpp
 )
 
 # Give this build a plugin key no other ABI can claim.

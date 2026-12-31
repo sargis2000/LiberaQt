@@ -53,6 +53,18 @@ def _libraries_of(file: Path, kit: Path) -> set[Path]:
     return found
 
 
+def _platform_plugins(kit: Path) -> list[Path]:
+    """The plugins an application is shipped with, to have windows in this session."""
+    plugins = kit / "plugins"
+    if WINDOWS:
+        return [plugins / "platforms" / "qwindows.dll"]
+    names = ["platforms/libqxcb.so", "platforms/libqoffscreen.so"]
+    if os.environ.get("WAYLAND_DISPLAY"):           # there may be no X server beside it
+        names += ["platforms/libqwayland-generic.so", "platforms/libqwayland.so",
+                  "wayland-shell-integration/libxdg-shell.so"]
+    return [plugins / name for name in names if (plugins / name).is_file()]
+
+
 @pytest.fixture
 def ship(qt_tool, tmp_path):
     """Copy a Qt tool with the libraries it uses itself, and no others.
@@ -67,9 +79,8 @@ def ship(qt_tool, tmp_path):
         pytest.skip(f"{linguist} is not in a Qt kit of its own, so it cannot be copied out of one")
 
     def make(*names: str, without: str | None = None) -> Path:
-        platforms = ("qwindows.dll",) if WINDOWS else ("libqxcb.so", "libqoffscreen.so")
         for tool in (linguist.with_stem(name) for name in names):
-            files = [tool, *(kit / "plugins" / "platforms" / name for name in platforms)]
+            files = [tool, *_platform_plugins(kit)]
             if not tool.is_file():
                 continue
             used = {library for file in files for library in _libraries_of(file, kit)}

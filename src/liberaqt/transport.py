@@ -222,7 +222,8 @@ class Transport:
             ConnectionLostError: The socket is not open, or dropped before the reply arrived: the
                 application has quit, or crashed.
             TimeoutError: No reply arrived -- either the AUT's GUI thread is blocked or
-                this process is not reading the socket. See :meth:`_timeout_hint`.
+                this process is not reading the socket. See :meth:`_timeout_hint`. ``data`` then
+                has the command under ``"unanswered"``, and it may be carried out yet.
             LiberaQtError: The agent reported an error, translated to the matching subclass.
         """
         if not self.is_connected:
@@ -256,6 +257,8 @@ class Transport:
             raise TimeoutError(
                 f"no response to {cmd} within {timeout:.1f}s",
                 hint=self._timeout_hint(),
+                # Tells it from a timeout that the agent reports, which is an answer.
+                data={"unanswered": cmd},
             )
 
         if pending.failure is not None:
@@ -364,7 +367,8 @@ class Transport:
         raise ConnectionLostError(
             f"the agent at {self.host}:{self.port} did not answer within {timeout:.0f}s",
             hint="It answers from the application's event loop, so the application is busy or "
-                 "blocked. Give one that is slow to start longer: launch(timeout=...).")
+                 "blocked. Give one that is slow to start longer: launch(), attach_child() and "
+                 "connect() take a timeout.")
 
     def _read_loop(self) -> None:
         try:

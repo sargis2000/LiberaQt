@@ -51,6 +51,7 @@ class Cmd:
 
     # widgets / models
     ITEM_RECT = "widget.item_rect"
+    HEADER_RECT = "widget.header_rect"
     MODEL_DATA = "widget.model_data"
     SELECT_ITEM = "widget.select_item"
     MENU_TRIGGER = "widget.menu_trigger"
@@ -116,6 +117,23 @@ def decode_value(value):
     if isinstance(value, list):
         return [decode_value(v) for v in value]
     return value
+
+
+def check_state(info: dict) -> str | None:
+    """How something that can be ticked stands, by what ``object.info`` says of it.
+
+    Args:
+        info: The reply to ``object.info``.
+
+    Returns:
+        ``"checked"``, ``"unchecked"``, or ``"partially checked"`` for a box that shows a dash,
+        which is neither. ``None`` for something that cannot be ticked.
+    """
+    if info.get("checked") is None:
+        return None
+    if info.get("partially_checked"):
+        return "partially checked"
+    return "checked" if info["checked"] else "unchecked"
 
 
 class OpaqueValue:

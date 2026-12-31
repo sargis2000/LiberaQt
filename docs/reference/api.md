@@ -19,6 +19,10 @@ Generated from the docstrings in `src/liberaqt/`, so it cannot drift from the co
 
 ::: liberaqt.window.Window
 
+What `Window.menu()` returns:
+
+::: liberaqt.window.MenuAction
+
 ## Locator
 
 The largest surface, and the one you use most.
@@ -45,6 +49,10 @@ What a Help entry or a link hands to the desktop, and reading the page it points
 ::: liberaqt.expect.expect
 
 ::: liberaqt.expect.LocatorAssertions
+
+::: liberaqt.expect.WindowAssertions
+
+::: liberaqt.expect.MenuAssertions
 
 ## Selectors
 

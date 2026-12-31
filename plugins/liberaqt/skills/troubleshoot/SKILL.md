@@ -43,7 +43,8 @@ port") or `AgentMismatchError`. Check these in order:
    - **Static Qt.** The application cannot be instrumented this way, by any means. Only an
      application built with the agent embedded can be driven.
    - **`CANNOT TELL`.** A script or an AppImage, which does not say which Qt the application behind
-     it uses. Say it with `launch(exe, qt="5.15")`.
+     it uses. Say it with `launch(exe, qt="5.15")`, as text, and install the agent by naming the
+     application itself: `liberaqt agents install "<application>"`.
    - **No Qt found.** Either this is not a Qt application, or its Qt is in a folder that only a
      variable names, `PATH` on Windows and `LD_LIBRARY_PATH` on Linux. An IDE sets that for a
      program it has just built. Run `doctor` with the same variable set, and pass it to
@@ -92,9 +93,8 @@ Qt child processes inherit the injection environment and load their own agents. 
 
 ### 1. Find the real error
 
-A failure that was retried is raised as `LiberaQtTimeoutError`, with the real error on
-`__cause__`, sometimes two levels down. Walk to the end of the chain before you reason about the
-failure:
+A failure that was retried is raised as `LiberaQtTimeoutError`, with the real error at the end of
+its `__cause__` chain. Walk there before you reason about the failure:
 
 ```python
 def root_cause(exc):
@@ -148,10 +148,11 @@ field once for every `QWidget` around it in `QWidget QLineEdit`: `liberaqt agent
 |---|---|
 | not visible | bring it on screen: open its tab, menu or dock first |
 | outside the window ("in the dock 'Index', whose tab is not current") | `select_tab(text="Index")` on the dock's tab bar first |
-| scrolled out of view (`highlight()`) | `scroll_into_view()`, or `wheel` on the view it is in |
+| scrolled out of view | `scroll_into_view()`, or `wheel` on the view it is in |
 | covered by a widget | close or move the widget that covers it. A `QCompleter` popup holds a mouse grab; press Escape first |
-| blocked by a modal dialog | deal with that dialog first |
-| disabled | wait for it to become enabled: `expect(loc).to_be_enabled()` |
+| blocked by a modal dialog, also "the menu bar cannot be clicked" | deal with that dialog first |
+| disabled, also "the item at row 3 is disabled" | wait for it to become enabled: `expect(loc).to_be_enabled()` |
+| "nothing can be dropped on the target" | what is wrong with the target of `drag_to` follows: the same reasons as above |
 | read-only (`fill`) | a user could not type there either; the test is wrong |
 | cannot take focus (`type`) | aim at the field, not at a label or status bar |
 
@@ -161,7 +162,8 @@ acceptable to test, and say why in a comment.
 **`StaleObjectError`**: the object was destroyed, usually a dialog that closed. Fetch the `Window`
 or locator again rather than reusing the old one. For a row (`the item is no longer in the view`)
 the view has no such row now: it was removed or filtered out, or it reads something else, and the
-message says which one was asked for.
+message says which one was asked for. "The window closed when 3 of the 10 characters had been typed"
+is from `type()`: the text itself closed the window, or the application did, and the rest was not typed.
 A screenshot or `keyboard.type()` through a closed dialog's `Window` raises it too. An older
 agent answered those with the *active* window instead, its picture or its focused field, so if
 a screenshot shows the wrong window or keys land in the wrong field after a dialog closed, run
@@ -172,6 +174,12 @@ not retried, so it arrives within milliseconds. Check `app.capabilities["command
 `app.supports("...")`. In 0.1.x that means mouse input and `highlight()` at QML items,
 `evaluate()`, the recorder, and `app.screenshot()` while the application is in the background.
 An agent from 0.1.0-dev.6 or older also refuses screenshots of a Quick window or item.
+
+**"was sent, and the application did not answer"**: a `LiberaQtTimeoutError` with no cause to look for
+in the locator. The application was busy for longer than the timeout, or hangs, so the action may
+have been done and is not sent again. Raise the timeout (`--liberaqt-timeout`, or `timeout` in
+`liberaqt.toml`) if it is only slow. A `drag_to` with an agent from 0.1.0.dev9 or older ends like
+this on Windows: `liberaqt agents update`.
 
 **`IdleTimeoutError`**: the action happened; the application was still busy when the wait for
 idle afterwards ran out. Do not retry the action, which would perform it twice. If the
@@ -186,6 +194,8 @@ whose host is too, a wait can still take seconds: raise `default_timeout` there.
 while the menu was open, and Qt closes every menu then. A newer agent clicks the path open again,
 up to three times, so update one from 0.1.0-dev.8 or older. If it says that another program came to
 the front several times in a row, close that program, or run the tests on a desktop of their own.
+When it happens every time, the test has left a menu open with a click of its own, which an agent
+from 0.1.0-dev.9 or older does not close.
 
 **`ConnectionLostError`**: the application is gone. It crashed, or had already quit when the
 test went on; the action that makes it quit does not raise this. `app.close()` returns its exit
@@ -193,18 +203,29 @@ code, and `app.logs` holds its last words. With an agent from 0.1.0-dev.8 or old
 raises it too.
 
 **`InvalidSelectorError`**: the selector does not parse. The message gives the offset and
-puts a `^` under the problem.
+puts a `^` under the problem. For a regular expression in it (`~=`), it says what is wrong with that.
 
 ### 3. The test does the wrong thing without failing
 
 - **Two clicks act as a double click**, and open what the test only meant to select. An agent from
   0.1.0-dev.8 or older does that when they follow each other quickly: `liberaqt agents update`.
   `double_click()` is for when you mean one.
+- **Clicks hit the wrong thing, too far to the left and too high.** An agent from 0.1.0-dev.9 or
+  older clicks, scrolls and drags like that in an application that Qt scales, and reports success:
+  `liberaqt agents update`. LiberaQT starts an application unscaled, so look for `QT_SCALE_FACTOR` or
+  `QT_SCREEN_SCALE_FACTORS` in the environment, or for `QT_ENABLE_HIGHDPI_SCALING` set to 1.
+- **`menu("A > B > C").trigger()` or `select_option()` does nothing.** An agent from 0.1.0-dev.9 or
+  older lost the click in a submenu with Qt 6.8 and later, nearly always on X11. It also lost the one
+  at an option that lies where the combo box was clicked: on Linux, and wherever the Fusion style is
+  used, that is the first option while nothing is chosen. Both reported success, so assert the
+  outcome, and run `liberaqt agents update`.
 - **The click does nothing.** Is a popup holding the mouse grab? Is the window inactive? A native
   press activates the window first, a synthetic one does not. Was the target still animating?
   Waiting for idle does not cover animations in 0.1.x, so assert the end state with `expect`.
 - **Typing goes nowhere.** Nothing has focus while the application is in the background. Click
-  the field first, then assert on the field's text rather than on focus.
+  the field first, then assert on the field's text rather than on focus. An editor that a double click
+  opened, in a cell for one, may have closed again: many do when another program comes to the front.
+  Type into the editor's own locator, so that the test says so.
 - **Typing at a QML item changes a field in another window.** An agent from 0.1.0-dev.6 or older
   sends keys aimed at Qt Quick to the widget window's focused field and reports success. Run
   `liberaqt agents update`, and assert on the field that should *not* change as well.
@@ -213,7 +234,8 @@ puts a `^` under the problem.
   `.first` picking a different object depending on timing. A `sleep` is never the fix.
 - **The test passes when it should not.** Check the assertion can fail: change the expected value
   and watch it go red. A negative assertion such as "this has gone" should use
-  `expect(loc).to_have_count(0)` or `.not_.to_exist()`.
+  `expect(loc).to_have_count(0)` or `.not_.to_exist()`. With LiberaQT 0.1.0.dev9 or older, any other
+  `not_` assertion also passes when the selector finds nothing: `pip install -U liberaqt`.
 
 ## Things that look like bugs and are not
 

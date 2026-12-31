@@ -4,8 +4,11 @@
 
 #include <QVariantMap>
 
+#include <functional>
+
 namespace liberaqt {
 
+class CommandError;
 class ObjectRegistry;
 
 // Synthesises input events.
@@ -18,13 +21,12 @@ class ObjectRegistry;
 //     between press and release, double-click detection, popup dismissal, focus changes, and
 //     blocking input to a window a modal dialog has disabled. Widgets see spontaneous() events.
 //
-//   Synthetic -- QCoreApplication::sendEvent aimed at one widget. None of the above happens; the
-//     widget's handler is simply called. Retained because it still reaches a target that is
-//     scrolled out of view or covered, which a real click cannot.
+//   Synthetic -- events aimed at one widget. None of the above happens; the widget's handler is
+//     simply called. Retained because it still reaches a target that is scrolled out of view or
+//     covered, which a real click cannot.
 //
-// Everything here only *queues*: the platform event dispatcher drains the queue on the next pass
-// through the event loop. Callers must therefore be asynchronous commands that resolve a turn
-// later -- see the note in compat.h.
+// Everything here only *queues*, in both: the event loop delivers it on its next pass. Callers must
+// therefore be asynchronous commands that resolve a turn later -- see the note in compat.h.
 class InputSynth
 {
 public:
@@ -55,7 +57,12 @@ public:
     static QVariantMap click(ObjectRegistry &registry, const QVariantMap &params);
     static QVariantMap hover(ObjectRegistry &registry, const QVariantMap &params);
     static QVariantMap key(ObjectRegistry &registry, const QVariantMap &params);
-    static QVariantMap typeText(ObjectRegistry &registry, const QVariantMap &params);
+
+    // Types a text, and calls `typed` once all of it has been queued, or `failed` when the window
+    // closed before that. Both may come later: with a delay, one character follows another.
+    static void typeText(ObjectRegistry &registry, const QVariantMap &params,
+                         std::function<void()> typed,
+                         std::function<void(const CommandError &)> failed);
     static QVariantMap setText(ObjectRegistry &registry, const QVariantMap &params);
 
     // Held keys and buttons, for shortcuts and modifier-dependent behaviour. Unlike key(), these
@@ -65,14 +72,19 @@ public:
 
     static QVariantMap wheel(ObjectRegistry &registry, const QVariantMap &params);
 
-    // Lets go of every key and button input.press left down, where it was pressed. Called when
-    // the driver disconnects: a test that dies mid-drag must not leave the application with a
-    // button down or Shift held for whatever the user does next.
+    // Whether a button of the agent's mouse is down, as far as the application can know.
+    static bool isPressing();
+
+    // Lets go of every key and button input.press left down, drops nothing that is being dragged,
+    // and types no further. Called when the driver disconnects: a test that dies mid-drag must not
+    // leave the application with a button down or Shift held for whatever the user does next.
     static void releaseHeld();
 
-    // Press on the source, move across in steps, release on the target. The intermediate moves
-    // matter: many widgets only begin a drag once the pointer has travelled far enough.
-    static QVariantMap drag(ObjectRegistry &registry, const QVariantMap &params);
+    // Press on the source, move across in steps, release on the target, and then call `dropped`.
+    // The intermediate moves matter: many widgets only begin a drag once the pointer has travelled
+    // far enough.
+    static void drag(ObjectRegistry &registry, const QVariantMap &params,
+                     std::function<void(const QVariantMap &)> dropped);
 
     // TODO(m2): IME composition
 };

@@ -29,7 +29,7 @@ with liberaqt() as qd:
 ```python
 qd.launch(executable, args=[], cwd=None, env=None, qt=None,
           object_map=None, timeout=30.0, record=False) -> Application
-qd.connect(port=..., token=...) -> Application       # attach to a running agent
+qd.connect(port=..., token=..., timeout=10.0) -> Application   # attach to a running agent
 ```
 
 `qt=` forces an agent build when auto-detection is ambiguous (e.g. an app that ships two Qt
@@ -82,20 +82,22 @@ loc.click(button="left", modifiers=None, position=None, count=1)
 loc.double_click(); loc.right_click(); loc.hover()
 loc.fill(text)              # clear + set + commit  (fast, no per-key events)
 loc.type(text, delay=0)     # real key events, for apps with keystroke handlers
-loc.press("Ctrl+S")
+loc.press("Ctrl+S")         # or several in turn: "Ctrl+K, Ctrl+C"
 loc.clear()
 loc.check(); loc.uncheck(); loc.set_checked(bool)     # also a group box, a row's tick box
 loc.select_option(text=... | index=...)     # combo boxes
 loc.select_item(text=... | row=..., column=...)   # item views
+loc.click_header("Price")   # the header of a table's or a tree's column
 loc.scroll_into_view(); loc.wheel(dy=...)
-loc.drag_to(other_locator)
+loc.drag_to(other_locator)  # drag and drop included
 loc.screenshot(path=None)
 ```
 
 State (each is a single round trip, no retry — use `expect` for retrying checks):
 
 ```python
-loc.text; loc.value; loc.is_visible; loc.is_enabled; loc.is_checked
+loc.text; loc.value; loc.is_visible; loc.is_enabled
+loc.is_checked; loc.is_partially_checked        # the second for a box with three states
 loc.geometry; loc.class_name; loc.object_name
 loc["someProperty"]              # read any Q_PROPERTY
 loc["someProperty"] = 42         # write any Q_PROPERTY
@@ -108,13 +110,16 @@ Convenience wrappers where the raw property model is too fiddly:
 ```python
 table = win.locator("QTableView#orders")
 table.row(has_text="INV-1042")   # that row, wherever sorting or filtering moves it
+table.row(has_text="INV-1042").cell("Total").text
 table.cell(row=3, column="Total").text
 table.to_records()               # whole model as list[dict], for data assertions
 
 tree = win.locator("QTreeView#project")
 tree.item("src/main.cpp").click()        # .expand() is NOT IMPLEMENTED
 
-menu = win.menu("File > Recent > foo.txt").trigger()
+win.menu("File > Recent > foo.txt").trigger()
+win.menu("Edit > Paste").is_enabled      # opens the menu, reads it, closes it
+win.menu("View").entries()
 ```
 
 ## 6. Assertions
@@ -124,12 +129,15 @@ from liberaqt import expect
 
 expect(loc).to_be_visible(timeout=5)
 expect(loc).to_be_enabled()
-expect(loc).to_be_checked()
+expect(loc).to_be_checked()                 # or to_be_partially_checked()
 expect(loc).to_have_text("Done")            # exact, whitespace-normalised
 expect(loc).to_contain_text("Done")
 expect(loc).to_have_property("value", 42)
 expect(loc).to_have_count(3)
+expect(loc).not_.to_have_text("Loading")    # the object still has to be there
 expect(win).to_have_title("Settings")
+expect(win.menu("Edit > Paste")).to_be_enabled()
+expect(dialog).to_be_hidden()               # closed; a window takes all of these
 expect(app).to_have_no_window(title="Splash")   # NOT IMPLEMENTED
 ```
 

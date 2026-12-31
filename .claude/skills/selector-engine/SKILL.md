@@ -49,8 +49,11 @@ feature the client emits must be one the agent says it evaluates**.
 
 ## Pseudo-classes and filters
 
-* **A pseudo-class reads the Qt property of its own name**, except `:focused`, which reads
-  `activeFocus`, then `focus`. No Qt class has a `focused` property, so it used to match nothing.
+* **A pseudo-class reads the Qt property of its own name**, with two exceptions. `:focused` reads
+  `activeFocus`, then `focus`; no Qt class has a `focused` property, so it used to match nothing.
+  `:checked` asks `SelectorEngine::checkState()`, as everything else that reports a tick does: a box
+  showing the dash of a third state is not checked, and neither is a group box that has no tick box,
+  although its `checked` property is true.
 * **`:has(X)` and `:parent(X)` are filters**: both return the object on the *left*.
   `QPushButton:parent(QDockWidget)` is a button, not a dock.
 * **`filter(has_not=...)` is a field of the step (`Step.has_not`), mirroring `:has`.** It used to
@@ -61,6 +64,11 @@ feature the client emits must be one the agent says it evaluates**.
   `_require_features` before `object.find` and `object.ancestor`, and refuses `has_not` with
   `UnsupportedOperationError` to an agent that does not list it, because silence was the bug.
   A new selector feature goes in that list and in `_require_features`.
+* **What cannot match is refused before the search**, as `InvalidSelectorError`, and is not retried:
+  a `:nth()` that is no number by the client, a broken regular expression after `~=` by the agent
+  (`invalid_params` with `data.selector`), which has the engine that would run it. The search used
+  to go on until the timeout and then report "not found".
+* **`[name!='x']` matches an object without a property `name`**, so a misspelt one matches all.
 
 ## Going upwards
 
@@ -90,7 +98,8 @@ subclass: `ancestor("QDockWidget")` returns a plain `QDockWidget` in Assistant a
 * **Two handles can name one row**, asked for in two ways (`row(index=0)` and `item("Mango")`), and
   part ways once the rows move. "Compare handles" is for objects; compare what rows read.
 * **`exists` is `False`, not an error, inside a closed window**: a `StaleObjectError` from the
-  root means the object is not there.
+  root means the object is not there. Of a `Window` itself it says whether the window is open, so it
+  is `False` for a dialog that its application keeps and only hides.
 * **Strictness**: an action needs exactly one match. `AmbiguousSelectorError` is retryable, so an
   ambiguous locator surfaces as a timeout whose root cause names the candidates.
 

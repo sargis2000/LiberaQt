@@ -20,7 +20,7 @@ wait_until(lambda: any(w.class_name == "QMessageBox" for w in app.windows), time
 box = next(w for w in app.windows if w.class_name == "QMessageBox")
 expect(box.locator("QLabel#qt_msgbox_label")).to_contain_text("unsaved changes")
 box.locator("QPushButton[text='Yes']").click()
-wait_until(lambda: not box.exists, timeout=10, description="the message box closed")
+expect(box).to_be_hidden()                   # it has closed
 ```
 
 - The message is `QLabel#qt_msgbox_label`, the detail text is `QLabel#qt_msgbox_informativelabel`,
@@ -62,7 +62,7 @@ def test_opening_a_file_shows_its_name(app, win, tmp_path):
     dlg = app.wait_for_window(title="Open File", timeout=10)
     dlg.locator("QLineEdit#fileNameEdit").fill(str(path))
     dlg.locator("QPushButton[text='Open']").click()
-    wait_until(lambda: not dlg.exists, timeout=10, description="the file dialog closed")
+    expect(dlg).to_be_hidden()
     expect(win).to_have_title("sample.txt[*] - My Editor")   # raw title, see setup
 ```
 
@@ -78,6 +78,8 @@ def test_opening_a_file_shows_its_name(app, win, tmp_path):
 ```python
 assert win.menu("File").entries() == ["New", "Open...", "Save", "Quit"]   # read once, on purpose
 win.menu("File > Export > PDF...").trigger()
+expect(win.menu("Edit > Paste")).to_be_disabled()     # as the open menu shows it
+expect(win.menu("View > Status Bar")).to_be_checked()
 table.row(has_text="draft.txt").context_menu("Rename")
 win.keyboard.press("Ctrl+F")
 expect(win.locator("FindWidget")).to_be_visible()
@@ -126,6 +128,8 @@ expect(dlg.locator("QSpinBox#interval")).to_have_value(8)
   centre is a dead zone a user's click would miss too.
 - `check()` also ticks a group box through its title, and a row of a list or table that has a tick
   box: `view.row(has_text="Autosave").check()`.
+- A box with three states shows a dash for the third one, which is neither checked nor unchecked.
+  `check()` clicks past it, and `expect(box).to_be_partially_checked()` is for the dash itself.
 - A radio button cannot be *un*checked, in either mode, because a user cannot do that either:
   `uncheck()` raises. Check another one in its group.
 - `to_have_value` is for sliders and spin boxes. A text field's content is `to_have_text`.
@@ -134,21 +138,16 @@ expect(dlg.locator("QSpinBox#interval")).to_have_value(8)
 
 ## Tables, trees and lists
 
-A cell has no object of its own, so these address one by position or text. They retry and scroll
-the view themselves:
+A cell has no object of its own, so these address one by position or text. They retry, and an action
+scrolls the view to its row first:
 
 ```python
 table = win.locator("QTableView#results")
-table.row(has_text="Widget A", timeout=30)         # waits for a model filled by a worker thread
-expect(table.cell(0, "Status")).to_have_text("Done")   # row 0, by index
-
-
-def status_of(name):
-    return next((r["Status"] for r in table.to_records() if r["Name"] == name), None)
-
-
-wait_until(lambda: status_of("Widget A") == "Done", timeout=30, description="Widget A done")
-table.row(has_text="Widget A").context_menu("Delete")
+row = table.row(has_text="Widget A", timeout=30)   # waits for a model filled by a worker thread
+expect(row.cell("Status")).to_have_text("Done")    # a cell of that very row
+expect(table.cell(0, "Status")).to_have_text("Done")   # of row 0, by index
+table.click_header("Status")                       # sorts, in many views
+row.context_menu("Delete")
 
 tree = win.locator("QTreeView")
 tree.select_item(text="Settings")
@@ -157,12 +156,15 @@ children = tree.item("Settings").to_records()      # that item's children, as di
 
 - `row(has_text=...)` means *containing*. `item(text)` is exact. Use `item()` whenever one
   label is a substring of another ("Synthesize" and "Verify Pre-Synthesized Design").
-- `cell(row, column)` takes a 0-based column number or a header text. `headers()` lists the
-  header texts, and `to_records(max_rows=...)` reads rows as dicts keyed by them.
-- Chained off a row, `row()`, `cell()`, `item()` and `to_records()` work on that row's
-  **children**, which is how to walk down a tree. So `table.row(has_text="Widget A").cell(0, 1)`
-  is not that row's second column. To read another column of a row you found by its text, read
-  `to_records()`, as `status_of` does above, or address the cell by index on the view.
+- A column is a 0-based number or a header text. `headers()` lists the header texts, where a second
+  column of the same caption is `"Name [2]"`, and `to_records(max_rows=...)` reads rows as dicts keyed
+  by them.
+- Chained off a row, `cell(column)` is a cell of that row. `row()`, `item()`, `to_records()` and
+  `cell(row, column)` work on its **children**, which is how to walk down a tree. So
+  `table.row(has_text="Widget A").cell(0, 1)` is not that row's second column, and `.cell(1)` is.
+- In a tree that loads its branches as they are opened, such as a file tree, search for the branch
+  first: `tree.item("src").item("main.cpp").click()`. A search of the whole tree gives up after a
+  hundred closed branches, and says so.
 - A row you keep stays the row you asked for. Found by its text, it is followed when the view is
   sorted or filtered, for as long as it reads that text; asked for by index, it is whatever is
   there now. So check that a deletion worked on the row itself, not on the number of rows:
@@ -177,8 +179,17 @@ children = tree.item("Settings").to_records()      # that item's children, as di
   (`limitations.md`).
 - Keys go to the view's *current* row, whichever row you aim them at. Click the row first:
   `row.click()`, then `row.press("Delete")`.
-- Editing a cell in place (double-click, type, Return) is not covered by these measurements.
-  Check it against your application before you rely on it.
+- To edit a cell in place, double-click it and type into the **editor**, not into the view:
+
+  ```python
+  row.cell("Name").double_click()
+  table.locator("QLineEdit:visible").type("<Ctrl+A>Widget B<Return>")
+  expect(table.row(has_text="Widget B")).to_exist()
+  ```
+
+  Many editors close when they lose the focus, which happens when another program comes to the
+  front. Typed at the view, the text then goes somewhere else; typed at the editor, a test says that
+  it has gone. For the same reason, do not run two GUI suites on one desktop at a time.
 
 ## Wizards and stacked pages
 
@@ -299,10 +310,29 @@ canvas.context_menu("Properties", position=(120, 80))
 
 ## Drag and drop
 
-`loc.drag_to(target)` presses, moves in steps and releases, holding the press-to-release grab
-as a real drag does. `win.mouse.down()` / `move()` / `up()` compose one by hand. Measured here
-as a text selection. A drop onto another widget runs the application's own drag-and-drop code, so
-assert what the drop produced rather than that the drag "succeeded".
+```python
+todo, done = win.locator("QListWidget#todo"), win.locator("QListWidget#done")
+todo.row(has_text="Write report").drag_to(done)
+expect(done.row(has_text="Write report")).to_exist()
+
+win.keyboard.down("Ctrl")                            # with a key held, as a user copies
+todo.row(has_text="Call Ani").drag_to(done)
+win.keyboard.up("Ctrl")
+```
+
+- `drag_to` presses, moves in steps and lets go. It works for what an application drags with Qt's
+  drag and drop -- rows, text, files onto a window -- and for a slider or a splitter. The real mouse
+  is not used, and may be anywhere.
+- Whether a drop is accepted, and what it does, is the application's own code, so assert what it
+  produced. `drag_to` returns normally when the target refuses the drop.
+- A target that is hidden, covered, scrolled away or behind a modal dialog is refused at once. Between
+  two rows of one view, both have to fit in it.
+- By hand, to call a drag off or to pass over something on the way: `row.hover()`,
+  `win.mouse.down()`, `todo.hover()`, `done.hover()`, and then `win.mouse.up()` to drop or
+  `win.keyboard.press("Escape")` to call it off. Move at least twice before letting go: Qt 5 picks a
+  row up on the second move. For the same reason `steps=1` drags nothing there.
+- With LiberaQT 0.1.0.dev9 or older, this stops the application on Windows until somebody moves the
+  mouse: update it (`limitations.md`).
 
 ## Closing the application
 

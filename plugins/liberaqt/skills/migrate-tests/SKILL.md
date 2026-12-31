@@ -52,6 +52,7 @@ most tests port directly. The biggest change is waiting: Squish makes you wrap o
 | `waitForObjectItem(view, "row/column")`, `clickItem(...)` | `view.cell(row, column).click()`, `view.select_item(text=...)`, `view.row(has_text=...)` |
 | `test.compare(o.text, "x")` | `expect(loc).to_have_text("x")` |
 | `test.verify(o.enabled)` | `expect(loc).to_be_enabled()` |
+| `dragAndDrop(a, x, y, b, x2, y2, Qt.MoveAction)` | `a.drag_to(b)`; for a copy, hold the key: `win.keyboard.down("Ctrl")` before it and `up("Ctrl")` after |
 | `object.exists(name)` | `loc.exists`, or `expect(loc).to_exist()` |
 | `findObject(name)` (fails at once) | `loc.resolve(timeout=0)` |
 | `snooze(2)` | delete it, and wait for what it was waiting for |

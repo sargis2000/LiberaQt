@@ -9,6 +9,7 @@ survive the UI not being ready yet, which is the single largest source of flakin
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, Union
 
@@ -21,8 +22,9 @@ from .errors import (
     StaleObjectError,
     UnsupportedOperationError,
 )
-from .keyboard import split_chords
-from .protocol import Cmd, decode_value
+from .errors import TimeoutError as LiberaQtTimeoutError
+from .keyboard import keystrokes
+from .protocol import Cmd, check_state, decode_value
 from .waits import retry, settle
 
 if TYPE_CHECKING:
@@ -275,9 +277,18 @@ class Locator:
     # ------------------------------------------------------------------ resolution
 
     def _find(self, limit: int = 0, allow_empty: bool = False) -> list[str]:
-        # A scoped child resolves its parent first: the parent is the root to search beneath.
-        # Deferred to here rather than done when chaining, so building a locator stays free.
-        root = self._parent.resolve() if self._parent is not None else self._root
+        root = self._root
+        if self._parent is not None:
+            # A scoped child resolves its parent first: the parent is the root to search beneath.
+            # Deferred to here rather than done when chaining, so building a locator stays free.
+            # One look, because how long to wait is up to the caller: this used to wait for the
+            # parent itself, so `exists`, which does not wait, took the whole session timeout.
+            try:
+                root = self._parent._resolve_now()
+            except ObjectNotFoundError:
+                if allow_empty:
+                    return []           # nothing is inside what is not there
+                raise
         _require_features(self._session, self._selector)
         result = self._session.call(
             Cmd.FIND,
@@ -304,24 +315,32 @@ class Locator:
                 the real reason, which is usually an ObjectNotFoundError listing near misses or
                 an AmbiguousSelectorError naming the candidates.
         """
-        timeout = self._session.timeouts.resolve(timeout)
+        return retry(self._resolve_now, timeout=self._session.timeouts.resolve(timeout),
+                     description=f"locator {self._selector}")
 
-        def once() -> str:
-            handles = self._find(limit=0)
-            if self._index is not None:
-                try:
-                    return handles[self._index]
-                except IndexError as exc:
-                    raise ObjectNotFoundError(
-                        f"{self._selector} :nth({self._index}) (only {len(handles)} matches)"
-                    ) from exc
-            if len(handles) > 1 and self._strict:
-                raise AmbiguousSelectorError(
-                    self._selector, self._describe(handles[:8]), total=len(handles)
-                )
-            return handles[0]
+    def _resolve_now(self) -> str:
+        """Resolve to exactly one handle in one attempt, for a caller that retries by itself.
 
-        return retry(once, timeout=timeout, description=f"locator {self._selector}")
+        Returns:
+            The agent handle for the matched object.
+
+        Raises:
+            ObjectNotFoundError: Nothing matched, or not as many objects as :meth:`nth` needs.
+            AmbiguousSelectorError: Several matched, and this locator is strict.
+        """
+        if self._bound is not None:
+            return self._bound
+        handles = self._find(limit=0)
+        if self._index is not None:
+            if not -len(handles) <= self._index < len(handles):
+                raise ObjectNotFoundError(
+                    f"{self._selector} :nth({self._index}) (only {len(handles)} matches)")
+            return handles[self._index]
+        if len(handles) > 1 and self._strict:
+            raise AmbiguousSelectorError(
+                self._selector, self._describe(handles[:8]), total=len(handles)
+            )
+        return handles[0]
 
     def _describe(self, handles: list[str]) -> list[dict]:
         """Describe candidate objects for an error message.
@@ -346,28 +365,31 @@ class Locator:
     # ------------------------------------------------------------------ actions
 
     def _act(self, cmd: str, params: dict | None = None, timeout: float | None = None,
-             actionable: bool = True) -> Any:
+             actionable: bool = True, takes: float = 0.0) -> Any:
         """Run the full action cycle: resolve, check actionability, act, wait for idle.
 
         The whole cycle is retried, not just the resolution, because an object can become
-        unactionable between being found and being used.
+        unactionable between being found and being used. The action itself is sent again only when
+        the agent has said that it did nothing.
 
         Args:
             cmd: Protocol command to send.
             params: Command parameters, merged with the resolved handle.
             timeout: Seconds to keep retrying. Defaults to the session timeout.
             actionable: Whether to require the object be visible, enabled and hit-testable.
+            takes: Seconds that the action itself takes, over and above ``timeout``.
 
         Returns:
             The command's result.
 
         Raises:
-            TimeoutError: The object never became actionable, wrapping the real reason.
+            TimeoutError: The object never became actionable, wrapping the real reason. Or the
+                action was sent and the application did not answer, which the message then says.
         """
-        return self._act_on(cmd, params, timeout=timeout, actionable=actionable)[1]
+        return self._act_on(cmd, params, timeout=timeout, actionable=actionable, takes=takes)[1]
 
     def _act_on(self, cmd: str, params: dict | None = None, timeout: float | None = None,
-                actionable: bool = True) -> tuple[str, Any]:
+                actionable: bool = True, takes: float = 0.0) -> tuple[str, Any]:
         """Do what :meth:`_act` does, and say which object it was done to.
 
         Args:
@@ -375,21 +397,23 @@ class Locator:
             params: Command parameters, merged with the resolved handle.
             timeout: Seconds to keep retrying. Defaults to the session timeout.
             actionable: Whether to require the object be visible, enabled and hit-testable.
+            takes: Seconds that the action itself takes, over and above ``timeout``.
 
         Returns:
             The object's handle, and the command's result.
         """
         timeout = self._session.timeouts.resolve(timeout)
+        deadline = time.monotonic() + timeout
 
         def once() -> tuple[str, Any]:
-            handle = self.resolve(timeout=0)
+            handle = self._resolve_now()
             if actionable:
                 info_params: dict[str, Any] = {"handle": handle, "require_actionable": True}
-                # The agent's reachability checks (modal in front, covered, parked off-window)
-                # apply to native delivery only, so the action's mode has to travel with the
-                # actionability probe too or the check would test the wrong delivery.
-                if params and params.get("mode"):
-                    info_params["mode"] = params["mode"]
+                # The agent's reachability checks (modal in front, covered, scrolled away) apply
+                # to native delivery only, and to the point that the input goes to. So both have
+                # to travel with the probe too, or it would test something else.
+                info_params.update({key: value for key, value in (params or {}).items()
+                                    if key in ("mode", "pos", "part") and value})
                 self._session.call(Cmd.OBJ_INFO, info_params, selector=self._selector)
             payload = {"handle": handle}
             payload.update(params or {})
@@ -398,11 +422,46 @@ class Locator:
             # tab, a row, a menu entry. The agent's message is the whole diagnosis and lists
             # what was really there; attaching the selector would make `from_agent_error`
             # rebuild it as "no object matched selector: QTabWidget" and throw that away.
-            return handle, self._session.call(cmd, payload)
+            return handle, self._send_once(cmd, payload, deadline, takes)
 
         result = retry(once, timeout=timeout, description=f"action {cmd} on {self._selector}")
         settle(self._session, f"{cmd} on {self._selector}")
         return result
+
+    def _send_once(self, cmd: str, payload: dict, deadline: float, takes: float = 0.0) -> Any:
+        """Send an action, and see to it that it is not sent again once it may have been done.
+
+        The answer comes when the application has handled the action, so it is waited for as long
+        as the action is allowed to take, and never for less than the session timeout. An
+        application that is busy for longer still has the action before it: sent again, a text
+        arrived in the field twice.
+
+        Args:
+            cmd: Protocol command to send.
+            payload: Its parameters.
+            deadline: When the time allowed for the action is up, on the monotonic clock.
+            takes: Seconds that the action itself takes, over and above that.
+
+        Returns:
+            The command's result.
+        """
+        allowed = max(deadline - time.monotonic(), self._session.timeouts.default) + takes
+        try:
+            return self._session.call(cmd, payload, timeout=allowed)
+        except LiberaQtTimeoutError as exc:
+            if "unanswered" not in exc.data:
+                raise                           # the agent gave up, and undid what it had opened
+            error = LiberaQtTimeoutError(
+                f"{cmd} on {self._selector} was sent, and the application did not answer. It may "
+                f"have been done, or may still be, so it was not sent again: {exc}")
+            error.retryable = False
+            raise error from exc
+        except LiberaQtError as exc:
+            # `internal` is something that broke while it was done, and "typed" says how much of a
+            # text had been.
+            if type(exc) is LiberaQtError or "typed" in exc.data:
+                exc.retryable = False
+            raise
 
     def click(self, button: str = "left", modifiers: list[str] | None = None,
               position: tuple | None = None, count: int = 1,
@@ -502,20 +561,16 @@ class Locator:
             mode: ``"native"`` or ``"synthetic"`` for this call only.
         """
         extra: dict[str, Any] = {"mode": mode} if mode else {}
-        for kind, value in split_chords(text):
-            if kind == "chord":
-                self._act(Cmd.KEY, {"key": value, **extra}, timeout=timeout)
-            else:
-                self._act(Cmd.TYPE_TEXT,
-                          {"text": value, "delay_ms": int(delay * 1000), **extra},
-                          timeout=timeout)
+        for cmd, params, takes in keystrokes(text, delay):
+            self._act(cmd, {**params, **extra}, timeout=timeout, takes=takes)
 
     def press(self, key: str, count: int = 1, timeout: float | None = None,
               mode: str | None = None) -> None:
         """Press a key or chord.
 
         Args:
-            key: Key name or chord, e.g. ``"Ctrl+S"``, ``"Enter"``, ``"Alt+F4"``.
+            key: Key name or chord, e.g. ``"Ctrl+S"``, ``"Enter"``, ``"Alt+F4"``, or several to
+                press one after the other: ``"Ctrl+K, Ctrl+C"``.
             count: How many times to press it.
             timeout: Seconds to wait for the object to become actionable.
             mode: ``"native"`` or ``"synthetic"`` for this call only.
@@ -542,6 +597,9 @@ class Locator:
         the tick box: anywhere else, the click selects the row. The state is read again after
         the click, because a click can leave it as it was.
 
+        A box with three states may need two clicks, since each one takes it to the next: from
+        unchecked to the dash of a partially checked one, to checked, and back to unchecked.
+
         Args:
             checked: Desired state.
             timeout: Seconds to wait for the object to become clickable, and then for its state
@@ -553,35 +611,62 @@ class Locator:
             TimeoutError: The click left the state as it was. A radio button that is on, for
                 one, goes off only when another in its group is checked.
         """
-        info = self._info()
-        if "checked" not in info:
+        info = self._info(reveal=True)
+        state = check_state(info)
+        if state is None:
             raise UnsupportedOperationError(
                 f"{self._selector} cannot be checked or unchecked: it has no such state",
                 hint="Use click() for something that only reacts to being clicked.")
-        if bool(info["checked"]) == checked:
-            return
+        wanted = "checked" if checked else "unchecked"
         params: dict[str, Any] = {"button": "left", "modifiers": [],
                                   "pos": info.get("check_point"), "count": 1}
         if mode:
             params["mode"] = mode
-        clicked, _ = self._act_on(Cmd.CLICK, params, timeout=timeout)
 
-        def followed() -> None:
-            # The object that was clicked, rather than the selector again: one that reads the
-            # state itself, such as QCheckBox[checked=false], finds another object by now.
+        # The object that was clicked first, rather than the selector again: one that reads the
+        # state itself, such as QCheckBox[checked=false], finds another object by then.
+        target: Locator = self
+        for click in ("first", "second"):
+            if state == wanted:
+                return
+            clicked, _ = target._act_on(Cmd.CLICK, params, timeout=timeout)
+            target = _HandleLocator(self._session, self._selector, clicked)
+            state = target._state_after_click(state, wanted, last=click == "second",
+                                              timeout=timeout)
+
+    def _state_after_click(self, before: str, wanted: str, last: bool,
+                           timeout: float | None) -> str:
+        """Wait until a click has changed what can be ticked.
+
+        Args:
+            before: The state before the click.
+            wanted: The state it is meant to come to.
+            last: Whether that was the last click, so no state but ``wanted`` will do.
+            timeout: Seconds to wait for it. Defaults to the session timeout.
+
+        Returns:
+            The new state.
+
+        Raises:
+            TimeoutError: The state stayed as it was, or came to another one than ``wanted`` with
+                the last click.
+        """
+        def followed() -> str:
             try:
-                now = self._session.call(Cmd.OBJ_INFO, {"handle": clicked})
+                now = check_state(self._info())
             except StaleObjectError:
-                return          # the click closed what it was in, so there is nothing to read
-            if bool(now.get("checked")) != checked:
+                return wanted       # the click closed what it was in, so there is nothing to read
+            if now is None or now == before or (last and now != wanted):
                 raise NotActionableError(
-                    f"it was clicked and is still {'un' if checked else ''}checked",
+                    f"it was clicked and is {'still ' if now == before else ''}"
+                    f"{now or 'not something that can be checked any more'}",
                     hint="A radio button goes off only when another in its group is checked. An "
                          "agent older than this client clicks the middle of a row or a group "
                          "box, which ticks nothing: see `liberaqt agents list`.")
+            return now
 
-        retry(followed, timeout=self._session.timeouts.resolve(timeout),
-              description=f"{'check' if checked else 'uncheck'} {self._selector}")
+        return retry(followed, timeout=self._session.timeouts.resolve(timeout),
+                     description=f"{self._selector} {wanted}")
 
     def check(self, **kw: Any) -> None:
         """Ensure the object is checked; what counts and what fails is in :meth:`set_checked`.
@@ -795,7 +880,7 @@ class Locator:
         timeout = self._session.timeouts.resolve(timeout)
 
         def find(reveal: int = -1) -> tuple[int, dict]:
-            params: dict[str, Any] = {"handle": self.resolve(timeout=0)}
+            params: dict[str, Any] = {"handle": self._resolve_now()}
             if reveal >= 0:
                 params["reveal"] = reveal
             found = self._session.call(Cmd.LINKS, params, selector=self._selector)["links"]
@@ -831,20 +916,21 @@ class Locator:
             self._act(Cmd.CLICK, dict(params), timeout=timeout)
 
     def scroll_into_view(self, timeout: float | None = None) -> None:
-        """Scroll every ``QScrollArea`` ancestor until the object is visible.
+        """Scroll until the object shows: a widget in its scroll area, a row or a cell in its view.
 
         Programmatic by design, like :meth:`fill` — and its actionability probe runs with
         synthetic semantics for the same reason: the whole point is a target that is *not*
         currently reachable, so demanding reachability first would refuse exactly the widgets
         this exists to rescue.
 
+        A widget needs this before it can be clicked. A row or a cell does not, since every action
+        on one scrolls to it; scrolling to one in a closed branch opens the branch.
+
         **It can do nothing and say nothing.** Only a ``QScrollArea`` ancestor is scrolled. An
         ancestor that is some other ``QAbstractScrollArea`` is refused with a message naming
-        :meth:`wheel` as the alternative, but a target with no scrolling ancestor at all — an
-        item view's own widget, say, rather than a widget nested inside a scroll area — simply
-        returns having scrolled nothing. So do not read a successful call as evidence the object
-        is now on screen, and do not reach for this to bring an item-view row into view:
-        :meth:`row` and :meth:`cell` scroll their own view as part of addressing a cell.
+        :meth:`wheel` as the alternative, but a widget with no scrolling ancestor at all simply
+        returns having scrolled nothing. So do not read a successful call as evidence that it is
+        now on screen.
 
         Args:
             timeout: Seconds to wait for the object to resolve.
@@ -852,6 +938,8 @@ class Locator:
         Raises:
             UnsupportedOperationError: The only scrolling ancestor is a ``QAbstractScrollArea``
                 that is not a ``QScrollArea``.
+            TimeoutError: The row or cell has no place in its view, because its row or its column
+                is hidden.
         """
         self._act(Cmd.INVOKE,
                   {"method": "__scroll_into_view", "args": [], "mode": "synthetic"},
@@ -876,6 +964,14 @@ class Locator:
                 mode: str | None = None) -> None:
         """Drag this object onto another.
 
+        That may be a slider's handle, or something to drop, such as a row in another list. A key
+        held with :meth:`Keyboard.down <liberaqt.keyboard.Keyboard.down>` counts, so with Ctrl a
+        row is copied where a user could copy it. Whether the target takes what is dropped is up
+        to the application, so assert on what the drop did.
+
+        In native mode a target that nothing can be dropped on is refused: one that is hidden,
+        covered, scrolled away or behind a modal dialog.
+
         From one row of a view to another, both are scrolled into view first. Two that are too
         far apart to be in view together are refused, since the view would have to scroll halfway
         through the drag.
@@ -883,7 +979,7 @@ class Locator:
         Args:
             target: Where to drop. Resolved before the drag begins.
             steps: Intermediate move events. More steps look more human, which matters for
-                widgets that only start a drag after a movement threshold.
+                widgets that only start a drag after a movement threshold, or on a second move.
             timeout: Seconds to wait for this object to become actionable.
             mode: ``"native"`` or ``"synthetic"`` for this call only.
         """
@@ -985,8 +1081,17 @@ class Locator:
 
     # ------------------------------------------------------------------ state
 
-    def _info(self) -> dict:
-        return self._session.call(Cmd.OBJ_INFO, {"handle": self.resolve()},
+    def _info(self, reveal: bool = False) -> dict:
+        """What the agent says about the object.
+
+        Args:
+            reveal: Whether to scroll a row or a cell into view first, for a place in the view.
+                Only looking must not: it opens the branch that the row is in.
+
+        Returns:
+            The reply to ``object.info``.
+        """
+        return self._session.call(Cmd.OBJ_INFO, {"handle": self.resolve(), "reveal": reveal},
                                   selector=self._selector)
 
     @property
@@ -1001,7 +1106,11 @@ class Locator:
 
     @property
     def is_visible(self) -> bool:
-        """Whether the object is visible. Reading this never waits."""
+        """Whether the object is visible. Reading this never waits.
+
+        One that is only scrolled out of view counts as visible. A row that its view hides does
+        not, nor does one in a closed branch, or a cell in a hidden column.
+        """
         return bool(self._info().get("visible"))
 
     @property
@@ -1011,8 +1120,17 @@ class Locator:
 
     @property
     def is_checked(self) -> bool:
-        """Whether a checkable object is checked."""
-        return bool(self._info().get("checked"))
+        """Whether a checkable object is checked.
+
+        A box that shows a dash is not, although Qt's own ``checked`` property says so:
+        :attr:`is_partially_checked` is for that.
+        """
+        return check_state(self._info()) == "checked"
+
+    @property
+    def is_partially_checked(self) -> bool:
+        """Whether a box shows the dash of a third state: neither checked nor unchecked."""
+        return check_state(self._info()) == "partially checked"
 
     @property
     def geometry(self) -> tuple:
@@ -1020,7 +1138,7 @@ class Locator:
 
         For a row or a cell, relative to its view's viewport, and scrolled into view first.
         """
-        return tuple(self._info().get("geometry", ()))
+        return tuple(self._info(reveal=True).get("geometry", ()))
 
     @property
     def class_name(self) -> str:
@@ -1050,19 +1168,33 @@ class Locator:
             return False
 
     def __getitem__(self, name: str) -> Any:
-        """Read any ``Q_PROPERTY`` by name, e.g. ``locator["echoMode"]``.
+        """Read any property by name, e.g. ``locator["echoMode"]``.
+
+        That is a ``Q_PROPERTY``, or a dynamic property the application has set on the object.
 
         Args:
             name: Property name.
 
         Returns:
-            The decoded value. Types JSON cannot express come back as tagged objects; see
-            ``docs/PROTOCOL.md`` section 3.
+            The decoded value, or ``None`` when the object has no such property: a dynamic one
+            appears only when it is first set. ``expect(locator).to_have_property(...)`` tells the
+            two apart, and so reports a misspelt name. Types JSON cannot express come back as
+            tagged objects; see ``docs/PROTOCOL.md`` section 3.
         """
-        return decode_value(
-            self._session.call(Cmd.GET_PROPERTY, {"handle": self.resolve(), "name": name},
-                               selector=self._selector).get("value")
-        )
+        return self._property(name)[1]
+
+    def _property(self, name: str) -> tuple[bool, Any]:
+        """Whether the object has a property, and its value.
+
+        Args:
+            name: Property name.
+
+        Returns:
+            Both. An agent too old to say whether there is one is taken to mean that there is.
+        """
+        found = self._session.call(Cmd.GET_PROPERTY, {"handle": self.resolve(), "name": name},
+                                   selector=self._selector)
+        return found.get("exists", True), decode_value(found.get("value"))
 
     def __setitem__(self, name: str, value: Any) -> None:
         """Write any writable ``Q_PROPERTY`` by name.
@@ -1290,8 +1422,11 @@ class Locator:
     def to_records(self, max_rows: int | None = None) -> list[dict]:
         """Read a model-backed view's contents as one dict per row.
 
-        Keys come from the horizontal header, falling back to the **zero-based** column index
-        where a column has no header text -- the same numbering :meth:`cell` uses.
+        The keys are the columns' names, as :meth:`headers` gives them and in that order.
+
+        A view shows one branch of its model, and that is what this reads: the rows it shows with
+        everything closed. Those beneath a row are read from that row, as in
+        ``view.item("Arithmetic").to_records()``.
 
         Args:
             max_rows: Stop after this many rows. A view can be very large (Qt Assistant's index
@@ -1307,13 +1442,21 @@ class Locator:
         params: dict[str, Any] = {"handle": self.resolve()}
         if max_rows is not None:
             params["max_rows"] = max_rows
-        return self._session.call(Cmd.MODEL_DATA, params).get("rows", [])
+        data = self._session.call(Cmd.MODEL_DATA, params)
+        columns = data.get("headers", [])           # the agent's JSON has them sorted by name
+        return [{name: row[name] for name in columns if name in row} | row
+                for row in data.get("rows", [])]
 
     def headers(self) -> list[str]:
-        """The view's horizontal header captions, in column order.
+        """The names of the view's columns, in order: what its horizontal header reads.
+
+        :meth:`cell` and :meth:`click_header` take them, and they are the keys of
+        :meth:`to_records`.
 
         Returns:
-            One caption per column; the zero-based index as a string where a column has none.
+            One name per column. A column without a caption has its zero-based index as a string.
+            Where several have the same caption, the first keeps it and each later one gets its
+            index as well: ``["Name", "Size", "Name [2]"]``.
 
         Raises:
             UnsupportedOperationError: The object is not a model-backed view.
@@ -1406,7 +1549,7 @@ class Locator:
 
         def once() -> Locator:
             result = self._session.call(
-                Cmd.ITEM_RECT, {"handle": self.resolve(timeout=0), **params}
+                Cmd.ITEM_RECT, {"handle": self._resolve_now(), "reveal": False, **params}
             )
             return _HandleLocator(self._session, self._selector, result["handle"])
 
@@ -1424,7 +1567,10 @@ class Locator:
 
         The row is all of its columns, so :attr:`geometry`, :meth:`screenshot` and
         :meth:`highlight` cover every one that shows. :attr:`text` is one cell's, and that is
-        where a click lands: the cell that contains ``has_text``, or the first one.
+        where a click lands: the cell that contains ``has_text``, or the first one. For another
+        cell of the row, use :meth:`cell`, as in ``view.row("Volume").cell("Value")``.
+
+        Looking a row up leaves the view as it is. An action on the row scrolls to it first.
 
         Args:
             has_text: Match the row containing this text in any cell.
@@ -1449,9 +1595,14 @@ class Locator:
         for this whenever one label is a substring of another: searching a Libero design flow
         for "Synthesize" with ``row()`` finds "Verify Pre-Synthesized Design" first.
 
-        The search descends the whole tree and fetches lazily populated branches on the way, so
-        a node the view has never expanded is still found. What it finds is a whole row, and goes
-        on being that row wherever it moves, as for :meth:`row`.
+        The rows that the view has open are searched first, top to bottom, and then its closed
+        branches, so a node the view has never expanded is still found. Branches the model has not
+        loaded are loaded for that, but not without end: a file tree has a whole disk beneath it.
+        When the search gives up, the error says so; look for the parent first then, and in that:
+        ``view.item("src").item("main.cpp")``.
+
+        What it finds is a whole row, and goes on being that row wherever it moves, as for
+        :meth:`row`.
 
         Args:
             text: The item's text, matched exactly.
@@ -1465,14 +1616,20 @@ class Locator:
         """
         return self._item_rect({"text": text}, timeout, f"item {text!r} in {self._selector}")
 
-    def cell(self, row: int, column: int | str, timeout: float | None = None) -> Locator:
-        """Locate a single cell in an item view.
+    def cell(self, row: int | str | None = None, column: int | str | None = None,
+             timeout: float | None = None) -> Locator:
+        """Locate a single cell in an item view, or in one row of it.
 
-        It is whichever cell is at that position each time it is used, so sorting the view changes
-        what it reads. Once the view has no such row, it is gone, as for :meth:`row`.
+        In a view, give the row and the column. It is whichever cell is at that position each time
+        it is used, so sorting the view changes what it reads. Once the view has no such row, it
+        is gone, as for :meth:`row`.
+
+        In a row, give the column alone: ``view.row("Volume").cell("Value")``. That is a cell of
+        that very row, and goes on being one wherever the row moves. Given a row as well, it is a
+        cell of one of the rows beneath it.
 
         Args:
-            row: Zero-based row index.
+            row: Zero-based row index. Left out, along with its place, for a cell of a row.
             column: Zero-based column index, or the column's header text.
             timeout: Seconds to keep retrying while the model fills.
 
@@ -1480,10 +1637,53 @@ class Locator:
             A locator bound to the cell.
 
         Raises:
-            TimeoutError: No such cell appeared in time, wrapping the real reason.
+            TimeoutError: No such cell appeared in time, wrapping the real reason. For a column
+                that does not exist, it lists those that do.
         """
+        if column is None:
+            row, column = None, row
+        where = repr(column) if row is None else f"({row}, {column!r})"
         return self._item_rect({"row": row, "column": column}, timeout,
-                               f"cell ({row}, {column!r}) in {self._selector}")
+                               f"cell {where} in {self._selector}")
+
+    def click_header(self, column: int | str, button: str = "left",
+                     modifiers: list[str] | None = None, timeout: float | None = None,
+                     mode: str | None = None) -> None:
+        """Click the header of a column, which in many views sorts them by that column.
+
+        The view is scrolled sideways to the column first, if it has to be.
+
+        Args:
+            column: The column's header text, or its zero-based index.
+            button: ``"left"``, ``"right"`` or ``"middle"``.
+            modifiers: Held modifiers, e.g. ``["Ctrl", "Shift"]``.
+            timeout: Seconds to wait for the header to become clickable.
+            mode: ``"native"`` or ``"synthetic"`` for this call only.
+
+        Raises:
+            TimeoutError: There is no such column, or its header does not show, wrapping the real
+                reason.
+            UnsupportedOperationError: The object has no column headers: it is not a table or a
+                tree.
+
+        Example:
+            Sorting by a column, the largest first::
+
+                files.click_header("Size")
+                files.click_header("Size")
+        """
+        timeout = self._session.timeouts.resolve(timeout)
+
+        def find() -> dict:
+            return self._session.call(Cmd.HEADER_RECT,
+                                      {"handle": self._resolve_now(), "column": column})
+
+        found = retry(find, timeout=timeout,
+                      description=f"the header of column {column!r} in {self._selector}")
+        x, y, width, height = found["rect"]
+        _HandleLocator(self._session, self._selector, found["handle"]).click(
+            button=button, modifiers=modifiers, position=(x + width // 2, y + height // 2),
+            timeout=timeout, mode=mode)
 
     def __repr__(self) -> str:
         suffix = f":nth({self._index})" if self._index is not None else ""

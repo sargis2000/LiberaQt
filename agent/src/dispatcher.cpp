@@ -295,17 +295,16 @@ void Dispatcher::registerBuiltins()
     });
 
     registerCommand(QStringLiteral("object.info"), [this](const QVariantMap &params) -> QVariant {
-        const QString handle = params.value(QStringLiteral("handle")).toString();
-        QObject *object = m_registry.resolve(handle);
+        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
         // The handle of a row or a cell describes that item, not the view it resolves to.
-        const QVariantMap info = WidgetBackend::describeItem(object, handle, m_registry);
+        const QVariantMap info = WidgetBackend::describeItem(object, params, m_registry);
         if (params.value(QStringLiteral("require_actionable")).toBool()) {
             // Reachability (modal in front, covered, parked off-window) is only demanded of
             // native input; the client forwards the action's mode here so the check matches
             // the delivery the action will actually use.
             const bool native = InputSynth::modeOf(params) == InputSynth::Mode::Native;
             const QString why =
-                WidgetBackend::actionabilityProblem(object, handle, m_registry, native);
+                WidgetBackend::actionabilityProblem(object, params, m_registry, native);
             if (!why.isEmpty())
                 throw CommandError(ErrorCode::NotActionable, why, info);
         }
@@ -409,10 +408,14 @@ void Dispatcher::registerBuiltins()
     registerCommand(QStringLiteral("object.get_property"),
                     [this](const QVariantMap &params) -> QVariant {
         QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
-        const QString name = params.value(QStringLiteral("name")).toString();
+        const QByteArray name = params.value(QStringLiteral("name")).toString().toUtf8();
         QVariantMap out;
-        out.insert(QStringLiteral("value"),
-                   ValueCodec::encode(object->property(name.toUtf8().constData())));
+        out.insert(QStringLiteral("value"), ValueCodec::encode(object->property(name.constData())));
+        // Null is a value as well, so a name that means nothing here has to be told apart from it:
+        // a misspelt one read as null, and an assertion that it was not `true` always passed.
+        out.insert(QStringLiteral("exists"),
+                   object->metaObject()->indexOfProperty(name.constData()) >= 0
+                       || object->dynamicPropertyNames().contains(name));
         return out;
     });
 
@@ -439,14 +442,15 @@ void Dispatcher::registerBuiltins()
     });
 
     registerCommand(QStringLiteral("object.invoke"), [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        const QString handle = params.value(QStringLiteral("handle")).toString();
+        QObject *object = m_registry.resolve(handle);
         const QString method = params.value(QStringLiteral("method")).toString();
         if (method.isEmpty())
             throw CommandError(ErrorCode::InvalidParams, QStringLiteral("'method' is required"));
         const QVariantList args = params.value(QStringLiteral("args")).toList();
         // "__" names are operations Qt does not expose as slots; see WidgetBackend::synthetic.
         if (method.startsWith(QLatin1String("__")))
-            return WidgetBackend::synthetic(object, method, args);
+            return WidgetBackend::synthetic(object, method, handle, m_registry);
         return MetaInvoke::call(object, method, args,
                                 params.value(QStringLiteral("queued")).toBool());
     });
@@ -518,9 +522,14 @@ void Dispatcher::registerBuiltins()
         return WidgetBackend::itemRect(object, params, m_registry);
     });
 
+    registerCommand(QStringLiteral("widget.header_rect"), [this](const QVariantMap &params) {
+        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        return WidgetBackend::headerRect(object, params, m_registry);
+    });
+
     // Selecting is clicking, on the native path, so these three are input commands in all but
     // name. A combo box or a menu needs several clicks with a popup appearing between them, so
-    // those run as staged walks (menu_walker) and resolve when the final click has been posted.
+    // those run as staged walks (menu_walker) and resolve when the final click has arrived.
     registerAsyncCommand(QStringLiteral("widget.select_item"),
                          [this](const QVariantMap &params, Resolver resolve, Rejecter reject) {
         QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
@@ -684,8 +693,12 @@ void Dispatcher::registerBuiltins()
     registerInputCommand(QStringLiteral("input.key"), [this](const QVariantMap &params) {
         return InputSynth::key(m_registry, params);
     });
-    registerInputCommand(QStringLiteral("input.type_text"), [this](const QVariantMap &params) {
-        return InputSynth::typeText(m_registry, params);
+    // One character after another when a delay is asked for, and the answer waits for the last.
+    registerAsyncCommand(QStringLiteral("input.type_text"),
+                         [this](const QVariantMap &params, Resolver resolve, Rejecter reject) {
+        InputSynth::typeText(m_registry, params,
+                             [this, resolve] { answerWhenHandled(resolve, QVariantMap()); },
+                             reject);
     });
     registerInputCommand(QStringLiteral("input.press"), [this](const QVariantMap &params) {
         return InputSynth::press(m_registry, params);
@@ -696,8 +709,12 @@ void Dispatcher::registerBuiltins()
     registerInputCommand(QStringLiteral("input.wheel"), [this](const QVariantMap &params) {
         return InputSynth::wheel(m_registry, params);
     });
-    registerInputCommand(QStringLiteral("input.drag"), [this](const QVariantMap &params) {
-        return InputSynth::drag(m_registry, params);
+    // The button is let go of once the moves have been handled, and the answer waits for the drop.
+    registerAsyncCommand(QStringLiteral("input.drag"),
+                         [this](const QVariantMap &params, Resolver resolve, Rejecter) {
+        InputSynth::drag(m_registry, params, [this, resolve](const QVariantMap &result) {
+            answerWhenHandled(resolve, result);
+        });
     });
 
     // Not input, despite the name: it writes a property. Nothing is queued, so it stays

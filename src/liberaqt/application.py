@@ -103,7 +103,8 @@ class Application:
                 child that appears, waiting for one if necessary.
             pid: Wait for this process specifically, when ``endpoint`` is omitted.
             object_map: Path to a YAML object map for the child.
-            timeout: Seconds to wait for a child agent when one is not given.
+            timeout: Seconds to wait for the child: for one to appear, when none is given, and
+                for it to answer, which it does only once it is done starting up.
 
         Returns:
             A connected :class:`Application` for the child process.
@@ -112,7 +113,9 @@ class Application:
             LiberaQtError: This application was attached rather than launched, so it has no
                 process tree to search.
             TimeoutError: No child agent appeared in time.
+            ConnectionLostError: The child was still too busy starting to answer.
         """
+        deadline = time.monotonic() + timeout
         if self._owner is None:
             raise LiberaQtError(
                 "attach_child needs the LiberaQt that launched this application",
@@ -120,7 +123,8 @@ class Application:
             )
         if endpoint is None:
             endpoint = self.wait_for_child_agent(timeout=timeout, pid=pid)
-        child = self._owner.connect(endpoint.port, token=self.token, object_map=object_map)
+        child = self._owner.connect(endpoint.port, token=self.token, object_map=object_map,
+                                    timeout=max(deadline - time.monotonic(), 10.0))
         child._child = True
         return child
 
@@ -252,13 +256,17 @@ class Application:
             every = self._session.call(Cmd.WINDOW_LIST) or []
             entries = ([e for e in every if e.get("title") == title]
                        if title is not None else every)
-            if not entries:
+            if not -len(entries) <= index < len(entries):
                 # In the message, not just in `data`: nothing renders `data`, so collecting the
                 # titles and leaving them there cost a second WINDOW_LIST and told nobody.
                 available = [e.get("title", "") for e in every]
                 listed = ", ".join(repr(t) for t in available) if available else "none"
+                count = len(entries)
                 raise LiberaQtError(
-                    f"no window matching title={title!r}; there is: {listed}",
+                    (f"only {count} window{'s' if count > 1 else ''}" if count else "no window")
+                    + (f" matching title={title!r}" if title is not None else "")
+                    + (f", so none with index={index}" if count else "")
+                    + f"; there is: {listed}",
                     data={"available": available},
                 )
             return Window(self._session, entries[index]["handle"], entries[index])

@@ -40,6 +40,16 @@ def test_index_pseudos():
     assert S.parse("QLabel:nth(3)").to_json()["steps"][0]["index"] == 3
 
 
+@pytest.mark.parametrize("position", ["x", "", "1.5", "QLabel"])
+def test_a_position_that_is_no_number_is_a_selector_error(position):
+    """It was a ValueError from int(), which nothing that handles bad selectors catches."""
+    with pytest.raises(InvalidSelectorError, match="takes a number") as excinfo:
+        S.parse(f"QLabel:nth({position})")
+    assert str(excinfo.value).splitlines()[2] == "  " + " " * len("QLabel:nth") + "^"
+    with pytest.raises(InvalidSelectorError, match="index= takes a number"):
+        S.from_kwargs(type="QLabel", index=position)
+
+
 def test_exact_type_bang():
     assert S.parse("QPushButton!").to_json()["steps"][0]["exact_type"] is True
 
@@ -47,6 +57,15 @@ def test_exact_type_bang():
 def test_has_pseudo_nests_a_selector():
     step = S.parse("QListView:has(QLabel[text='Inbox'])").to_json()["steps"][0]
     assert step["has"]["steps"][0]["type"] == "QLabel"
+
+
+def test_an_escaped_quote_does_not_end_the_text_inside_has():
+    """The parentheses were counted from the quote on, so this was "unbalanced parentheses"."""
+    step = S.parse(r"QDialog:has(QLabel[text='it\'s (1)']):visible").to_json()["steps"][0]
+    assert step["has"]["steps"][0]["attrs"][0]["value"] == "it's (1)"
+    assert step["states"] == ["visible"]
+    path = S.parse(r"QDialog:has(QLabel[text='C:\\'])").to_json()["steps"][0]
+    assert path["has"]["steps"][0]["attrs"][0]["value"] == "C:\\"
 
 
 def test_pseudo_is_not_swallowed_into_the_identifier():

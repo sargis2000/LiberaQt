@@ -55,7 +55,9 @@ on nothing as old as Ubuntu 20.04. What tied them down, each now checked by `age
   symbol, and the smoke test then names it.
 - **Private functions of the kit's own Qt.** A distribution versions them its own way
   (`Qt_5.15.13_PRIVATE_API`, openSUSE `Qt_6.6.3_...`, Fedora `Qt_6.10_...`), so `PlatformInput` in
-  `compat.h` finds them by name when it loads. Call a new one through that struct, never directly.
+  `compat.h` finds them by name when it loads. Call a new one through that struct, never directly;
+  `drag_and_drop.cpp` finds its two with `compat::privateGuiSymbol()`. Deriving from a private class
+  links its functions as well.
 - **C++'s `operator delete` out of QtCore**, which the 5.15 kit exports and no distribution does:
   `stdc++` is linked first.
 - **libOpenGL and libGLX**, which Qt 6's CMake files add to whatever links QtGui.
@@ -147,8 +149,8 @@ building anyway: the hello banner reports only the CMake version, which does not
 **Rebuild every installed tag, not just the one you test against**, and close every application
 that has an agent loaded first (Windows will not replace a loaded DLL). Two installed tags can share
 a plugin key (`qt5.15-windows-x86_64-msvc2015` and `-msvc2019` both advertise
-`liberaqt_5_15_64_msvc`), and the one that sorts first on `QT_PLUGIN_PATH` is the one a process
-loads, so rebuilding only the other leaves the old code running.
+`liberaqt_5_15_64_msvc`), and a process loads the newest of those, by the date of its file.
+`agents list` marks the other `not used`.
 
 ## `liberaqt agents update`
 

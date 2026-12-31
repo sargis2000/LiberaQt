@@ -14,6 +14,7 @@ Windows no agent loads, and on Linux it loaded, answered, and ended the applicat
 click.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,41 @@ def test_a_different_architecture_is_not_a_candidate(resolve_for):
         resolve_for("6.7", ["6.7"], arch="x86_64", app_arch="x86")
 
 
+# ------------------------------------------------------------------ behind a script
+
+
+@pytest.fixture
+def resolve_script(tmp_path, monkeypatch):
+    """Resolve for a script on 64-bit Windows, which says nothing of what it starts."""
+    script = tmp_path / "start.bat"
+    script.write_text("@app.exe %*\n", encoding="utf-8")
+
+    def run(qt, *agents):
+        builds = [_build(tmp_path, v, compiler, arch) for v, compiler, arch in agents]
+        monkeypatch.setattr(agent_registry, "installed", lambda: builds)
+        monkeypatch.setattr(agent_registry, "current_platform_tag", lambda: "windows-x86_64")
+        return agent_registry.resolve(str(script), qt=qt)
+    return run
+
+
+def test_a_script_may_start_a_32_bit_application(resolve_script):
+    """Libero is one, and starting it with a script was refused with its agent installed."""
+    assert resolve_script("5.15", ("5.15", "msvc2019", "x86")).platform_tag == "windows-x86"
+
+
+def test_behind_a_script_an_agent_for_this_system_comes_first(resolve_script):
+    both = [("5.15", "msvc2019", "x86"), ("5.15", "msvc2019", "x86_64")]
+    assert resolve_script("5.15", *both).platform_tag == "windows-x86_64"
+
+
+def test_a_script_without_a_fitting_agent_is_told_to_name_the_application(resolve_script):
+    """The tags it offered were all for a 64-bit application, one for each compiler."""
+    with pytest.raises(AgentMismatchError) as excinfo:
+        resolve_script("6.7", ("5.15", "msvc2019", "x86"))
+    assert "liberaqt agents install <application>" in str(excinfo.value)
+    assert "--tag" not in str(excinfo.value)
+
+
 # ------------------------------------------------------------------ the supported list
 
 
@@ -172,6 +208,22 @@ def test_a_mingw_application_gets_the_mingw_agent(resolve_compilers):
 def test_msvc_versions_are_one_family(resolve_compilers):
     """2015, 2019 and 2022 are binary compatible, so any of them serves an MSVC application."""
     assert resolve_compilers("msvc", ["msvc2015"]).compiler == "msvc2015"
+
+
+@pytest.mark.parametrize("newer, older", [("msvc2015", "msvc2019"), ("msvc2019", "msvc2015")])
+def test_of_two_agents_that_fit_equally_the_newer_one_is_used(tmp_path, monkeypatch, newer, older):
+    """It was the first by name, so an old local msvc2015 build won over the new msvc2019 release.
+
+    Both answer to one plugin key, so for a child process it is their order on the path that
+    decides, and ``installed()`` gives it.
+    """
+    for compiler, made in ((newer, 2_000_000_000), (older, 1_000_000_000)):
+        os.utime(_build(tmp_path, "5.15", compiler=compiler).library, (made, made))
+    monkeypatch.setattr(agent_registry, "search_paths", lambda: [tmp_path])
+    monkeypatch.setattr(agent_registry, "inspect_binary", _application("5.15", "msvc"))
+    monkeypatch.setattr(agent_registry, "target_platform_tag", lambda exe: "windows-x86_64")
+    assert agent_registry.resolve("app.exe").compiler == newer
+    assert [build.compiler for build in agent_registry.installed()] == [newer, older]
 
 
 def test_only_the_wrong_compiler_is_a_refusal_that_says_so(resolve_compilers):

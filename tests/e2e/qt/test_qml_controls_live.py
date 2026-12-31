@@ -182,6 +182,6 @@ def test_typing_into_the_field_a_strict_selector_names(scene):
     try:
         assert field["text"] == "abc"
     finally:
-        field.press("Ctrl+A")
-        field.press("Delete")
+        # In one command: Qt 5 drops the selection when another program takes the focus in between.
+        field.press("Ctrl+A, Delete")
     assert field["text"] == ""

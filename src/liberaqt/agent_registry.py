@@ -901,18 +901,19 @@ def installed() -> list[AgentBuild]:
     uses, and :func:`effective` returns only those.
 
     Returns:
-        The agent builds found, in search-path order.
+        The agent builds found, in search-path order. In one directory they are sorted by their
+        plugin key, and those that share one come newest first: MSVC 2015 and 2019 builds load
+        into the same processes, and there the first on the path is the one that runs. By name
+        that was the old local 2015 build, however many releases were installed beside it.
     """
     found: list[AgentBuild] = []
     for base in search_paths():
         if not base.is_dir():
             continue
-        for entry in sorted(base.iterdir()):
-            if not entry.is_dir() or not entry.name.startswith("qt"):
-                continue
-            build = build_for(entry.name, entry)
-            if build.exists():
-                found.append(build)
+        builds = [build_for(entry.name, entry) for entry in sorted(base.iterdir())
+                  if entry.is_dir() and entry.name.startswith("qt")]
+        found += sorted((b for b in builds if b.exists()),
+                        key=lambda b: (b.abi_key, -b.library.stat().st_mtime))
     return found
 
 
@@ -1226,7 +1227,7 @@ def _toolchain_of(core: _QtCore) -> str | None:
     return toolchain
 
 
-def _is_debug_agent(build: AgentBuild) -> bool:
+def is_debug_agent(build: AgentBuild) -> bool:
     """Whether an agent was built against the debug build of an MSVC Qt.
 
     Args:
@@ -1274,7 +1275,7 @@ def resolve(executable: str, qt: str | None = None,
         wrong_compiler = [c for c in every if compiler_family(c.compiler, c.platform_tag) != family]
         candidates = [c for c in every if c not in wrong_compiler]
     # With MSVC a debug build of an application takes a debug build of the agent, and only that.
-    wrong_build = [c for c in candidates if _is_debug_agent(c) != report.debug]
+    wrong_build = [c for c in candidates if is_debug_agent(c) != report.debug]
     candidates = [c for c in candidates if c not in wrong_build]
     # A plugin made for glibc cannot be loaded beside musl, Alpine's C library, nor the other way.
     c_library = "musl" if _on_musl() else "glibc"
@@ -1283,8 +1284,16 @@ def resolve(executable: str, qt: str | None = None,
     candidates = [c for c in candidates if c not in other_c_library]
     not_here = ", ".join(str(c) for c in other_c_library if c.platform_tag == tag)
 
-    if wanted_qt:
-        exact = [c for c in candidates if c.qt == wanted_qt and c.platform_tag == tag]
+    # A script does not say what processor the application it starts was built for, and that need
+    # not be the system's: Libero is 32-bit. An agent for another one is as good an answer then,
+    # since a launch offers the application every installed agent.
+    script = is_script(executable)
+    system = tag.split("-")[0]
+    tags = [tag] + (sorted({c.platform_tag for c in candidates
+                            if c.platform_tag.split("-")[0] == system} - {tag}) if script else [])
+
+    for platform_tag in tags if wanted_qt else []:
+        exact = [c for c in candidates if c.qt == wanted_qt and c.platform_tag == platform_tag]
         if exact:
             return exact[0]
         # Otherwise the newest one that can still load. That is never one built against a newer
@@ -1292,9 +1301,9 @@ def resolve(executable: str, qt: str | None = None,
         # loads, no port file appears and nothing says why. An older one is let in, up to the
         # version that renamed a private function the agent calls.
         near = [c for c in candidates
-                if c.platform_tag == tag and loads_into(c.qt, wanted_qt)]
+                if c.platform_tag == platform_tag and loads_into(c.qt, wanted_qt)]
         if near:
-            return max(near, key=lambda c: version_key(c.qt))
+            return max(near, key=lambda c: version_key(c.qt))  # the first of equal ones
 
     have = ", ".join(str(c) for c in every) or "none"
     if report.debug and report.reason:
@@ -1319,6 +1328,10 @@ def resolve(executable: str, qt: str | None = None,
     unread = "" if wanted_qt else report.reason
     if unread:
         get = unread[0].upper() + unread[1:] + "."
+    elif script:
+        get = ("A script does not say what the application it starts is built with. Name that "
+               "application, and the agent it needs is read from it:\n"
+               "  liberaqt agents install <application>")
     elif wanted_qt and published is None:
         lacking = (f"Qt {wanted_qt}" if c_library == "glibc"
                    else "musl, the C library of this system")

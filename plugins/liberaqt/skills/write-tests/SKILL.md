@@ -191,8 +191,9 @@ unparseable entry, so it also works as a CI check after the application is upgra
 
 **Assert with `expect`, never with a single read.** `expect(loc).to_have_text("Ready")` retries
 until the text matches or the timeout expires. `assert loc.text == "Ready"` reads once and races
-the application. `expect(loc).not_.to_be_visible()` also retries, until the condition stops
-being true. Pass `timeout=` on one assertion when that step is genuinely slow.
+the application. `expect(loc).not_.to_have_text("Loading")` also retries, until the condition stops
+being true. The object still has to be there: for one that should be gone, assert
+`expect(loc).to_have_count(0)`. Pass `timeout=` on one assertion when that step is genuinely slow.
 
 **Never `sleep`.** Every action resolves its target, checks it is actionable, acts and then
 waits for the application to go idle. If you seem to need a sleep, you are waiting for something
@@ -251,24 +252,14 @@ copy it from the error, which lists the entries that do exist.
 **Expect a refusal quickly.** When a test asserts that an action fails, pass `timeout=0`.
 Otherwise the test waits out the whole timeout before raising the error it predicted.
 
-**Check that a window closed with `exists`.** `expect(win)` only offers `to_have_title` and
-`to_be_active`, and has no `not_`. Once a window has closed, `win.exists` is `False` and every
-other read through its old `Window` raises `StaleObjectError`:
-
-```python
-from liberaqt.waits import wait_until
-
-wait_until(lambda: not dlg.exists, timeout=10, description="Preferences closed")
-```
-
-Older 0.1.0 builds raise from `exists` too; there, wait on
-`"Preferences" not in [w.title for w in app.windows]` instead.
+**Check that a window closed with `expect(dlg).to_be_hidden()`.** It waits for that, whether the
+application destroys the dialog or only hides it. LiberaQT 0.1.0.dev9 and older raise
+`AttributeError` there; update, or see [references/limitations.md](references/limitations.md).
 
 ## When it fails
 
 A locator that cannot be resolved raises **`LiberaQtTimeoutError`**, with the real error
-attached as `__cause__`. How deep the chain goes depends on the call (`click()` nests one level
-more than `resolve()`), so walk to the end of it:
+attached as `__cause__`. Walk to the end of the chain rather than counting its levels:
 
 ```python
 import pytest
@@ -298,10 +289,11 @@ checklist for each error type.
   what can be called, and `loc.invoke("setZoom", 2.0)` calls it. Coordinates
   (`win.mouse.click(x=..., y=...)`) are the last resort.
 - **Item views.** A cell has no object of its own, so `row()`, `cell()` and `item()` address one
-  by position or text. They retry and scroll the view themselves:
-  `table.row(has_text="Widget A").context_menu("Delete")`. Chained off a row they work beneath
-  it, which is how to walk down a tree: `tree.item("Arithmetic").to_records()` reads that row's
-  children. Where names repeat, address by position, `tree.row(index=2).cell(0, "Name")`.
+  by position or text. They retry, and an action scrolls to its row:
+  `table.row(has_text="Widget A").context_menu("Delete")`. `row(...).cell("Price")` is a cell of that
+  row. The other calls work beneath the row they are chained off, which is how to walk down a tree:
+  `tree.item("Arithmetic").to_records()` reads that row's children. Where names repeat, address by
+  position, `tree.row(index=2).cell(0, "Name")`.
   A row found by its text can be kept: it is still that row after a sort or a filter, and
   `expect(row).to_be_hidden()` passes once it has gone. Keys go to the view's current row, so
   click a row before pressing a key at it.

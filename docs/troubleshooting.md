@@ -33,7 +33,7 @@ to see whether it starts at all.
 | `Failed to create OpenGL context` | Qt Quick found no OpenGL | `QT_QUICK_BACKEND=software` in its environment |
 | `Cannot mix incompatible Qt library` | two versions of Qt met in it. An agent from 0.1.0-dev.8 or older brought the second one in | `liberaqt agents update`; else look at `LD_LIBRARY_PATH` |
 | `undefined symbol: _ZdlPvm` | an agent for Qt 5.15 from 0.1.0-dev.8 or older, in an application that uses the distribution's Qt | `liberaqt agents update` |
-| `The Wayland connection experienced a fatal error` | Qt 6.9 or later on GNOME, started on Wayland on request | leave `QT_QPA_PLATFORM` unset, or `xcb`: see [Linux](guide/linux.md#on-a-desktop) |
+| `The Wayland connection experienced a fatal error` | a submenu opened on Wayland itself, with an agent from 0.1.0-dev.9 or older | `liberaqt agents update` |
 
 ## "no liberaqt agent for Qt 6.?", or "it may not be a Qt application"
 
@@ -89,8 +89,9 @@ it refused one. This is the highest-value diagnostic in the whole system — rea
 
 The agent reported its port and then the application was too busy to answer, which it does from
 its GUI thread. An application that loads a lot as it starts can take longer than the 30 seconds
-that a launch allows: `lq.launch(exe, timeout=120)`. If it never answers, it is most likely stuck
-in a dialog of the system or waiting for something, so look at its window.
+that a launch allows: `lq.launch(exe, timeout=120)`. The same goes for a program that it starts,
+`app.attach_child(timeout=120)`. If it never answers, it is most likely stuck in a dialog of the
+system or waiting for something, so look at its window.
 
 ## The application stands still for up to 30 seconds, now and then, on Linux
 
@@ -172,9 +173,6 @@ except LiberaQtTimeoutError as exc:
     print(root_cause(exc))    # ObjectNotFoundError, AmbiguousSelectorError, ...
 ```
 
-Walk the chain rather than reading `__cause__` once: an action nests two retries
-(`TimeoutError -> TimeoutError -> ObjectNotFoundError`) while `resolve()` nests one.
-
 Then check, in this order:
 
 1. **Is it ambiguous?** `win.locator("...").count`. Type matching walks the inheritance chain, so
@@ -200,15 +198,38 @@ Then check, in this order:
 - **Is a popup holding a mouse grab?** A `QCompleter` popup is a top-level window with an
   application-wide grab, and it will swallow the click that follows it. Dismiss it with
   ++escape++ first.
-- **Is the target off-screen or in a hidden tab?** A user could not click it either. Use
-  `mode="synthetic"` if reaching it anyway is what you want.
+- **Is the target scrolled away, off-screen or in a hidden tab?** A user could not click it either,
+  and the error says which it is. `scroll_into_view()` brings back what is scrolled away; use
+  `mode="synthetic"` if reaching the rest anyway is what you want.
 - **Is the window inactive?** A native press activates it first, but a *synthetic* one does not.
 - **Did something else come to the front?** Qt closes the open menus and combo box lists then. Up to
   0.1.0.dev8 a menu path that lost its menu ended in `a menu did not appear after being clicked`;
   a newer agent opens it again. A menu that your test opened with a click of its own stays closed.
+- **Does the application run on Wayland itself**, with `QT_QPA_PLATFORM=wayland`? With an agent from
+  0.1.0-dev.9 or older a menu there may end in `a menu did not appear after being clicked`, and
+  a submenu may end the application. `liberaqt agents update`.
+- **Does it hit something else, too far to the left and too high?** An agent from 0.1.0-dev.9 or
+  older does that, and reports success, in an application that Qt scales to 125%, 150% or any other
+  size. LiberaQT starts one unscaled, so look for `QT_SCALE_FACTOR` or `QT_SCREEN_SCALE_FACTORS` in
+  the environment, or for `QT_ENABLE_HIGHDPI_SCALING` set to 1. `liberaqt agents update`.
+- **Is it an entry in a submenu, or an option of a combo box?** An agent from 0.1.0-dev.9 or older
+  could lose such a click and report success: in a submenu with Qt 6.8 and later, nearly always on
+  X11; and at the option that lies where the combo box was clicked, which with nothing chosen yet is
+  the first one, on Linux and wherever the Fusion style is used. `liberaqt agents update`.
 - **Was the target still moving?** Waiting for idle covers the event queue, not animations, so an
   action right after one that starts a slide or an expansion can land mid-animation. Assert the
   end state with `expect(...)` before acting on what the animation revealed.
+
+## A drag never ends, or drops nothing
+
+- **The call times out, and the application stands still until you move the mouse.** The agent is
+  0.1.0-dev.9 or older. What an application drags with Qt's drag and drop followed the real mouse
+  there. `liberaqt agents update` replaces it.
+- **Nothing is dragged with `steps=1`.** The lists, tables and trees of Qt 5 pick a row up on the
+  second move of the pointer. Leave `steps` alone, and by hand move the pointer at least twice
+  between `down()` and `up()`.
+- **Nothing is dragged with `mode="synthetic"`.** Some widgets look at the state of the mouse before
+  they begin, and Qt knows only that of native input. Use the native mode for a drag.
 
 ## A row is the wrong row, or is no longer in the view
 
@@ -224,6 +245,11 @@ Then check, in this order:
   the row first.
 - **`the two items do not fit in the view together`.** `drag_to` cannot scroll halfway through a
   drag. Make the window taller, or collapse what lies between the two rows.
+- **`the search stopped after loading 100 closed branches`.** The text may be further down. A tree
+  can have the whole disk beneath it, so a search does not go on for ever. Look first for the row
+  that it is beneath: `tree.item("src").item("main.cpp")`.
+- **A row that is there reads `is_visible` as `False`.** It is in a branch that is closed, or its
+  row is hidden. Reading it does not open the branch; an action on it does.
 
 ## A regular expression in a selector matches nothing
 
@@ -245,6 +271,13 @@ normal under test and guaranteed when several are running. Keys are therefore ai
 
 - Click the field first — that is what sets focus.
 - Assert on **where the text landed**, not on `hasFocus()`.
+- **A field that a double click opened may have closed again.** A cell being edited, or a caption
+  being edited in place, often closes when it loses the focus, and that happens when another program
+  comes to the front. Type into the field itself, as in `table.locator("QLineEdit").type("new")`, so
+  that a field which is gone is reported. Do not run two suites on one desktop at the same time, since
+  each brings its own windows to the front.
+- `StaleObjectError: the window closed when 3 of the 10 characters had been typed` means what it
+  says. The rest is not typed anywhere else, and the text is not begun again.
 - `press("a")` and `press("Space")` enter nothing with an agent from 0.1.0-dev.8 or older, and
   report success. `type("a")` works with every agent, and `liberaqt agents update` replaces it.
 
@@ -285,15 +318,15 @@ Note this error is **not retryable**, so it fails in milliseconds rather than bu
 
 ## Checking that a window closed
 
-`expect(win)` has only `to_have_title()` and `to_be_active()` -- no `not_`, no visibility. Once a
-window has closed, `win.exists` is `False` -- so is `exists` on any locator searching inside it
--- and every other read through its old `Window` raises `StaleObjectError`. Wait on `exists`:
-
 ```python
-from liberaqt.waits import wait_until
-
-wait_until(lambda: not dlg.exists, timeout=10, description="Preferences closed")
+expect(dlg).to_be_hidden()
 ```
+
+waits until it has. Then `dlg.exists` is `False`, and so is `exists` of anything searched for inside
+it. That holds for a dialog the application destroys and for one it only hides, to show it again
+later. Up to 0.1.0.dev9 the second kind went on existing, and `expect(dlg)` had no `to_be_hidden()`.
+
+Anything else asked of a window that was destroyed raises `StaleObjectError`.
 
 ## QML: discovery, keys and screenshots work; the mouse does not
 
@@ -369,3 +402,5 @@ A `QFileDialog` with nothing in it is something else: the dialog on the screen i
 | `filter(has_not=...)` returns everything | the agent is 0.1.0-dev.4 or older and ignores it; a current client refuses it on such an agent with `UnsupportedOperationError` -- update the agent |
 | `[role=...]`, `[path=...]`, `[qmlId=...]`, `[index=...]` match nothing | any key other than `text` and `objectName` is read as a Qt property, and those are not properties |
 | `[text='Search']` matches an empty line edit | `text` falls back to `placeholderText` when the text is empty |
+| `is_checked` is `False` where the Qt property `checked` is `True` | a box that shows the dash of a third state is `is_partially_checked` instead, and a group box without a tick box cannot be checked |
+| `menu(...).is_enabled` opens the menu for a moment | many applications work out what is enabled only as they open it |

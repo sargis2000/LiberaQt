@@ -68,6 +68,14 @@ it. The module docstring explains the layout; these are its rules and the hole e
 - End an application with `kill()` when the test changed what it saves: docks, columns, open groups,
   recent files. `close()` lets it save them, into the settings of whoever runs the suite. A test
   that closed groups in Designer's widget box failed another module that way, at its next start.
+- **But never kill a Designer that has had a form open for three minutes.** It keeps a copy by then
+  (`~/.designer/backup`), and every Designer started later opens with the question "Backup
+  Information", the user's own included, until one quits by itself. All tests with a form failed at
+  once that way. So the `form_designer` fixture lasts one module and ends with `close()`.
+- What none of Qt's own programs has in a window -- a box with three states, a row that is switched
+  off, two lists to drag between -- is in `qt/form.ui`, which the `form` fixture has Designer show
+  as a preview. It holds Qt's own widgets and no code. Add to it before looking for a rare program,
+  and never let it grow into the sample application that CLAUDE.md rules out.
 - Then check the counts in CLAUDE.md's Commands section still hold, and update them:
   `tests/unit/test_material_counts.py` collects each command it quotes and fails on a stale one.
 
@@ -76,6 +84,21 @@ it. The module docstring explains the layout; these are its rules and the hole e
 (`agent_build.source_hash`) and writes one line naming the ones built from other sources, only
 when a `live` test is selected. It writes to the terminal reporter rather than `warnings`, so
 `-q` shows it too. `tests/unit/test_stale_agents.py` pins which builds it names.
+
+**Suites side by side** on one desktop, one process for each Qt version, are fine but for two
+things. Start each version's Assistant once by itself first: at its first start it builds its help
+collection, and several at once fight over the file. And they take the focus from each other, so an
+in-place editor, which closes without it, may be gone before a test types into it. Measured,
+`test_a_cell_is_edited_in_place` failed like that once in twelve whole runs. Repeat such a test alone
+before believing it.
+
+### A unit test that waits
+
+A timeout that is meant to run out can be short. One within which something has to come needs
+seconds, which cost nothing, because the wait ends as soon as it is there. `expect()` looks every
+50 ms, and a test that gave it 0.06 s for three looks failed once on a busy machine, as it could
+have in CI. To find such tests, run the suite with a plugin (`-p`) that makes every `time.sleep`
+80 ms longer.
 
 ## The pytest plugin (`src/liberaqt/pytest_plugin.py`)
 
@@ -115,6 +138,11 @@ Each of these cost a real bug, and the plugin's own are pinned by `tests/unit/te
 - **The auth token is redacted in `Transport._record`**, because the history is what lands in
   `liberaqt-trace/`, and CI uploads that folder. It redacts a *copy*. The wire bytes are serialised
   before `_record` runs, but mutating the caller's dict would still be a trap.
+
+- **A failing test shows its own lines, not this package's** (`_hide_own_frames`). A click on a
+  button that is not there printed the source of six functions here before the reason. Every module
+  gets a `__tracebackhide__` that hides it for a `LiberaQtError` or an `AssertionError`; any other
+  kind of error may be a defect here and is shown whole, as everything is with `--full-trace`.
 
 **A config that exists and is ignored must never be silent.** An unknown key and a
 `[tool.liberaqt]` section both warn.

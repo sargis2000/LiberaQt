@@ -38,7 +38,7 @@ is what lets its own unit tests run on a machine with no Qt installed.
     alter your test runs:
 
     ```text title="requirements-dev.txt"
-    liberaqt[yaml]==0.1.0.dev9
+    liberaqt[yaml]==0.1.0.dev10
     ```
 
     Every release so far is a pre-release. pip and uv install one without being asked to for as
@@ -374,7 +374,7 @@ liberaqt doctor "C:\Program Files\YourApp\yourapp.exe"
 ```
 
 ```title="Output"
-liberaqt 0.1.0.dev9  (protocol 1)
+liberaqt 0.1.0.dev10  (protocol 1)
 python   3.12.7  on windows-x86_64
 cache    C:\Users\you\AppData\Local\liberaqt
 agents installed:

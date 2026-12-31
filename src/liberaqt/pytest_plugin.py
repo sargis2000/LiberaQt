@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import operator
 import os
 import re
+import sys
 import tomllib
 import warnings
 from pathlib import Path
@@ -41,6 +43,21 @@ TRACE_DIR = "liberaqt-trace"
 
 #: The session's driver, published so the report hook can reach every application it launched.
 _DRIVER = pytest.StashKey[LiberaQt]()
+
+#: Says whether an error is one this package raises to be read, and not a defect in it.
+_REPORTED = operator.methodcaller("errisinstance", (LiberaQtError, AssertionError))
+
+
+def _hide_own_frames() -> None:
+    """Have pytest show such an error from the test's own lines, without this package's.
+
+    A click on a button that is not there printed the source of six functions of this package,
+    some of it twice, before the line of the test and the reason. ``--full-trace`` still shows
+    everything, and an error of any other kind, which may be a defect here, always does.
+    """
+    for name, module in list(sys.modules.items()):
+        if name.partition(".")[0] == __package__:
+            vars(module)["__tracebackhide__"] = _REPORTED
 
 
 def pytest_addoption(parser: Any) -> None:
@@ -291,6 +308,8 @@ def pytest_runtest_makereport(item: Any, call: Any):
     Yields:
         To the next hook implementation.
     """
+    if call.excinfo is not None:
+        _hide_own_frames()
     outcome = yield
     report = outcome.get_result()
     setattr(item, f"_liberaqt_report_{report.when}", report)

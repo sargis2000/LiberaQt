@@ -58,15 +58,12 @@ QT_QPA_PLATFORM=wayland pytest tests/ui
 ```
 
 or `lq.launch(exe, env={"QT_QPA_PLATFORM": "wayland"})` for one launch. `app.info["platform"]`
-says which one an application is on: `xcb` is X11. Two things differ on Wayland, whatever drives
-the application:
+says which one an application is on: `xcb` is X11. One thing differs on Wayland, whatever drives the
+application: **a window knows neither its place on the screen nor that it is minimized**, because
+Wayland tells it neither.
 
-- **A window knows neither its place on the screen nor that it is minimized.** Wayland tells it
-  neither.
-- **Qt 6.9 and later on GNOME end the application when a submenu opens**, with `The Wayland
-  connection experienced a fatal error`. A menu may open there only in answer to a real click, and a
-  test's click comes from inside the application. Qt 5.15 to 6.8 open their menus on GNOME, and on
-  KDE every version does.
+Menus and combo boxes need an agent newer than 0.1.0-dev.9 there. With an older one they may not
+open, and from Qt 6.9 on a submenu ends the application. `liberaqt agents update` replaces it.
 
 Two more things differ between desktops, on X11 as well, because Qt takes them from the desktop:
 
@@ -122,9 +119,10 @@ not have. [Running in CI](ci.md#3-give-the-windows-somewhere-to-exist) lists the
 
 A script and an AppImage do not say which Qt the application uses, so name it:
 `lq.launch("./start.sh", qt="5.15")`, or `--liberaqt-qt=5.15`, and `liberaqt agents install
-./start.sh --qt 5.15`. For an application written in QML, launch the program itself, since the agent
-needs more of its Qt libraries then and finds them from its file. An AppImage gives it up with
-`./YourApp.AppImage --appimage-extract`: it is in `squashfs-root/usr/bin`.
+./start.sh --qt 5.15`. The version is a text, in quotes. For an application written in QML, launch
+the program itself, since the agent needs more of its Qt libraries then and finds them from its
+file. An AppImage gives it up with `./YourApp.AppImage --appimage-extract`: it is in
+`squashfs-root/usr/bin`.
 
 A file from a download or a CI artifact has often lost its permission to be executed. The error
 says so, and `chmod +x ./your-app` gives it back.
@@ -175,8 +173,9 @@ lq.launch("./your-app", env={"LD_LIBRARY_PATH": "/opt/Qt/6.7.3/gcc_64/lib"})
 LiberaQT's live suites, which drive Qt's own Assistant, Designer, Linguist and QML programs, pass
 on Linux with Qt 5.15 and with every minor version from 6.5 to 6.13 from Qt's installer, and with
 the Qt 5.15 and 6.4 of Ubuntu 24.04. They ran on X11 with and without a window manager, on the
-offscreen platform, and under the Wayland compositors of GNOME 46 and KDE Plasma 5.27, on GNOME also
-with the theme, the input method and the accessibility service that Ubuntu starts.
+offscreen platform, and on Wayland itself. Under the Wayland compositors of GNOME 46 and KDE Plasma
+5.27 they ran both ways, on X11 and on Wayland itself, and on GNOME also with the theme, the input
+method and the accessibility service that Ubuntu starts.
 
 The Assistants that the distributions package, for Qt 5 and for Qt 6, were driven as well, each in
 a container of its distribution: Ubuntu 26.04 and 26.10, Debian 13, Fedora 43 and 45, Rocky Linux 9

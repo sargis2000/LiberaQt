@@ -51,6 +51,9 @@ QListView:has(QLabel[text='Inbox'])
 Type matching walks `QMetaObject::superClass()`, so `QAbstractButton` matches `QPushButton`,
 `QCheckBox`, and your `MyFancyButton`. Exact-class matching is `QPushButton!` (trailing bang).
 
+`:checked` is what a user sees ticked: not a box that shows the dash of a third state, nor a group
+box without a tick box, although Qt's `checked` is true for both. `:nth(N)` counts from 0.
+
 **Quoted values and backslashes.** A value may be quoted with `'` or `"`; inside the quotes
 `\'`, `\"` and `\\` are escapes and every other backslash is kept, so
 `r"QLabel[text~='^Total: \d+']"` reaches the agent as `^Total: \d+`. Releases up to
@@ -65,10 +68,11 @@ Two keys are special, and every other key is read as a Qt property with `QObject
 | --- | --- |
 | `text` | Display text: the first non-empty of `text`, `title`, `windowTitle`, `plainText`, `currentText`, `displayText` and `placeholderText`. Mnemonic `&` is stripped and whitespace collapsed. Because of the `placeholderText` fallback, an empty field whose placeholder is "Search" has the text "Search". |
 | `objectName` | `QObject::objectName()`. Same as `#name`, for names that are not identifiers. |
-| anything else | `QObject::property(key)`, converted to a string. Any `Q_PROPERTY` works (`toolTip`, `accessibleName`, `checkable`, `placeholderText`, `windowTitle`), and so does a dynamic property. A key that is not a property reads as empty and matches nothing -- no error. |
+| anything else | `QObject::property(key)`, converted to a string. Any `Q_PROPERTY` works (`toolTip`, `accessibleName`, `checkable`, `placeholderText`, `windowTitle`), and so does a dynamic property. A key that is not a property reads as empty -- no error -- so it matches nothing, and with `!=` everything. |
 
 `=` and `!=` compare with whitespace collapsed on both sides; `*=`, `^=` and `$=` are exact
-substring tests; `~=` is a `QRegularExpression` search (anchor it with `^` and `$` yourself).
+substring tests; `~=` is a `QRegularExpression` search (anchor it with `^` and `$` yourself). One
+that does not compile raises `InvalidSelectorError`, as a selector that does not parse does.
 
 !!! failure "Planned keys that do not exist yet"
     Earlier revisions of this document listed `qmlId`, `path`, `index` and `role` as synthetic

@@ -20,6 +20,7 @@ QT_QPA_GENERIC_PLUGINS = <two keys per installed agent>,liberaqt
 LIBERAQT_TOKEN  = <32 random hex chars>
 LIBERAQT_PORT   = 0            # 0 = ephemeral, agent reports back
 LIBERAQT_PORT_DIR  = <tmpdir>  # each agent writes <pid>.port here
+QT_ENABLE_HIGHDPI_SCALING = 0  # unless it is set: no scaling to the screen
 ```
 
 Properties:

@@ -125,6 +125,7 @@ QT_PLUGIN_PATH=<every installed agent's plugins dir>
 LIBERAQT_PORT=0                 # 0 => bind an ephemeral port
 LIBERAQT_PORT_DIR=<temp dir>    # each agent writes <pid>.port here
 LIBERAQT_TOKEN=<random>
+QT_ENABLE_HIGHDPI_SCALING=0     # unless it is set: no scaling to the screen
 LD_LIBRARY_PATH=<app's Qt lib dir>   # Linux only: for Qt libraries the app has not loaded yet
 ```
 

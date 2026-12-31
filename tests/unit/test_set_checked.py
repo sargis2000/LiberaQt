@@ -75,6 +75,31 @@ class Tickable:
         return [params for cmd, params in self.calls if cmd == "input.click"]
 
 
+class ThreeStates(Tickable):
+    """A box that shows a dash between unchecked and checked. Each click takes it to the next one.
+
+    Qt's own ``checked`` property is true at the dash as well, and so is what the agent says.
+
+    Args:
+        state: ``"unchecked"``, ``"dash"`` or ``"checked"``.
+        stuck_at: The state that no click takes it out of.
+    """
+
+    ORDER = ["unchecked", "dash", "checked"]
+
+    def __init__(self, state, stuck_at=None):
+        super().__init__()
+        self.state, self._stuck_at = state, stuck_at
+
+    def call(self, cmd, params=None, timeout=None, selector=None):
+        if cmd == "object.info":
+            self.calls.append((cmd, params))
+            return {"checked": self.state != "unchecked", "partially_checked": self.state == "dash"}
+        if cmd == "input.click" and self.state != self._stuck_at:
+            self.state = self.ORDER[(self.ORDER.index(self.state) + 1) % 3]
+        return super().call(cmd, params, timeout, selector)
+
+
 def _box(session, selector="QCheckBox"):
     return Locator(session, parse(selector))
 
@@ -105,6 +130,32 @@ def test_a_click_that_changes_nothing_is_an_error(was):
     assert len(session.clicks) == 1, "a click that may only be slow must not be made again"
 
 
+@pytest.mark.parametrize("state, wanted, clicks", [
+    ("unchecked", True, 2), ("dash", True, 1), ("checked", True, 0),
+    ("checked", False, 1), ("dash", False, 2), ("unchecked", False, 0),
+])
+def test_a_box_with_three_states_is_clicked_as_often_as_it_takes(state, wanted, clicks):
+    """One click left it at the dash, which ``check()`` took for checked."""
+    session = ThreeStates(state)
+    _box(session).set_checked(wanted)
+    assert session.state == ("checked" if wanted else "unchecked")
+    assert len(session.clicks) == clicks
+
+
+def test_a_box_that_never_gets_past_the_dash_is_an_error():
+    session = ThreeStates("unchecked", stuck_at="dash")
+    with pytest.raises(LiberaQtTimeoutError, match="still partially checked"):
+        _box(session).check()
+    assert len(session.clicks) == 2, "no third one: it would only go round again"
+
+
+@pytest.mark.parametrize("state, checked, partially", [
+    ("unchecked", False, False), ("dash", False, True), ("checked", True, False)])
+def test_the_dash_reads_as_neither_checked_nor_unchecked(state, checked, partially):
+    box = _box(ThreeStates(state))
+    assert (box.is_checked, box.is_partially_checked) == (checked, partially)
+
+
 def test_a_state_that_follows_the_click_late_is_waited_for():
     session = Tickable(delay=3)
     _box(session).check()
@@ -117,6 +168,9 @@ def test_the_click_goes_where_the_tick_box_is():
     _box(session, "QListWidget").check(mode="synthetic")
     assert session.clicks[0]["pos"] == [9, 12]
     assert session.clicks[0]["mode"] == "synthetic"
+
+    asked = [params for cmd, params in session.calls if cmd == "object.info"]
+    assert asked[0]["reveal"], "a row has a place only once it is scrolled into view"
 
 
 def test_without_one_the_agent_picks_the_point():

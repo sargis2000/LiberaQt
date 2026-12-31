@@ -86,17 +86,40 @@ is common when several applications are running, or after a click in another one
 
 **Fixed yet?** `app.screenshot()` returns an image while another application is in front.
 
-## Windows have their own, smaller set of assertions
+## LiberaQT 0.1.0.dev9 or older gives some wrong answers
 
-`expect(win)` returns a different assertion object from `expect(loc)`. It has only
-`to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).to_be_visible()` and
-`expect(dlg).not_...` both raise `AttributeError`. After a window closes, `dlg.is_visible` raises
-`StaleObjectError` rather than returning `False`; `dlg.exists` returns `False` (early 0.1.0 builds
-raise there too). To assert that a window has gone, wait on `dlg.exists` as shown in the
-`write-tests` skill. To assert on what is inside a window, use a locator:
-`expect(dlg.locator("QPushButton#ok")).to_be_visible()`.
+`pip show liberaqt` says which version the project has. Update both halves, with
+`pip install -U liberaqt` and `liberaqt agents update`. Where a project has to stay on an older one,
+these were measured with dev9:
 
-**Fixed yet?** `hasattr(expect(win), "not_")`.
+- **An assertion with `not_` passes when nothing is found.** `expect(loc).not_.to_have_text("x")`
+  is green for a misspelt selector, for one that matches twice, and after a crash. Assert
+  `expect(loc).to_exist()` before it.
+- **`expect(win)` has only `to_have_title` and `to_be_active`.** Everything else, `not_` included,
+  raises `AttributeError`. A dialog that the application hides rather than destroys goes on existing,
+  so `dlg.exists` stays `True` after it closed. Wait until its title has gone from the list instead:
+  `wait_until(lambda: "Preferences" not in [w.title for w in app.windows], timeout=10)`.
+- **Native input misses its target in an application that Qt scales**, and reports success. Clicks,
+  wheel turns and drags land too far to the left and too high, on whatever is there. That takes
+  `QT_SCALE_FACTOR` or `QT_SCREEN_SCALE_FACTORS` in the environment, or `QT_ENABLE_HIGHDPI_SCALING`
+  set to 1. Leave them out: LiberaQT starts an application unscaled, whatever the screen is set to.
+- **A click in a submenu can be lost with Qt 6.8 and later**, nearly always on X11, and so can the one
+  at an option that lies where the combo box was clicked: on Linux, and wherever the Fusion style is
+  used, that is the first option while nothing is chosen. `trigger()` and `select_option()` return as
+  if it had been done, so assert the outcome.
+- **Drag and drop stops the application on Windows**, until somebody moves the mouse, and on Linux
+  drops where the real pointer is. Moving a slider or a splitter and selecting text work.
+- **A menu path that goes on past an ordinary entry chooses that entry**: `"File > Quit > Now"`
+  quits.
+- **`menu(...).is_enabled` is read with the menu closed**, so it is what it was the last time the
+  menu was open.
+- **A box that shows the dash of a third state counts as checked**: `check()` stops there, and
+  `to_be_checked()` passes.
+- **An action can be done twice** when the application takes longer to answer than the timeout.
+- **Reading a row opens its branch of a tree**, and looking for a file that is not there loads all
+  of the disk in a file tree. In Qt's own file dialog `row(index=0)` is a disk, not the first file.
+- `row(...).cell("Price")` with the column alone, `click_header()`, `to_be_partially_checked()`,
+  `menu(...).is_checked` and `press("Ctrl+K, Ctrl+C")` are not there yet.
 
 ## Waiting gaps
 
@@ -104,12 +127,20 @@ raise there too). To assert that a window has gone, wait on `dlg.exists` as show
   To look first, list them: `win.menu("View").entries()`, `row.context_menu_entries()`,
   `bar.tabs()`, `combo.options()`. Early 0.1.0 builds have none of these, and there the error
   message is the only enumeration.
-- **Actionability names whatever covers the target, but does not click around it.** The check
-  always probes the widget's own interaction point (its centre, or a checkbox's indicator), and
-  `click(position=...)` does not change which point is checked. Close or move the covering widget.
+- **Actionability names whatever covers the target, but does not click around it.** What is checked
+  is the point that the click uses: the widget's centre, or a check box's tick box, or
+  `click(position=...)`. Close or move the covering widget, or name a point of the target that shows.
   `mode="synthetic"` skips the check, but then the test no longer proves a user could do it.
 - **`scroll_into_view()` only scrolls a `QScrollArea` ancestor.** If there is none, it silently
-  does nothing. `row()`, `cell()` and `item()` scroll their own view.
+  does nothing. An action on a row or a cell scrolls its view by itself.
+
+## A drag in synthetic mode may drag nothing
+
+Some widgets ask Qt which mouse buttons are down before they begin a drag, and Qt knows only those of
+native input. Measured on the widget box of Qt Designer: `drag_to(target, mode="synthetic")` returns
+normally, and nothing was dragged. In native mode, the default, it works. Assert what the drop did.
+
+**Fixed yet?** Try it in your application.
 
 ## Rows: keys go to the current one, and an older agent loses track of them
 
@@ -139,16 +170,16 @@ says how to run on a server and what was tried. What does not work, or takes a s
   install "<exe>"` finds one.
 - **A program written purely in QML may lack QtWidgets**, which the agent needs. The launch error
   names the library.
-- **Qt 6.9 and later on GNOME, on Wayland itself, end the application when a submenu opens.** It
-  happens only with `QT_QPA_PLATFORM=wayland`: by default the application is started on X11 there.
 - **No agent is published for Alpine or for ARM.** One built there works. Alpine was tried; ARM only
   in an emulator.
 - **Flatpak and Snap were not tried.**
 
 **An agent from 0.1.0-dev.8 or older is much more particular.** It does not load on Ubuntu 20.04 or
 Debian 10, nor into most applications that use the distribution's own Qt, nor into one shipped
-without QtNetwork or Qt Quick, and mostly nothing says why. `liberaqt agents update` replaces it;
-update the package too.
+without QtNetwork or Qt Quick, and mostly nothing says why. With one from 0.1.0-dev.9 or older, menus
+and combo boxes may not open on Wayland itself, and a submenu ends the application from Qt 6.9 on.
+That needs `QT_QPA_PLATFORM=wayland`, since a launch chooses X11 by itself. `liberaqt agents update`
+replaces such an agent; update the package too.
 
 ## The recorder does not work yet
 

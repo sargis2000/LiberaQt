@@ -64,13 +64,13 @@ diagnose by elimination, in the order below.
   behind one gets no agent that knows Qt Quick: launch the program itself.
 - **A distribution's own Qt.** Its private functions carry a version tag of the distribution's
   (`Qt_5.15.13_PRIVATE_API`), and an agent that linked them ended the application with "undefined
-  symbol". `compat.h` looks them up by name instead (`platformInput()`), so one agent serves all.
+  symbol". `compat.h` looks them up by name instead (`platformInput()`, and `privateGuiSymbol()` for
+  those of drag and drop), so one agent serves all.
   `agent-release` has the rest of what a Linux agent may not ask of a system.
 - **The platform.** On a desktop with Wayland, `_choose_platform()` starts the application on X11
-  (`QT_QPA_PLATFORM=xcb;wayland`) unless the user chose: under Wayland a menu opens only for a real
-  click, GNOME ends an application with Qt 6.9 or later over it (measured up to 6.13), and no window
-  knows where it is. It also makes `xvfb-run` work there, whose display applications ignored
-  otherwise.
+  (`QT_QPA_PLATFORM=xcb;wayland`) unless the user chose: on Wayland no window knows where it is or
+  that it is minimized. It also makes `xvfb-run` work there, whose display applications ignored
+  otherwise. Menus are no reason any more (`input-model`, "On Wayland itself").
 - **Qt 5 offscreen has no OpenGL** without a display, which ends a Qt Quick application as it
   opens its window. `QT_QUICK_BACKEND=software` is set for it. Qt 6 does that by itself.
 
@@ -88,7 +88,7 @@ wrong agent that still looked like it worked.
 - **A debug build with MSVC takes a debug agent, and nothing else does.** Such a kit has two builds
   of Qt, `Qt6Core.dll` and `Qt6Cored.dll`, and Qt lets no plugin of the other into either: "Cannot
   mix debug and release libraries". The agent's own import table says which it is
-  (`_is_debug_agent`), since the tag does not. Only release agents are published, so
+  (`is_debug_agent`), since the tag does not. Only release agents are published, so
   `BinaryReport.debug` ends in advice, and `getting-started/install.md` has the recipe for a debug
   one. Qt makes no such check with MinGW or on Linux.
 - **The compiler family must match, not just the Qt version and platform.** `resolve()` reads the
@@ -116,6 +116,12 @@ wrong agent that still looked like it worked.
   said 6.6 for months, and the tests pinned it: the 6.5 agent loaded into a 6.7 application on
   Linux, answered, and ended it at the first click. **A new Qt minor version is measured before it
   is believed**, with both suites and both kinds of agent.
+- **Of two that fit equally, the newer one runs.** MSVC 2015 and 2019 builds share a plugin key, and
+  Qt takes the first library on the path that has it. `installed()` puts the newest of them first;
+  by name that was an old local 2015 build, however many releases were installed beside it.
+  `agents list` marks the other one `not used`.
+- **Behind a script, the processor is not known**, so `resolve()` takes an agent for either there. A
+  32-bit application started by a script was refused, with its agent installed.
 - **Nothing is published for Qt 6.0 to 6.4**, which Ubuntu 22.04 and 24.04 and Debian 12 package,
   nor for Alpine, nor for ARM. An agent can be built there (`agents kits` lists the distribution's
   own Qt).
@@ -162,8 +168,9 @@ unloadable plugins is Qt minor version, pointer size *and* compiler, so the key 
   (`_application_behind`): `app.pid` is its own, and `close()` and `kill()` end it as well as the
   script. A script that left it in the background has ended long before.
 - **The agent answers from the GUI thread**, so an application that is busy starting has reported
-  its port and says nothing yet. The greeting may take what is left of the launch timeout, at least
-  10 s. It used to be 5 s, whatever `timeout=` said.
+  its port and says nothing yet. The greeting may take what is left of the `timeout=` of `launch()`
+  or `attach_child()`, at least 10 s. It used to be 5 s, and 10 s for a child, whatever `timeout=`
+  said; Assistant's first start, as Linguist's manual, took up to 29.
 - **An application may end between its port and its greeting**: `ended_early()` turns the lost
   connection into what really happened, with the exit code and the last output.
 - **`close()` waits for an application that is quitting.** `session.quit` answers whether it is

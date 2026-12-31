@@ -7,14 +7,15 @@
 
 #include <algorithm>
 
+#include "dispatcher.h"
 #include "object_registry.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QWidget>
 #include <QGuiApplication>
 #include <QMetaObject>
 #include <QMetaProperty>
-#include <QRegularExpression>
 #include <QVariant>
 #include <QWindow>
 
@@ -42,9 +43,24 @@ Selector Selector::fromJson(const QVariantMap &json)
         }
         for (const QVariant &a : map.value(QStringLiteral("attrs")).toList()) {
             const QVariantMap am = a.toMap();
-            step.attrs.append(Attr{am.value(QStringLiteral("key")).toString(),
-                                   am.value(QStringLiteral("op")).toString(),
-                                   am.value(QStringLiteral("value")).toString()});
+            Attr attr;
+            attr.key = am.value(QStringLiteral("key")).toString();
+            attr.op = am.value(QStringLiteral("op")).toString();
+            attr.value = am.value(QStringLiteral("value")).toString();
+            if (attr.op == QLatin1String("~=")) {
+                // A broken one matches nothing, and was reported as an object that is not there.
+                attr.pattern.setPattern(attr.value);
+                if (!attr.pattern.isValid()) {
+                    const QString test = QStringLiteral("[%1~='%2']").arg(attr.key, attr.value);
+                    throw CommandError(
+                        ErrorCode::InvalidParams,
+                        QStringLiteral("%1 is not a regular expression: %2 at offset %3")
+                            .arg(test, attr.pattern.errorString(),
+                                 QString::number(attr.pattern.patternErrorOffset())),
+                        {{QStringLiteral("selector"), test}});
+                }
+            }
+            step.attrs.append(attr);
         }
         step.states = map.value(QStringLiteral("states")).toStringList();
         // :has(...) arrives as a whole nested selector, so it parses through the same path.
@@ -136,13 +152,35 @@ bool SelectorEngine::matchesAttr(const QObject *object, const Attr &attr)
     if (attr.op == QLatin1String("$="))
         return actual.endsWith(expected);
     if (attr.op == QLatin1String("~="))
-        return QRegularExpression(expected).match(actual).hasMatch();
+        return attr.pattern.match(actual).hasMatch();
     return false;
+}
+
+std::optional<Qt::CheckState> SelectorEngine::checkState(const QObject *object)
+{
+    // A plain button has `checked` too, false whatever is done to it, so check() pressed the button
+    // and then said that it was still unchecked. In a group box with no tick box it is true.
+    const QVariant checkable = object->property("checkable");
+    const QVariant checked = object->property("checked");
+    if (!checked.isValid() || (checkable.isValid() && !checkable.toBool()))
+        return std::nullopt;
+
+    // Qt calls a check box with three states checked while it shows the dash of the third one. To a
+    // user it is not: check() stopped there, half way to the tick.
+    if (const auto *box = qobject_cast<const QCheckBox *>(object))
+        return box->checkState();
+    const QVariant state = object->property("checkState");      // of a Qt Quick one
+    if (state.isValid())
+        return static_cast<Qt::CheckState>(state.toInt());
+    return checked.toBool() ? Qt::Checked : Qt::Unchecked;
 }
 
 bool SelectorEngine::matchesState(const QObject *object, const QString &state)
 {
-    // Every state reads the property of the same name -- except :focused, which no Qt class
+    if (state == QLatin1String("checked"))
+        return checkState(object) == Qt::Checked;
+
+    // Every other state reads the property of the same name -- except :focused, which no Qt class
     // names that way: a widget calls it "focus", a Quick item "activeFocus" (its own "focus" is
     // only focus within its scope). Read by name, :focused matched nothing, ever.
     if (state == QLatin1String("focused")) {

@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- One of each thing that no program of Qt's has in a window: a box with three states, a row that
+     is switched off, two lists to drag between, more tabs than their bar has room for, and a combo
+     box with nothing chosen, whose list opens over it in every style, as it does in Fusion and so in
+     most programs on Linux. Designer shows it in its own preview (the `form` fixture in
+     tests/e2e/conftest.py), so all of it is Qt's own widgets, made by Qt's own loader. -->
+<ui version="4.0">
+ <class>Form</class>
+ <widget class="QWidget" name="Form">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>780</width><height>560</height></rect></property>
+  <property name="windowTitle"><string>One of each</string></property>
+  <layout class="QHBoxLayout" name="columns">
+   <item>
+    <layout class="QVBoxLayout" name="ticks">
+     <item>
+      <widget class="QCheckBox" name="tristate">
+       <property name="text"><string>Three states</string></property>
+       <property name="tristate"><bool>true</bool></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="plain">
+       <property name="text"><string>Only a button</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QGroupBox" name="group">
+       <property name="title"><string>No tick box in this title</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="choice">
+       <property name="styleSheet"><string>combobox-popup: 1</string></property>
+       <property name="currentIndex"><number>-1</number></property>
+       <item><property name="text"><string>this one</string></property></item>
+       <item><property name="text"><string>that one</string></property></item>
+      </widget>
+     </item>
+     <item>
+      <widget class="QTreeWidget" name="tree">
+       <column><property name="text"><string>Name</string></property></column>
+       <column><property name="text"><string>Amount</string></property></column>
+       <column><property name="text"><string>Name</string></property></column>
+       <item>
+        <property name="text"><string>in part</string></property>
+        <property name="checkState"><enum>PartiallyChecked</enum></property>
+        <property name="text"><string>1</string></property>
+        <property name="text"><string>teilweise</string></property>
+        <property name="flags"><set>ItemIsSelectable|ItemIsEnabled|ItemIsUserCheckable</set></property>
+       </item>
+       <item>
+        <property name="text"><string>switched off</string></property>
+        <property name="checkState"><enum>Unchecked</enum></property>
+        <property name="text"><string>2</string></property>
+        <property name="text"><string>ausgeschaltet</string></property>
+        <property name="flags"><set>ItemIsSelectable|ItemIsUserCheckable</set></property>
+       </item>
+       <item>
+        <property name="text"><string>branch</string></property>
+        <property name="text"><string>3</string></property>
+        <property name="text"><string>Zweig</string></property>
+        <item>
+         <property name="text"><string>leaf</string></property>
+         <property name="text"><string>4</string></property>
+         <property name="text"><string>Blatt</string></property>
+         <property name="flags"><set>ItemIsSelectable|ItemIsEditable|ItemIsEnabled</set></property>
+        </item>
+       </item>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QVBoxLayout" name="lists">
+     <item>
+      <widget class="QListWidget" name="source">
+       <property name="dragDropMode"><enum>QAbstractItemView::DragDrop</enum></property>
+       <item><property name="text"><string>first</string></property></item>
+       <item><property name="text"><string>second</string></property></item>
+       <item><property name="text"><string>third</string></property></item>
+      </widget>
+     </item>
+     <item>
+      <widget class="QListWidget" name="target">
+       <property name="dragDropMode"><enum>QAbstractItemView::DragDrop</enum></property>
+       <item><property name="text"><string>here already</string></property></item>
+      </widget>
+     </item>
+     <item>
+      <widget class="QListWidget" name="order">
+       <property name="dragDropMode"><enum>QAbstractItemView::InternalMove</enum></property>
+       <item><property name="text"><string>one</string></property></item>
+       <item><property name="text"><string>two</string></property></item>
+       <item><property name="text"><string>three</string></property></item>
+       <item><property name="text"><string>four</string></property></item>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QVBoxLayout" name="plainly">
+     <item>
+      <widget class="QSlider" name="slider">
+       <property name="maximum"><number>100</number></property>
+       <property name="orientation"><enum>Qt::Horizontal</enum></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QTabWidget" name="many">
+       <property name="maximumSize"><size><width>16777215</width><height>50</height></size></property>
+       <property name="currentIndex"><number>0</number></property>
+       <widget class="QWidget" name="page1"><attribute name="title"><string>&amp;Tab 1</string></attribute></widget>
+       <widget class="QWidget" name="page2"><attribute name="title"><string>Tab 2</string></attribute></widget>
+       <widget class="QWidget" name="page3"><attribute name="title"><string>Tab 3</string></attribute></widget>
+       <widget class="QWidget" name="page4"><attribute name="title"><string>Tab 4</string></attribute></widget>
+       <widget class="QWidget" name="page5"><attribute name="title"><string>Tab 5</string></attribute></widget>
+       <widget class="QWidget" name="page6"><attribute name="title"><string>Tab 6</string></attribute></widget>
+       <widget class="QWidget" name="page7"><attribute name="title"><string>Tab 7</string></attribute></widget>
+       <widget class="QWidget" name="page8"><attribute name="title"><string>Tab 8</string></attribute></widget>
+       <widget class="QWidget" name="page9"><attribute name="title"><string>Tab 9</string></attribute></widget>
+       <widget class="QWidget" name="page10"><attribute name="title"><string>Tab 10</string></attribute></widget>
+       <widget class="QWidget" name="page11"><attribute name="title"><string>Tab 11</string></attribute></widget>
+       <widget class="QWidget" name="page12"><attribute name="title"><string>Tab 12</string></attribute></widget>
+      </widget>
+     </item>
+     <item>
+      <widget class="QTextEdit" name="text"/>
+     </item>
+     <item>
+      <widget class="QScrollArea" name="area">
+       <widget class="QWidget" name="inside">
+        <property name="geometry"><rect><x>0</x><y>0</y><width>200</width><height>900</height></rect></property>
+        <property name="minimumSize"><size><width>200</width><height>900</height></size></property>
+        <widget class="QListWidget" name="far">
+         <property name="geometry"><rect><x>10</x><y>800</y><width>150</width><height>80</height></rect></property>
+         <property name="dragDropMode"><enum>QAbstractItemView::DragDrop</enum></property>
+        </widget>
+       </widget>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+</ui>

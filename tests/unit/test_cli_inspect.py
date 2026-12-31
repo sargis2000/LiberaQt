@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from liberaqt import IdleTimeoutError, cli
+from liberaqt import IdleTimeoutError, InvalidSelectorError, cli
 
 
 class LiveWindow:
@@ -339,13 +339,50 @@ def test_map_will_not_overwrite_a_file_and_says_so_before_launching(designer, tm
 def test_validate_reports_an_empty_or_broken_entry_and_goes_on(designer, tmp_path, capsys):
     pytest.importorskip("yaml")
     path = tmp_path / "objects.yaml"
-    path.write_text('main:\n  ok: "QToolBar#fileToolBar"\n  empty:\n  broken: "QPushButton["\n',
+    path.write_text('main:\n  ok: "QToolBar#fileToolBar"\n  empty:\n  comment: #okButton\n'
+                    '  list: [text=OK]\n  broken: "QPushButton["\n  nth: "QPushButton:nth(x)"\n',
                     encoding="utf-8")
     assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 1
     out = capsys.readouterr().out
-    assert "INVALID    main.empty" in out and "not a selector: None" in out
+    assert "INVALID    main.empty" in out and "not a selector: empty" in out
+    assert "INVALID    main.comment" in out and "YAML needs quotes" in out
+    assert "INVALID    main.list" in out and "not a selector: ['text=OK']" in out
     assert "INVALID    main.broken" in out and "expected an identifier" in out
-    assert "1/3 entries resolve uniquely" in out
+    # int("x") ended the command with a traceback, and nothing was said about the rest.
+    assert "INVALID    main.nth" in out and "':nth()' takes a number" in out
+    assert "1/6 entries resolve uniquely" in out
+
+
+def test_validate_reports_an_entry_only_the_agent_can_refuse_and_goes_on(
+        designer, monkeypatch, tmp_path, capsys):
+    """Whether a regular expression is one is for the application's own Qt to say."""
+    pytest.importorskip("yaml")
+    import liberaqt.suggest as suggest
+
+    def ask(selector):
+        if "~=" in selector:
+            raise InvalidSelectorError("[text~='('] is not a regular expression: missing )")
+        return ["o1"]
+    monkeypatch.setattr(suggest, "resolver_for", lambda session, root: ask)
+    path = tmp_path / "objects.yaml"
+    path.write_text("main:\n  broken: \"QPushButton[text~='(']\"\n  other: QStatusBar\n",
+                    encoding="utf-8")
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "INVALID    main.broken" in out and "is not a regular expression" in out
+    assert "ok         main.other" in out and "1/2 entries resolve uniquely" in out
+
+
+@pytest.mark.parametrize("written", ["just a string\n", "- QPushButton\n", 'main: "QLabel\n'])
+def test_validate_refuses_a_file_that_is_no_map_before_launching(monkeypatch, written, tmp_path,
+                                                                 capsys):
+    """Each was a traceback, and only after the application had been launched."""
+    pytest.importorskip("yaml")
+    monkeypatch.setattr(cli, "LiberaQt", lambda **kw: pytest.fail("the application was launched"))
+    path = tmp_path / "objects.yaml"
+    path.write_text(written, encoding="utf-8")
+    assert cli.main(["inspect", "designer.exe", "--validate", str(path)]) == 1
+    assert f"error: the object map {path}" in capsys.readouterr().err
 
 
 def test_validate_refuses_a_map_that_holds_nothing(designer, tmp_path, capsys):

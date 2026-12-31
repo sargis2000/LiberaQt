@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from . import selectors as sel
+from .errors import NotActionableError, ObjectNotFoundError, StaleObjectError
 from .locator import Locator, SelectorLike
 from .protocol import Cmd
 from .waits import settle
@@ -53,12 +54,20 @@ class Window(Locator):
 
     @property
     def _bound(self) -> str | None:
-        # One window, by construction: `exists` says False once it has closed, rather than
-        # searching beneath a dead handle and raising StaleObjectError.
+        # One window, by construction, so nothing is searched for.
         return self._handle
 
-    def _info(self) -> dict:
-        return self._session.call(Cmd.OBJ_INFO, {"handle": self._handle})
+    @property
+    def count(self) -> int:
+        """1 while this window is open, and 0 once it has closed.
+
+        Closed is closed, whether the application destroyed the window or only hid it, to show it
+        again another time. Many keep a dialog hidden, and then :attr:`exists` stayed true.
+        """
+        try:
+            return 1 if self.is_visible else 0
+        except StaleObjectError:
+            return 0
 
     @property
     def title(self) -> str:
@@ -320,16 +329,74 @@ class MenuAction:
 
                 assert "Zoom in" in win.menu("View").entries()
         """
-        params = {"window": self._window, "path": self._path}
+        return [entry["text"] for entry in self._read(self._path, mode)]
+
+    def _read(self, path: str, mode: str | None = None) -> list[dict]:
+        params = {"window": self._window, "path": path}
         if mode:
             params["mode"] = mode
         result = self._session.call(Cmd.MENU_ENTRIES, params)
-        settle(self._session, f"{Cmd.MENU_ENTRIES} {self._path!r}")
-        return [entry["text"] for entry in result.get("entries", [])]
+        settle(self._session, f"{Cmd.MENU_ENTRIES} {path!r}")
+        return result.get("entries", [])
+
+    def _entry(self) -> dict:
+        """What this entry is like, read in the menu that it is in.
+
+        Returns:
+            Its ``text``, and whether it is ``enabled``, ``checked`` and a ``submenu``.
+
+        Raises:
+            ObjectNotFoundError: There is no such entry. The error lists the ones there are.
+        """
+        path = [caption.strip() for caption in self._path.split(">") if caption.strip()]
+        if not path:
+            raise ValueError("this is the menu bar; give the path of an entry, as in 'File > Open'")
+        menu = " > ".join(path[:-1])
+        entries = self._read(menu)
+        for entry in entries:
+            if entry["text"] == path[-1]:
+                return entry
+        there = ", ".join(entry["text"] for entry in entries)
+        raise ObjectNotFoundError(None, message=(
+            f"no menu entry {path[-1]!r} under {menu or 'the menu bar'}; "
+            + (f"there is: {there}" if there else "the menu is empty")))
+
+    def _info(self) -> dict:
+        # In the terms of object.info, for expect(): an entry that is found is one that shows.
+        return {**self._entry(), "visible": True}
 
     @property
     def is_enabled(self) -> bool:
-        """Whether the entry is currently enabled, without triggering it."""
-        info = self._session.call(Cmd.MENU_TRIGGER,
-                                  {"window": self._window, "path": self._path, "probe": True})
-        return bool(info.get("enabled"))
+        """Whether the entry can be chosen now.
+
+        Its menu is opened to be read and closed again, as for :meth:`entries`, because many an
+        application only works out what is enabled when it opens the menu: read without that,
+        this was what it had been the last time. In synthetic mode the menu stays closed, and
+        this is just that.
+
+        Raises:
+            ObjectNotFoundError: There is no such entry. The error lists the ones there are.
+            NotActionableError: The menu cannot be opened, because a dialog is in front of it.
+        """
+        try:
+            return bool(self._entry().get("enabled"))
+        except NotActionableError as exc:
+            if exc.data.get("disabled"):
+                return False                # one of the menus on the way to it
+            raise
+
+    @property
+    def is_checked(self) -> bool:
+        """Whether the entry has a tick, or the dot of the chosen one among several.
+
+        Read as for :attr:`is_enabled`, with its menu open.
+
+        Raises:
+            ObjectNotFoundError: There is no such entry. The error lists the ones there are.
+            NotActionableError: The menu cannot be opened, because it is disabled or a dialog is
+                in front of it.
+        """
+        return bool(self._entry().get("checked"))
+
+    def __repr__(self) -> str:
+        return f"<MenuAction {self._path!r}>"

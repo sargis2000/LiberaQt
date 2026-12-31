@@ -118,6 +118,11 @@ reason a test reads the item's `focus` after synthetic input and `activeFocus` o
 input. An item that will not take focus, so that Qt hands it to the enclosing scope, is refused
 with `not_actionable`, as F11 refuses a non-focusable widget; no target here has produced one yet.
 
+**A selection does not outlive the focus with Qt 5.** `press("Ctrl+A")` followed by `press("Delete")`
+left the text once in nine whole runs, side by side with others: a program that started in between
+had taken the focus, and Qt 5.15's text input drops its selection then (6.7's keeps it, and so does a
+`QLineEdit`). `press("Ctrl+A, Delete")` sends both keys in one command.
+
 **The bug this replaced.** Anything named that was not a widget fell back to the widget shell's
 focus widget. Measured on qmleasing (6.7.3 MinGW and 5.15.0 MSVC x86): `type("9")` at its
 `QQuickText` turned the shell's `QSpinBox` from 500 into 9500, `Window.keyboard` on the Quick

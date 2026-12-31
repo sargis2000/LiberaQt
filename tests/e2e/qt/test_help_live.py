@@ -46,7 +46,7 @@ def test_the_manual_opens_qt_assistant_as_a_child_process(linguist):
     target = opened.value
     assert target.kind == "process", f"the manual opened a {target.kind}: {target}"
 
-    assistant = linguist.attach_child(target.child)
+    assistant = linguist.attach_child(target.child, timeout=60.0)   # its first start can take 30
     try:
         assistant.wait_for_window(title="Qt Assistant", timeout=30.0)
     finally:

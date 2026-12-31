@@ -23,6 +23,9 @@ main:
 
 Nested keys are flattened with dots, so `wizard.next` addresses the entry above.
 
+Quote every selector. In YAML an unquoted `#name` is a comment, and `[text='OK']` a list. The names
+need no quotes, also one that is `yes` or `on`, which YAML would otherwise take for a truth value.
+
 ## Using it
 
 ```python
@@ -32,6 +35,8 @@ win = app.window(title="My Application")
 win.obj("wizard.project_name").fill("demo")
 win.obj("wizard.next").click()
 ```
+
+The map is read before the application starts, so a file that is no map is reported at once.
 
 `obj()` returns an ordinary `Locator`, so everything else works on it unchanged:
 
@@ -69,8 +74,9 @@ liberaqt inspect "C:\Path\To\app.exe" --validate objects.yaml
 
 An entry counts as valid if it resolves uniquely in **some** window: a dialog's objects are not
 in the main window, and a dialog's one header view is not made ambiguous by the three in the main
-window, which the line notes as `(also matches 3 in 'Qt Designer')`. An empty entry or a selector
-that does not parse is reported as `INVALID`, and the rest are still checked. The command exits
+window, which the line notes as `(also matches 3 in 'Qt Designer')`. An empty entry, a selector
+that does not parse and a broken regular expression are reported as `INVALID`, and the rest are
+still checked. The command exits
 non-zero when anything is missing, ambiguous or invalid, so it works in CI as a canary against a
 vendor upgrade.
 

@@ -148,3 +148,60 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
 - An application with Qt 5 was made to quit with all its windows open. Assistant kept no change of
   its layout, Designer asked nothing about an unsaved form, and Libero crashed after every synthesis
   as soon as `close()` gave it the time to. No test said so: only Windows' event log had it.
+- From a tester's run against v0.1.0-dev.9 (2026-12-30), assertions: `expect(loc).not_.to_have_text()`
+  and every other negated assertion passed at once on a misspelt selector, on one that matched twice,
+  on a misspelt property and on an application that had crashed. `expect(win)` had two assertions and
+  no `not_`. `dlg.exists` stayed `True` for a dialog that its application hides, so the documented wait
+  for one to close never ended. A box showing the dash of a third state passed `to_be_checked()`, and
+  an ordinary button passed `to_be_checked(False)`. `to_match_text("^two")` never matched the second
+  line of a text, since line breaks read as spaces, and no page said so.
+- The same run, menus: a path that goes on past an ordinary entry chose that entry, so
+  `"File > Exit > Foo"` ended the application and `"Delete Bookmark > Foo"` deleted one, and then said
+  that there was no such entry. `menu(...).is_enabled` was what the entry had been the last time its
+  menu was open. With a dialog in front, a menu "did not appear after being clicked", and an entry
+  nobody could reach read as enabled.
+- The same run, actions: one whose reply came after the timeout was sent again, and so was done twice.
+  `drag_to()` between two lists stopped the application on Windows until somebody moved the mouse, and
+  on Linux dropped where the real pointer was. Typing with `delay=` waited before the text and not in
+  it, and lost every emoji on Qt 5; synthetic typing lost newlines. `check()` on an ordinary button
+  clicked it, on a box with three states stopped at the dash, and on a row that is switched off
+  reported that nothing followed. An editable combo box was clicked in its text, so its list never
+  opened. `press("Ctrl+K, Ctrl+C")` pressed the first chord, and `press("PageDown")` was an unknown
+  key. A click at a target that is scrolled away was "obscured by" whatever was there.
+- The same run, rows: in a view that shows one branch of its model, as Qt's file dialog does,
+  `row(index=0)` was a disk drive and `to_records()` read the wrong rows. Searching for a file that is
+  not there loaded the whole disk, for minutes. Reading a row opened its branch and scrolled to it.
+  Two columns of one name were one entry in `to_records()`, whose columns came in alphabetical order.
+- The same run, selectors and object maps: `:nth(x)` was `invalid literal for int()`, a broken regular
+  expression after `~=` searched until the timeout and then said "not found", an object map that is no
+  map ended in an `AttributeError` after the application had started, and its names `yes` and `no`
+  became `True` and `False`.
+- Found while those were fixed: synthetic input that opens a modal dialog got no answer until the dialog
+  was closed. `app.window(index=1)` raised `IndexError` instead of waiting. A 32-bit application started
+  by a script was refused although its agent is installed. Of two agents that fit equally, the first by
+  name was used and not the newer. `launch(qt=6.7)`, a number, was "Qt 6.7 is not supported".
+- Found the same way, clicks that a walk lost and reported as done: with Qt 6.8 and later the entry of
+  a submenu, nearly every time on X11, and on Windows once that submenu had been listed twice; and in a
+  combo box the option that lies where the box was clicked, which in the Fusion style, and so in most
+  programs on Linux, is the first one while nothing is chosen. With a menu open that the test had
+  clicked open itself, every `menu(...)` ended in `a menu did not appear after being clicked`, and
+  `context_menu_entries()` listed the entries of that other menu.
+- Found last: in an application that Qt scales, every native click, wheel turn and drag went to the
+  wrong place and reported success. Positions were handed to Qt in its own pixels where it takes the
+  screen's, so at 125% a click on the second tab pressed the first. A launch switches that scaling off
+  (`QT_ENABLE_HIGHDPI_SCALING=0`), which hid it, also on a screen set to 125%: it takes
+  `QT_SCALE_FACTOR`, `QT_SCREEN_SCALE_FACTORS`, or that switch at 1. `select_tab()` of a tab that lies
+  beneath an arrow of its overfull bar pressed the arrow, and reported success as well. For a tab that
+  is not there it listed the captions with the `&` of their accelerators, and such a name, copied from
+  there, matched none.
+- `launch()` of a script that leaves the application in the background failed now and then on Linux
+  with "exited with code 0 before the agent connected". For about 1 ms while Linux starts a program,
+  its process shows no environment, and one look at that moment was taken for "nothing is running".
+- On Wayland itself (`QT_QPA_PLATFORM=wayland`), which a launch had only stopped choosing: with Qt 6.9
+  and later a submenu ended the application with `The Wayland connection experienced a fatal error`.
+  While the real mouse was over another program, no menu, combo box list or completer opened at all,
+  nor a tooltip that the application gave no parent. With Qt 5.15 to 6.8 menus failed only once
+  somebody had clicked in the window and then in another program.
+- A child that starts slowly, as Assistant does the first time Linguist opens its manual, could not be
+  attached to: `attach_child()` gave it 10 seconds to answer whatever `timeout=` said, and the error
+  advised `launch(timeout=...)`.

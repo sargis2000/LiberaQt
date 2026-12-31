@@ -6,7 +6,11 @@ was there, it meant the view itself, whose middle then took the click and whose 
 for the row's. None of it raised: a test clicked a row it had not asked for and was told it
 worked. Every test here fails on an agent from before that was fixed.
 
-Three of Qt's own programs, because none has it all: Assistant's index is long and has a filter,
+Nor is a view its model. It may show one branch of a bigger one, as Qt's file dialog shows one
+folder of the whole disk. Rows were counted from the top of the model all the same, and looking for
+one that is not there loaded every folder there is. Finding one opened the branch that it was in.
+
+Several of Qt's own programs, because none has it all: Assistant's index is long and has a filter,
 Linguist's list of contexts has several columns and sorts by any of them, and Designer's widget
 box keeps widgets inside its rows.
 """
@@ -14,10 +18,18 @@ box keeps widgets inside its rows.
 from __future__ import annotations
 
 import struct
+import sys
+import time
 
 import pytest
 
-from liberaqt import LiberaQtError, NotActionableError, StaleObjectError, expect
+from liberaqt import (
+    LiberaQtError,
+    NotActionableError,
+    ObjectNotFoundError,
+    StaleObjectError,
+    expect,
+)
 from liberaqt.protocol import Cmd
 from liberaqt.waits import wait_until
 
@@ -49,6 +61,18 @@ def _refusal(call) -> LiberaQtError:
 def _size(png: bytes) -> tuple[int, int]:
     """Width and height from a PNG's header."""
     return struct.unpack(">II", png[16:24])
+
+
+def _translations(path, contexts: dict[str, list[str]]):
+    """Write a file of untranslated texts, by context, for Linguist to open."""
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n'
+        '<TS version="2.1" language="fr_FR">\n' + "".join(
+            f"<context><name>{name}</name>" + "".join(
+                f'<message><source>{text}</source><translation type="unfinished"></translation>'
+                "</message>" for text in texts) + "</context>\n"
+            for name, texts in contexts.items()) + "</TS>\n", encoding="utf-8")
+    return path
 
 
 # ------------------------------------------------------------------ a list that is filtered
@@ -173,13 +197,7 @@ def test_a_drag_starts_on_the_row_it_was_given(win):
 @pytest.fixture
 def contexts(driver, qt_tool, tmp_path):
     """Linguist's list of the contexts in a file: four columns, one of them the name."""
-    source = tmp_path / "fruit.ts"
-    source.write_text(
-        '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n'
-        '<TS version="2.1" language="fr_FR">\n' + "".join(
-            f"<context><name>{name}</name><message><source>{name}</source>"
-            f'<translation type="unfinished"></translation></message></context>\n'
-            for name in CONTEXTS) + "</TS>\n", encoding="utf-8")
+    source = _translations(tmp_path / "fruit.ts", {name: [name] for name in CONTEXTS})
     app = driver.launch(str(qt_tool("linguist")), args=[str(source)], timeout=90.0)
     app.wait_for_idle(timeout=30.0)
     main = next(w for w in app.windows if "Linguist" in w.title)
@@ -263,6 +281,132 @@ def test_a_row_is_reached_through_a_column_that_shows(contexts):
     why = _refusal(lambda: contexts.cell(3, 0).click(timeout=0))
     assert isinstance(why, NotActionableError) and "hidden" in str(why), repr(why)
     assert _picked(contexts) == ["Apple"]
+
+
+def test_a_header_is_clicked_by_its_caption(contexts):
+    orders = []
+    for _ in range(2):
+        contexts.click_header("Context")
+        orders.append(_order(contexts))
+    assert sorted(orders) == [sorted(CONTEXTS), sorted(CONTEXTS, reverse=True)]
+
+    hidden = _refusal(lambda: contexts.click_header(0, timeout=0))
+    assert isinstance(hidden, NotActionableError) and "hidden" in str(hidden), repr(hidden)
+    unknown = _refusal(lambda: contexts.click_header("Contxt", timeout=0))
+    assert isinstance(unknown, ObjectNotFoundError) and "Context" in str(unknown), repr(unknown)
+
+
+# ------------------------------------------------------------------ a view of one branch
+
+
+@pytest.fixture
+def strings(driver, qt_tool, tmp_path):
+    """Linguist's list of the texts in one context, and what its editor shows of the chosen one.
+
+    One model holds the texts of every context, and the list is told which branch of it to show.
+    """
+    source = _translations(tmp_path / "menu.ts", {"Toolbar": ["Cancel", "Retry"],
+                                                  "Menu": ["Open", "Close", "Save"]})
+    app = driver.launch(str(qt_tool("linguist")), args=[str(source)], timeout=90.0)
+    app.wait_for_idle(timeout=30.0)
+    main = next(w for w in app.windows if "Linguist" in w.title)
+    main.locator("QTreeView:visible").first.item("Menu").click()     # as in `contexts`
+    yield (main.locator("QDockWidget#StringsDockWidget QTreeView"),
+           lambda: main.locator("MessageEditor FormatTextEdit:visible").first["plainText"])
+    app.kill()      # as above
+
+
+def test_a_view_of_one_branch_counts_from_what_it_shows(strings):
+    """Rows were counted from the top of the model, so row 0 was a context, not a text."""
+    view, chosen = strings
+    assert [row["Source text"] for row in view.to_records()] == ["Open", "Close", "Save"]
+    assert view.cell(1, "Source text").text == "Close"
+    for row, text in ((view.row(index=2), "Save"), (view.item("Open"), "Open")):
+        row.click()
+        assert row.cell("Source text").text == chosen() == text
+    view.select_item(row=1)
+    assert chosen() == "Close"
+    why = _refusal(lambda: view.item("Cancel", timeout=0))
+    assert isinstance(why, ObjectNotFoundError), "that one is in the context which is not shown"
+
+
+@pytest.fixture
+def files(driver, qt_tool, tmp_path):
+    """The list in Qt's own file dialog, showing a folder with two files."""
+    for name in ("one.ts", "two.ts"):
+        _translations(tmp_path / name, {"Main": ["Hello"]})
+    qt_dialogs = ({"QT_QPA_PLATFORM": "windows:dialogs=none"} if sys.platform == "win32"
+                  else {"XDG_CURRENT_DESKTOP": "X-Generic"})
+    app = driver.launch(str(qt_tool("linguist")), env=qt_dialogs, timeout=90.0)
+    app.wait_for_idle(timeout=30.0)
+    main = next(w for w in app.windows if "Linguist" in w.title)
+    main.menu("File > Open...").trigger()
+    dialog = app.wait_for_window(title="Open Translation Files", timeout=20.0)
+    name = dialog.locator("QLineEdit#fileNameEdit")
+    name.fill(str(tmp_path))
+    name.press("Return")
+    yield dialog.locator("QTreeView#treeView"), name
+    app.kill()
+
+
+def test_a_file_dialog_lists_the_folder_it_shows(files):
+    """Its list is a view of the whole disk, and gave the drives for the files in the folder."""
+    view, name = files
+    wait_until(lambda: _captions(view) == ["one.ts", "two.ts"], timeout=10.0,
+               description=f"the two files; it lists {_captions(view)[:5]}")
+    view.row(has_text="two").click()
+    expect(name).to_have_text("two.ts")
+
+
+def test_a_file_that_is_not_there_is_not_looked_for_everywhere(files):
+    """Looking for it loaded one folder of the disk after the other, for minutes at a time."""
+    view, _ = files
+    view.item("two.ts")
+    began = time.monotonic()
+    assert isinstance(_refusal(lambda: view.item("three.ts", timeout=1.0)), ObjectNotFoundError)
+    assert time.monotonic() - began < 6
+
+
+# ------------------------------------------------------------------ a branch that is closed
+
+
+def test_looking_for_a_row_does_not_open_its_branch(form):
+    """So a test changed what it was looking at, and nothing in a closed branch was ever hidden."""
+    tree = form.locator("#tree")
+
+    def shown() -> bool:
+        return "leaf" in [child["name"] for child in tree.accessible(1)["root"]["children"]]
+
+    leaf = tree.item("leaf")
+    assert leaf.exists and leaf.text == "leaf" and leaf.cell("Amount").text == "4"
+    assert not leaf.is_visible
+    expect(leaf).to_be_hidden()
+    assert not shown()
+
+    leaf.click()
+    assert shown() and leaf.is_visible, "control: a click has to be able to reach it"
+
+
+def test_a_cell_is_edited_in_place(form):
+    """As the plugin's recipe has it: the text goes to the editor that the double click opens."""
+    tree = form.locator("#tree")
+    cell = tree.item("leaf").cell("Name [2]")
+    assert cell.text == "Blatt"
+
+    cell.double_click()
+    tree.locator("QLineEdit:visible").type("<Ctrl+A>Laub<Return>")
+    expect(cell).to_have_text("Laub")
+    expect(tree.locator("QLineEdit:visible")).to_have_count(0)
+
+
+def test_two_columns_of_one_name_are_told_apart(form):
+    """The second one replaced the first in ``to_records()``, and no name led to it."""
+    tree = form.locator("#tree")
+    assert tree.headers() == ["Name", "Amount", "Name [2]"]
+    assert tree.to_records(max_rows=1) == [{"Name": "in part", "Amount": "1",
+                                            "Name [2]": "teilweise"}]
+    assert tree.cell(0, "Name").text == "in part"
+    assert tree.row("branch").cell("Name [2]").text == "Zweig"
 
 
 # ------------------------------------------------------------------ a cell wider than its view

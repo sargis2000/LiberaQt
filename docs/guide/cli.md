@@ -22,7 +22,7 @@ four outcomes, and the distinction matters:
 | **dynamic Qt** | injectable — it then reports whether a matching agent exists, and names the toolchain when one does not. Where one exists, it also names any library that the agent needs and the application does not bring |
 | **static Qt** | *never* injectable by any mode: no plugin loader, and a second Qt in one process is undefined behaviour |
 | **no Qt** | not a Qt application |
-| **cannot tell** | a script or an AppImage, which starts the application rather than being it. Name the application itself, or launch it with its Qt version: `launch(..., qt="6.7")` |
+| **cannot tell** | a script or an AppImage, which starts the application rather than being it. Name the application itself, also to `agents install`, which reads from it which agent it needs. A launch through the script has to be told the Qt version: `launch(..., qt="6.7")` |
 
 None of it is guessed: linkage, version and compiler come from the `QLibraryInfo::build()` stamp
 Qt writes into whichever binary carries QtCore.
@@ -105,7 +105,9 @@ step can gate on it.
 
 `liberaqt agents list` shows the same provenance as a table: tag, revision, and where each set
 of bits came from. A tag on `LIBERAQT_AGENT_PATH` that shadows a cached copy is listed twice,
-with the copy a launch does not use marked as shadowed.
+with the copy a launch does not use marked as shadowed. Of two agents that fit the same
+applications, such as `-msvc2019` and `-msvc2022` of one Qt, the newer one is used and the other
+is marked `not used`.
 
 #### The manifest
 

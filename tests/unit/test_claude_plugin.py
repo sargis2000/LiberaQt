@@ -5,7 +5,8 @@ sessions. Both quote the API in code blocks and in prose, and the reader is a mo
 was renamed will not look wrong to it, it will be called with confidence. So every Python block is
 parsed, every import is resolved, and every attribute used on a receiver whose type is known --
 ``app.``, ``win.``, ``loc.``, ``expect(...)``, or a variable assigned from one of those -- is
-checked against the real class.
+checked against the real class. So are the arguments of every call. The code in the guides under
+``docs/`` is held to the same, since people copy it just as well.
 
 Negative claims are checked too. The material says there is no ``win.app``; if one is ever added,
 :data:`ABSENT` fails and points at the sentence that has become false.
@@ -14,6 +15,7 @@ Negative claims are checked too. The material says there is no ``win.app``; if o
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import inspect
 import json
@@ -36,9 +38,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_ROOT = ROOT / "plugins"
 DEV_ROOT = ROOT / ".claude"
 MARKDOWN = sorted([*PLUGIN_ROOT.rglob("*.md"), *DEV_ROOT.rglob("*.md")])
+#: What teaches the API to people. The design documents beside these also show what is not built.
+GUIDES = [ROOT / "README.md", ROOT / "docs" / "index.md", ROOT / "docs" / "troubleshooting.md",
+          *sorted((ROOT / "docs").glob("getting-started/*.md")),
+          *sorted((ROOT / "docs").glob("guide/*.md"))]
 
 _expect = sys.modules["liberaqt.expect"]
-ASSERTIONS = (_expect.LocatorAssertions, _expect.WindowAssertions)
+ASSERTIONS = (_expect.LocatorAssertions, _expect.WindowAssertions, _expect.MenuAssertions)
 
 #: What a bare name means when a snippet uses it without assigning it first.
 CONVENTIONAL = {
@@ -91,14 +97,15 @@ PROPERTIES = {
     "last": (Locator,),
     "keyboard": (Keyboard,),
     "mouse": (Mouse,),
-    "not_": (_expect.LocatorAssertions,),
+    "not_": ASSERTIONS,
 }
+
+#: Everything a snippet may be calling a method of.
+EVERY = (Application, LiberaQt, Locator, Window, MenuAction, Keyboard, Mouse, *ASSERTIONS)
 
 #: Attributes the material says do not exist. Each must stay absent, or the material is wrong.
 ABSENT = {
     (Window, "app"): "write-tests and its api.md say there is no win.app",
-    (_expect.WindowAssertions, "not_"): "write-tests and limitations.md say it has no not_",
-    (_expect.WindowAssertions, "to_be_visible"): "limitations.md says expect(win) cannot do this",
 }
 
 
@@ -112,6 +119,28 @@ def _has(classes: tuple[type, ...], attr: str) -> bool:
     return False
 
 
+def _misuse(func: object, call: ast.Call) -> str | None:
+    """What is wrong with the arguments of a call, as far as the text of it can tell."""
+    given = [*call.args, *(keyword.value for keyword in call.keywords)]
+    if not inspect.isfunction(func) or any(
+            isinstance(node, ast.Starred) or isinstance(node, ast.Constant) and node.value is ...
+            for node in given) or any(keyword.arg is None for keyword in call.keywords):
+        return None                     # ``click(...)`` leaves out what does not matter there
+    parameters = inspect.signature(func)
+    try:
+        bound = parameters.bind_partial(
+            None, *call.args, **{keyword.arg: keyword.value for keyword in call.keywords})
+    except TypeError as exc:
+        return str(exc)
+    for name, node in bound.arguments.items():
+        annotation = str(parameters.parameters[name].annotation)
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and re.search(r"\b(int|float|bool|tuple|Callable)\b", annotation)
+                and not re.search(r"\b(str|Any)\b", annotation)):
+            return f"{name} is {annotation}, not {node.value!r}"
+    return None
+
+
 def _python_blocks(text: str) -> list[str]:
     return re.findall(r"^```python[^\n]*\n(.*?)^```", text, re.M | re.S)
 
@@ -123,11 +152,12 @@ def _frontmatter(path: Path) -> dict:
 
 
 class _Checker(ast.NodeVisitor):
-    """Walk a snippet in order, inferring receiver types and recording unknown attributes."""
+    """Walk a snippet in order, inferring receiver types and recording what they do not have."""
 
     def __init__(self) -> None:
         self.env: dict[str, tuple[type, ...]] = {}
-        self.problems: list[str] = []
+        self.unknown: list[str] = []        # attributes that no such object has
+        self.misused: list[str] = []        # calls that would raise a TypeError, or do nothing
 
     def kind(self, node: ast.AST) -> tuple[type, ...] | None:
         if isinstance(node, ast.Name):
@@ -190,12 +220,28 @@ class _Checker(ast.NodeVisitor):
             self.visit(generator)
         self.visit(node.elt)
 
+    def visit_Call(self, node: ast.Call) -> None:
+        if isinstance(node.func, ast.Attribute):
+            # Of a receiver that a snippet does not explain, the name of the method has to do.
+            kind = self.kind(node.func.value) or EVERY
+            attr = node.func.attr
+            misuses = [_misuse(getattr(cls, attr), node) for cls in kind if hasattr(cls, attr)]
+            if misuses and all(misuses):
+                self.misused.append(f"`{ast.unparse(node)}`: {misuses[0]}")
+        self.generic_visit(node)
+
     def visit_Attribute(self, node: ast.Attribute) -> None:
         kind = self.kind(node.value)
         if kind and not node.attr.startswith("__") and not _has(kind, node.attr):
             names = "/".join(c.__name__ for c in kind)
-            self.problems.append(f"{names} has no attribute {node.attr!r}")
+            self.unknown.append(f"{names} has no attribute {node.attr!r}")
         self.generic_visit(node)
+
+
+def _checked(code: str) -> _Checker:
+    checker = _Checker()
+    checker.visit(ast.parse(code))
+    return checker
 
 
 # ------------------------------------------------------------------ the manifests
@@ -270,19 +316,38 @@ def test_relative_links_resolve(page):
 # ------------------------------------------------------------------ the API they teach
 
 
-@pytest.mark.parametrize("page", MARKDOWN, ids=lambda p: str(p.relative_to(ROOT)))
-def test_every_python_block_parses_and_uses_real_attributes(page):
+@pytest.mark.parametrize("page", MARKDOWN + GUIDES, ids=lambda p: str(p.relative_to(ROOT)))
+def test_every_python_block_parses_and_uses_the_real_api(page):
     problems = []
     for block in _python_blocks(page.read_text(encoding="utf-8")):
+        if block.startswith(">>>"):
+            continue                    # a session at the prompt, which test_docs_examples.py runs
         try:
-            tree = ast.parse(block)
+            checker = _checked(block)
         except SyntaxError as exc:
             problems.append(f"does not parse: {exc.msg} in\n{block}")
             continue
-        checker = _Checker()
-        checker.visit(tree)
-        problems += checker.problems
+        problems += checker.unknown + checker.misused
     assert not problems, f"{page.relative_to(ROOT)}:\n  " + "\n  ".join(problems)
+
+
+@pytest.mark.parametrize("code, problem", [
+    ("win.locator('QLabel').hover(position=(5, 5))", "unexpected keyword argument 'position'"),
+    ("target.hover(position=(5, 5))", "unexpected keyword argument 'position'"),
+    ("table.cell(0, 'Name', 5, 'x')", "too many positional arguments"),
+    ("app.window(index='first')", "index is int, not 'first'"),
+])
+def test_a_call_that_the_api_would_refuse_is_found(code, problem):
+    """The control. ``hover(position=...)`` was in a guide and a recipe that nobody had run."""
+    assert any(problem in misuse for misuse in _checked(code).misused)
+
+
+@pytest.mark.parametrize("code", [
+    "loc.click(...)", "loc.click(position=(5, 5))", "table.row('Widget A').cell('Status')",
+    "names.count('x')", "loc.type(text, delay=0.1)", "app.window(**query)",
+])
+def test_a_call_that_works_is_not_reported(code):
+    assert not _checked(code).misused
 
 
 @pytest.mark.parametrize("page", MARKDOWN, ids=lambda p: str(p.relative_to(ROOT)))
@@ -312,6 +377,8 @@ def test_inline_code_names_real_attributes(page):
         for attr in re.findall(r"expect\([^)]*\)\.(?:not_\.)?(\w+)", span):
             if not _has(ASSERTIONS, attr):
                 problems.append(f"`{span}`: no assertion named {attr!r}")
+        with contextlib.suppress(SyntaxError):          # most of what is in backticks is no code
+            problems += _checked(span).misused
     assert not problems, f"{page.relative_to(ROOT)}:\n  " + "\n  ".join(problems)
 
 

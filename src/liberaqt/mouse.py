@@ -66,7 +66,10 @@ class Mouse:
         """Press and hold a button at the current position.
 
         Pair with :meth:`up` to build gestures that :meth:`drag` does not cover. The button
-        stays held until released, including if the test fails in between.
+        stays held until then, or until the test's connection closes.
+
+        To drag something, :meth:`move` at least twice before :meth:`up`: the lists, tables and
+        trees of Qt 5 pick a row up on the second move.
 
         Args:
             button: ``"left"``, ``"right"`` or ``"middle"``.
@@ -75,7 +78,7 @@ class Mouse:
         self._session.call(Cmd.PRESS, self._params(button=button, mode=mode))
 
     def up(self, button: str = "left", mode: str | None = None) -> None:
-        """Release a held button at the current position.
+        """Release a held button at the current position, which drops what is being dragged.
 
         Args:
             button: ``"left"``, ``"right"`` or ``"middle"``.
@@ -91,7 +94,7 @@ class Mouse:
             from_xy: ``(x, y)`` to start from.
             to_xy: ``(x, y)`` to finish at.
             steps: Intermediate move events. More steps look more human, which matters for
-                widgets that only start a drag after a movement threshold.
+                widgets that only start a drag after a movement threshold, or on a second move.
             mode: ``"native"`` or ``"synthetic"`` for this call only.
         """
         self._session.call(Cmd.DRAG, self._params(from_pos=list(from_xy), to_pos=list(to_xy),

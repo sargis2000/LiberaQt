@@ -46,7 +46,7 @@ liberaqt doctor "<exe>"
 `agents install` reads the application's Qt version, compiler and architecture from the binary
 and fetches the agent built for exactly that. To keep the agent in step with the package, pass
 `--base-url https://github.com/sargis2000/LiberaQt/releases/download/<release tag>`. The tag is the
-package's version spelled differently: `0.1.0.dev9` is `v0.1.0-dev.9`.
+package's version spelled differently: `0.1.0.dev10` is `v0.1.0-dev.10`.
 
 `doctor` must end with `matching agent: <tag>` and `OK`. Anything else means no test can drive
 this application yet. Stop and work through the `troubleshoot` skill, part A. Writing tests
@@ -156,7 +156,6 @@ fixture error, which `xfail` does not cover.
 ```python
 # tests/ui/test_smoke.py
 from liberaqt import expect
-from liberaqt.waits import wait_until
 
 
 def test_the_main_window_opens_with_its_title(main):
@@ -167,7 +166,7 @@ def test_the_about_box_opens_and_closes(app, main):
     main.menu("Help > About My Application").trigger()
     about = app.wait_for_window(title="About My Application", timeout=10)
     about.locator("QPushButton[text='OK']").click()
-    wait_until(lambda: not about.exists, timeout=10, description="About box closed")
+    expect(about).to_be_hidden()
 ```
 
 Take every title, menu path and button text from `inspect` or from the live menus

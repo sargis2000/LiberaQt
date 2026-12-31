@@ -73,7 +73,7 @@ class SelectorError(LiberaQtError):
 
 
 class InvalidSelectorError(SelectorError):
-    """The selector string could not be parsed."""
+    """The selector could not be parsed, or a regular expression in it is broken."""
 
     retryable = False
 
@@ -94,7 +94,7 @@ class ObjectNotFoundError(SelectorError):
         near_misses: Descriptions of the closest candidates.
     """
 
-    hint = "Check `liberaqt inspect` for the live object tree; near-misses are listed below."
+    hint = "`liberaqt inspect` shows what is there, and how to select it."
 
     def __init__(self, selector: Any, near_misses: list | None = None,
                  message: str | None = None, **kw: Any):
@@ -223,4 +223,6 @@ def from_agent_error(payload: dict, selector: Any = None) -> LiberaQtError:
         return ObjectNotFoundError(context, data.get("near_misses"), data=data)
     if cls is AmbiguousSelectorError and context is not None:
         return AmbiguousSelectorError(context, data.get("matches"), data=data)
+    if cls is ProtocolError and "selector" in data:
+        return InvalidSelectorError(message, data=data)
     return cls(f"[{code}] {message}", data=data)

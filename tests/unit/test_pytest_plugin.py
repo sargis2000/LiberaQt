@@ -9,6 +9,7 @@ The configuration tests run real inner pytest sessions through ``pytester``, sin
 a property of how pytest, the plugin and the file interact, not of any one function.
 """
 
+import re
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -462,3 +463,76 @@ def test_the_joined_form_is_not_warned_about(pytester):
     pytester.makepyfile(test_none="def test_nothing():\n    pass\n")
     result = pytester.runpytest_subprocess(f"--liberaqt-exe={app}", "-p", "no:cacheprovider")
     assert not any("--liberaqt-exe=" in line for line in result.stdout.lines), result.stdout.lines
+
+
+# ------------------------------------------------------------------ what a failure prints
+
+FAILS = '''
+import pytest
+
+from liberaqt import expect
+from liberaqt.errors import ObjectNotFoundError
+from liberaqt.transport import Transport
+from liberaqt.waits import TimeoutPolicy
+from liberaqt.window import Window
+
+
+class Session:
+    timeouts = TimeoutPolicy(0.1)
+    slowmo = 0.0
+
+    def call(self, cmd, params=None, timeout=None, selector=None):
+        __tracebackhide__ = True        # as in the package, where the real one is
+        raise ObjectNotFoundError(selector)
+
+
+@pytest.fixture
+def win():
+    return Window(Session(), "w1")
+
+
+def save(win):
+    win.locator("QPushButton#save").click()
+
+
+def test_action(win):
+    save(win)
+
+
+def test_assertion(win):
+    expect(win.locator("QLabel#status")).to_have_text("Saved")
+
+
+def test_defect(win):
+    win.locator("QLabel").click(position=object())
+'''
+
+
+@pytest.fixture
+def failures(pytester):
+    pytester.makepyfile(test_fails=FAILS)
+
+    def run(name, *args):
+        return _run(pytester, "-q", f"test_fails.py::{name}", *args)
+    return run
+
+
+@pytest.mark.parametrize(("name", "line"), [
+    ("test_action", '>       win.locator("QPushButton#save").click()'),
+    ("test_assertion", '>       expect(win.locator("QLabel#status")).to_have_text("Saved")'),
+])
+def test_a_failure_shows_the_test_and_not_the_client(failures, name, line):
+    """A click on a missing button printed a hundred lines of locator.py and waits.py first."""
+    result = failures(name)
+    printed = "\n".join(result.outlines)
+    assert line in result.outlines
+    assert "no object matched selector" in printed
+    assert "locator.py" not in printed and "waits.py" not in printed and "expect.py" not in printed
+    # Where an editor puts the failure.
+    assert re.search(r"^test_fails\.py:\d+: \w+Error$", printed, re.M)
+    assert "locator.py" in "\n".join(failures(name, "--full-trace").outlines)
+
+
+def test_an_error_that_may_be_a_defect_here_shows_where_it_was_raised(failures):
+    printed = "\n".join(failures("test_defect").outlines)
+    assert "TypeError" in printed and "locator.py:" in printed

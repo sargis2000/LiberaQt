@@ -11,6 +11,8 @@ import pytest
 
 from liberaqt import LiberaQt
 from liberaqt.errors import ConnectionLostError, LiberaQtError, ObjectNotFoundError
+from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
+from liberaqt.launcher import AgentEndpoint
 from liberaqt.protocol import PROTOCOL_VERSION
 from liberaqt.transport import Transport
 from liberaqt.window import Window
@@ -388,3 +390,44 @@ def test_a_launch_gives_the_greeting_the_time_that_is_left(monkeypatch):
             with pytest.raises(ConnectionLostError):
                 lq.launch("app", timeout=timeout)
     assert allowed == [pytest.approx(120.0, abs=1.0), 10.0]
+
+
+def test_attaching_gives_the_greeting_the_time_that_was_asked_for(agent, monkeypatch):
+    """It was 10 seconds, though a child answers only once it is done starting up.
+
+    Qt Assistant, started for Linguist's manual, needs up to 29 for its first start on a busy
+    machine. The hint named launch(timeout=...), which has no part in that.
+    """
+    allowed = []
+
+    def connect(self, timeout):
+        allowed.append(timeout)
+        raise ConnectionLostError("busy")
+
+    child = AgentEndpoint(pid=1, port=1)
+    with LiberaQt() as lq:
+        app = lq.connect(agent.port, token="tok")
+        with monkeypatch.context() as busy:
+            busy.setattr(Transport, "connect", connect)
+            for attach in (lambda: app.attach_child(child, timeout=120.0),
+                           lambda: app.attach_child(child, timeout=1.0),
+                           lambda: lq.connect(1, timeout=60.0), lambda: lq.connect(1)):
+                with pytest.raises(ConnectionLostError):
+                    attach()
+    assert allowed == [pytest.approx(120.0, abs=1.0), 10.0, 60.0, 10.0]
+
+
+def test_a_command_without_an_answer_says_that_there_was_none(agent):
+    """How an action knows that it was sent, and may be carried out yet: never send it again."""
+    t = Transport(port=agent.port, token="tok")
+    t.connect()
+    agent.responses["input.click"] = {"ok": False, "error": {"code": "timeout", "message": "own"}}
+    with pytest.raises(LiberaQtTimeoutError) as reported:
+        t.call("input.click", timeout=0)
+    assert "unanswered" not in reported.value.data, "the agent did answer: with a timeout"
+
+    t._dispatch = lambda message: None              # the reply arrives, and nobody hears it
+    with pytest.raises(LiberaQtTimeoutError) as silent:
+        t.call("input.click", timeout=0)
+    assert silent.value.data["unanswered"] == "input.click"
+    t.close()

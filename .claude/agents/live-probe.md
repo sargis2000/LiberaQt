@@ -132,16 +132,24 @@ summary names it. Qt's own parts (scroll bars, a line edit's clear button) are l
 - **`app.screenshot()` raises `nothing to grab` when the application is not the active one.**
   Use `win.screenshot()`, which raises `StaleObjectError` once its window has closed (older
   agents returned the active window's picture instead).
-- **A closed `Window` raises on every read except `exists`**, which turns `False`. `expect(win)`
-  has no `not_`; poll `win.exists` instead.
+- **A window that has closed no longer `exists`**, whether its application destroyed it or only hid
+  it. A destroyed one raises `StaleObjectError` on every other read; `expect(dlg).to_be_hidden()`
+  waits for either.
+- **`win.menu(...).is_enabled` and `.is_checked` open the menu for a moment**, as `entries()` does,
+  so a probe that must not disturb an open menu should not read them.
+- **A client or an agent from 0.1.0-dev.9 or older answers wrongly in five more places.** `not_`
+  assertions pass on an object that is not there; `menu(...).is_enabled` is stale; `dlg.exists` is
+  `True` for a hidden dialog; reading a row opens its branch and scrolls to it; and a `drag_to()`
+  that starts a real drag blocks the application on Windows until the mouse is moved.
 - **Waiting for idle does not wait for animations** (`hasRunningAnimations()` is a stub), so a
   geometry read right after an action that starts an animation can catch it halfway.
 - **The agent's own handshake is the truth about what it supports**:
   `app.capabilities["commands"]`, `app.supports(...)`. Do not infer the command set from
   `protocol.Cmd`, which lists six commands no agent registers.
 - **An action failure surfaces as a timeout.** `retry()` re-raises as `LiberaQtTimeoutError` with
-  the real cause on `__cause__`, and the chain depth differs between `loc.click()` and
-  `loc.resolve()`. Walk to the root cause before reporting.
+  the real cause on `__cause__`. Walk to the root cause before reporting. One without a cause that
+  says "was sent, and the application did not answer" is about the application, not the locator: the
+  action may have been done.
 
 ## What to return
 

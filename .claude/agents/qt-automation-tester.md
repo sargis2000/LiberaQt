@@ -143,9 +143,11 @@ count re-measured at `46119ea` (2026-12-25) against Assistant 6.7.3 with agents 
 that commit, and the QML behaviour after keys and screenshots at Qt Quick were fixed on top of
 `64e2045` (same day: qmleasing on 6.7.3, 6.5.3 and 5.15.0 MSVC x86, and Qt's `quick/layouts`
 example under `qml` on 6.7.3), and again after the duplicate matches were fixed on top of
-`544e357` (same day, the layouts example on all three). Do not re-derive these; do confirm them if your
-scenario touches one, and go deeper than the one-liner. When something here has been fixed, say so
-in your report: this list is only useful while it is true.
+`544e357` (same day, the layouts example on all three). What is not about QML was measured again
+when the findings against v0.1.0-dev.9 were fixed on top of `d1c9dd5` (2026-12-30, Assistant,
+Designer and Linguist on all three). Do not re-derive these; do confirm them if your scenario
+touches one, and go deeper than the one-liner. When something here has been fixed, say so in your
+report: this list is only useful while it is true.
 
 **Open defects:**
 
@@ -165,11 +167,13 @@ in your report: this list is only useful while it is true.
   the row first.
 - **`row.parent()` is the parent of the row's view**, not the view or the row above it, though
   `docs/guide/selectors.md` calls it "one level up".
-- **`expect(win)` has a different, much smaller set of assertions.** `WindowAssertions` has only
-  `to_have_title` and `to_be_active`, and no `not_`, so `expect(dlg).not_.to_be_visible()` is an
-  `AttributeError`. After the dialog closes, `dlg.exists` is `False`, but every other read
-  (`is_visible` included) raises `StaleObjectError`; `wait_until(lambda: not dlg.exists, ...)` is
-  the documented way to assert a window closed.
+- **`row["name"]` and `row.invoke(...)` are the view's**, since a row has no properties or slots of
+  its own, and nothing says so.
+- **`row.check()` looks at one cell**, the one the row was found by. A tick box in another column
+  takes `row.cell("Done").check()`.
+- **`drag_to(mode="synthetic")` may drag nothing and report success**, where the application asks Qt
+  which mouse buttons are down before it begins (Designer's widget box does). Native mode works.
+- **`[name!='x']` with a misspelt `name` matches everything**, as `docs/guide/selectors.md` says.
 
 **Deliberate, documented, still worth judging as design:**
 
@@ -181,10 +185,17 @@ in your report: this list is only useful while it is true.
   Judge whether "the application's screenshot" should mean the active window at all.
 - Menus take no `timeout=` and do not retry (`docs/guide/waiting.md` explains why). Listing what
   is on offer is newer: `win.menu(path).entries()`, `loc.context_menu_entries()`, `loc.tabs()`
-  and `loc.options()`. Judge whether a user finds them before parsing an error message.
-- The agent reports its real command set: `app.capabilities["commands"]` (43 at `46119ea`; read it, do not trust this number) and
-  `app.supports(...)`. The six unregistered commands are the four `quick.*` and
-  `record.start`/`record.stop`, so `evaluate()` and `liberaqt record` fail immediately.
+  and `loc.options()`. Judge whether a user finds them before parsing an error message. So is
+  reading one entry, `.is_enabled` and `.is_checked`, which open its menu for a moment.
+- `row(index=2).text` is the text of the first column, which is empty where that holds an icon.
+- Typing at full speed does not notice that the window closed half way through, so the rest of the
+  text is lost without a word; with `delay=` it raises `StaleObjectError`.
+- Looking for a row stops after 100 closed branches or 3 seconds, and says so.
+- `filter(has=...)` and `filter(has_not=...)` take a selector, and refuse a `Locator`.
+- The agent reports its real command set: `app.capabilities["commands"]` (44 at the last count; read
+  it, do not trust this number) and `app.supports(...)`. The six unregistered commands are the four
+  `quick.*` and `record.start`/`record.stop`, so `evaluate()` and `liberaqt record` fail
+  immediately.
 
 **Fixed, so treat a recurrence as a regression.** Everything an earlier run of this agent found
 and that has since been fixed is listed in `.claude/skills/fix-finding/references/fixed-findings.md`,

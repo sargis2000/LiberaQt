@@ -13,11 +13,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from liberaqt import LiberaQt, agent_registry, cli, launcher
-from liberaqt.errors import ConnectionLostError, LaunchError
+from liberaqt.errors import ConnectionLostError, LaunchError, LiberaQtError
 from liberaqt.protocol import PROTOCOL_VERSION, Cmd
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX processes and permissions")
@@ -50,6 +51,24 @@ for line in connection.makefile():
         say(id=message["id"], ok=True, result={})
 time.sleep(60)
 """.replace("PROTOCOL", str(PROTOCOL_VERSION))
+
+
+@pytest.mark.parametrize("written", [None, "just a string\n"])
+def test_a_bad_object_map_is_reported_before_anything_is_started(monkeypatch, tmp_path, written):
+    """It was read once the application ran, which then was left running with nobody to end it."""
+    monkeypatch.setattr(launcher, "launch", lambda *a, **kw: pytest.fail("it was started"))
+    path = tmp_path / "objects.yaml"
+    if written:
+        pytest.importorskip("yaml")
+        path.write_text(written, encoding="utf-8")
+    with LiberaQt() as lq, pytest.raises(LiberaQtError, match="object map"):
+        lq.launch("app.exe", object_map=str(path))
+
+
+def test_a_qt_version_that_is_a_number_is_refused_by_name():
+    """``qt = 6.7`` in a liberaqt.toml ended in "'float' object has no attribute 'split'"."""
+    with pytest.raises(TypeError, match="as text, such as '6.10'"):
+        launcher.launch(sys.executable, qt=6.7)
 
 
 @pytest.fixture
@@ -265,8 +284,11 @@ def test_an_application_that_ends_before_the_greeting_says_why(asked, tmp_path):
     reason nowhere. Qt Quick does it in Qt 5, when it finds no OpenGL for its first window.
     """
     program = _program(tmp_path, REPORTS_AND_ENDS)
+    # On Windows, the python.exe of a virtual environment starts the real one and waits for it, as a
+    # script does, and what is behind a script has no exit code to tell.
+    python = getattr(sys, "_base_executable", None) or sys.executable
     with LiberaQt() as lq, pytest.raises(LaunchError) as excinfo:
-        lq.launch(sys.executable, args=[str(program)], timeout=20.0)
+        lq.launch(python, args=[str(program)], timeout=20.0)
     message = str(excinfo.value)
     assert "the application exited with code 134 before the agent connected" in message
     assert "Failed to create OpenGL context" in message
@@ -318,6 +340,28 @@ def test_a_script_that_failed_is_not_waited_for(asked, tmp_path):
     assert time.monotonic() - started < 10.0
 
 
+@pytest.mark.parametrize("looks, left", [(1, True), (3, True), (None, False)],
+                         ids=["at-once", "at-the-third-look", "never"])
+def test_a_program_that_is_just_being_started_counts_as_left_running(monkeypatch, looks, left):
+    """Linux shows no environment for a process while it starts its program: measured, 1 ms.
+
+    A look at that moment found nothing that a script had left in the background, and the launch
+    failed as "exited with code 0 before the agent connected" while the application was starting.
+    """
+    seen = []
+
+    def look(token):
+        seen.append(token)
+        return {4711: {}} if looks and len(seen) >= looks else {}
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(launcher, "_started_with", look)
+    ended = SimpleNamespace(returncode=0)
+    started = time.monotonic()
+    assert launcher._hands_over(ended, Path("start.sh"), "token") is left
+    assert time.monotonic() - started < 2.0, "a script that left nothing is said to be over soon"
+
+
 # ------------------------------------------------------------------ what it is started with
 
 
@@ -355,11 +399,10 @@ def test_headless_is_refused_elsewhere_before_anything_else(tmp_path, monkeypatc
 ], ids=["both", "session-type", "wayland-only", "x11-only", "asked-for"])
 def test_on_a_wayland_desktop_the_application_is_started_on_x11(asked, tmp_path, monkeypatch,
                                                                 given, platform):
-    """Qt 6 takes Wayland there, where a menu only opens for a real click.
+    """Qt 6 takes Wayland there, where a window does not know its place or that it is minimized.
 
-    Measured on GNOME with Qt 6.9 to 6.13: opening a submenu ended the application, with "The
-    Wayland connection experienced a fatal error". It also means that `xvfb-run` works on such a
-    desktop, whose applications otherwise ignore the virtual display.
+    It also means that `xvfb-run` works on such a desktop, whose applications otherwise ignore the
+    virtual display.
     """
     assert _started_with(monkeypatch, tmp_path, "QT_QPA_PLATFORM", given) == platform
 
@@ -369,6 +412,14 @@ def test_headless_beats_the_desktop(asked, tmp_path, monkeypatch):
     desktop = {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}
     assert _started_with(monkeypatch, tmp_path, "QT_QPA_PLATFORM", desktop,
                          headless=True) == "offscreen"
+
+
+@pytest.mark.parametrize("given, scaling", [({}, "0"), ({"QT_ENABLE_HIGHDPI_SCALING": "1"}, "1")],
+                         ids=["by-itself", "on-request"])
+def test_qt_scales_to_the_screen_only_on_request(asked, tmp_path, monkeypatch, given, scaling):
+    """A suite may count on finding the application the same whatever the screen is set to."""
+    monkeypatch.delenv("QT_ENABLE_HIGHDPI_SCALING", raising=False)
+    assert _started_with(monkeypatch, tmp_path, "QT_ENABLE_HIGHDPI_SCALING", given) == scaling
 
 
 @linux_only

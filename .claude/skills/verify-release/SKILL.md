@@ -75,6 +75,9 @@ release python -m pytest tests/e2e/qt/test_help_live.py --liberaqt-qt-bin "C:/Qt
 release python -m pytest tests/e2e/libero/test_libero_selectors.py -q
 ```
 
+Runs for several Qt versions may go side by side, once each version's Assistant has been started by
+itself: several first starts at once fight over its help collection (`pytest-internals`).
+
 Pick modules that exercise what the release changed (the commit messages since the last tag say
 what that is), plus one Libero module, since its ABI is the one CI only builds and never runs. A
 read-only module keeps it to minutes; the Libero one prompts (`libero-testing`).

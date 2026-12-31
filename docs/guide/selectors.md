@@ -37,9 +37,11 @@ pseudo      := ':visible' | ':enabled' | ':checked' | ':focused'
 | `[key!='v']` | not equal |
 | `A > B` | B is a **direct** child of A |
 | `A B` | B is a descendant of A at any depth |
+| `:checked` | ticked, as a user sees it: a box that shows the dash of a third state is not |
+| `:nth(N)` | the match at position N, counted from 0 |
 
-Parsing happens client-side, so a syntax error is a Python traceback rather than an opaque agent
-error.
+A selector that does not parse raises `InvalidSelectorError` at once, and so does a regular
+expression that does not. Neither is waited for.
 
 ### Quoting, and backslashes in a regular expression
 
@@ -62,7 +64,8 @@ nothing; the doubled form is the one that works on both.
 whitespace collapsed. `objectName` is the object name. **Every other key is read as a Qt
 property** with `QObject::property()`, so `[toolTip*='Save']`, `[accessibleName='Volume']` and
 `[checkable=true]` all work, and a key that is not a property -- a typo, or a name such as `role`
--- matches nothing rather than raising. `loc.properties()` lists the real names.
+-- matches nothing rather than raising, and everything with `!=`. `loc.properties()` lists the real
+names.
 
 ## Four rules that trip people up
 

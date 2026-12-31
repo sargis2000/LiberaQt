@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from . import LiberaQt, __version__, agent_build, agent_install, agent_registry
 from .errors import LiberaQtError, StaleObjectError
+from .session import ObjectMap
 
 
 def _wrap(text: str, indent: str = "    ", width: int = 94) -> str:
@@ -385,6 +386,7 @@ def cmd_agents(args: argparse.Namespace) -> int:
         # By location, not identity: effective() lists afresh, so comparing id()s matched nothing
         # and marked every agent on the machine "shadowed".
         in_use = {b.root.resolve() for b in agent_registry.effective()}
+        loads: dict[tuple, agent_registry.AgentBuild] = {}
         print(f"{'TAG':38} {'REVISION':18} ORIGIN")
         for b in builds:
             manifest = b.manifest
@@ -398,6 +400,11 @@ def cmd_agents(args: argparse.Namespace) -> int:
             # A tag listed twice with no word on which copy wins is its own small defect.
             if b.root.resolve() not in in_use:
                 origin += "  (shadowed -- not used)"
+            else:
+                # Neither do two that fit the same applications both load.
+                rival = loads.setdefault((b.abi_key, agent_registry.is_debug_agent(b)), b)
+                if rival is not b:
+                    origin += f"  (not used: {rival} loads instead)"
             print(f"{str(b):38} {b.revision:18} {origin}")
         return 0
 
@@ -498,17 +505,12 @@ def _wait_for_windows(app, timeout: float) -> None:
         time.sleep(0.05)
 
 
-def _validate_object_map(app, path: str) -> int:
+def _validate_object_map(app, object_map: ObjectMap) -> int:
     """Check every entry in an object map still resolves to exactly one object."""
     from .errors import InvalidSelectorError
     from .selectors import parse
-    from .session import ObjectMap
     from .suggest import resolver_for
 
-    object_map = ObjectMap.load(path)
-    if not len(object_map):
-        print(f"{path} holds no entries to validate", file=sys.stderr)
-        return 1
     windows = app.windows
     if not windows:
         print("no windows to validate against", file=sys.stderr)
@@ -526,23 +528,24 @@ def _validate_object_map(app, path: str) -> int:
         # One bad entry is reported as one bad entry. An empty one (`name:` with nothing after
         # it) crashed the command with a traceback, and one that does not parse ended it at that
         # entry, with nothing said about the rest.
-        if not isinstance(selector, str):
-            print(f"  INVALID    {name:28} not a selector: {selector!r}")
+        if not isinstance(selector, str) or not selector.strip():
+            print(f"  INVALID    {name:28} not a selector: {selector or 'empty'}  "
+                  f"(YAML needs quotes around one with a # or a [ in it)")
             failures += 1
             continue
+        found = []
         try:
             parse(selector)
+            for window in app.windows:
+                try:
+                    count = len(resolver_for(app._session, window.resolve())(selector))
+                except StaleObjectError:
+                    continue
+                found.append((window, count))
         except InvalidSelectorError as exc:
             print(f"  INVALID    {name:28} {selector}  ({str(exc).splitlines()[0]})")
             failures += 1
             continue
-        found = []
-        for window in app.windows:
-            try:
-                count = len(resolver_for(app._session, window.resolve())(selector))
-            except StaleObjectError:
-                continue
-            found.append((window, count))
         if any(count == 1 for _, count in found):
             elsewhere = [f"{count} in {_window_title(window)!r}"
                          for window, count in found if count > 1]
@@ -590,6 +593,12 @@ def cmd_inspect(args: argparse.Namespace) -> int:
               f"overwrite one; to check an existing map, use --validate {args.map}",
               file=sys.stderr)
         return 2
+    if args.validate:
+        # Before launching, for the same reason.
+        object_map = ObjectMap.load(args.validate)
+        if not len(object_map):
+            print(f"{args.validate} holds no entries to validate", file=sys.stderr)
+            return 1
 
     with LiberaQt(trace=args.trace) as qd:
         app = qd.launch(args.exe, args=args.app_args, qt=args.qt, timeout=args.timeout)
@@ -604,7 +613,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
                   f"({str(exc).splitlines()[0]}); inspecting it anyway", file=sys.stderr)
 
         if args.validate:
-            return _validate_object_map(app, args.validate)
+            return _validate_object_map(app, object_map)
 
         # A window can close between being listed and being read -- Libero's splash screen
         # does, and was all there was to list, so inspect printed nothing and exited 0. Look

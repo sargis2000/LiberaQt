@@ -1,6 +1,6 @@
 """Ticking things, and clicking twice without double-clicking.
 
-Two findings from Libero's core configurators, both of which reported success:
+Three findings, all of which reported success. The first two are from Libero's core configurators:
 
 * ``check()`` clicked the middle of what it was given. The tick box of a group is in its title and
   a row's is at one end of it, so nothing was ticked: a core that needs one option chosen was
@@ -8,6 +8,8 @@ Two findings from Libero's core configurators, both of which reported success:
 * Two ``click()`` calls reached Qt a millisecond apart, at one spot, and Qt made a double click of
   them. The second one opened the folder it was only to select, and a row that had just been ticked
   could not be unticked for as long as the desktop's double-click interval lasts.
+* ``check()`` took the dash of a box with three states for a tick, and clicked a plain button, which
+  has nothing to tick, and a row that is switched off, which no click can change.
 
 Every test here fails on an agent from before they were fixed, but for the two that say they are
 controls. ``tests/unit/test_set_checked.py`` pins what the client does when a click ticks nothing.
@@ -15,7 +17,11 @@ controls. ``tests/unit/test_set_checked.py`` pins what the client does when a cl
 
 from __future__ import annotations
 
+import time
+
 import pytest
+
+from liberaqt import LiberaQtError, UnsupportedOperationError, expect
 
 # ------------------------------------------------------------------ rows with tick boxes
 
@@ -97,6 +103,66 @@ def test_a_group_is_ticked_in_its_title(group, mode):
     assert not group.is_checked and not inside.is_enabled
 
 
+# ------------------------------------------------------------------ three states, or none
+
+
+def test_a_box_with_three_states_is_ticked_past_the_dash(form):
+    """The dash comes first, and Qt's ``checked`` is true there: ``check()`` stopped at it."""
+    box = form.locator("#tristate")
+    for mode in ("native", "synthetic"):
+        box.check(mode=mode)
+        assert (box.is_checked, box.is_partially_checked) == (True, False)
+        box.uncheck(mode=mode)
+        assert (box.is_checked, box.is_partially_checked) == (False, False)
+
+    box.click()
+    assert (box.is_checked, box.is_partially_checked) == (False, True)
+    expect(box).to_be_partially_checked()
+    for checked in (True, False):
+        with pytest.raises(AssertionError, match="partially checked"):
+            expect(box).to_be_checked(checked, timeout=0.2)
+
+
+def test_a_row_that_shows_a_dash_is_not_checked_yet(form):
+    row = form.locator("#tree").item("in part")
+    assert (row.is_checked, row.is_partially_checked) == (False, True)
+    row.check()
+    assert (row.is_checked, row.is_partially_checked) == (True, False)
+
+
+def test_only_what_is_ticked_is_found_as_checked(form):
+    """``:checked`` found a box at the dash, and every group box, since Qt calls one checked."""
+    def found() -> set[str]:
+        return {thing.object_name for thing in form.locator("QWidget:checked").all()}
+
+    assert found() == set()
+    form.locator("#tristate").click()
+    assert found() == set(), "that is the dash"
+    form.locator("#tristate").click()
+    assert found() == {"tristate"}
+
+
+@pytest.mark.parametrize("name", ["plain", "group"])
+def test_what_cannot_be_ticked_is_refused(form, name):
+    """A plain button was clicked for ``check()``, whatever that set off."""
+    thing = form.locator(f"#{name}")
+    assert not thing.is_checked
+    for tick in (thing.check, thing.uncheck):
+        with pytest.raises(UnsupportedOperationError, match="no such state"):
+            tick()
+    with pytest.raises(AssertionError, match="cannot be checked or unchecked"):
+        expect(thing).to_be_checked(False, timeout=0.2)
+
+
+def test_a_row_that_is_switched_off_is_not_clicked(form):
+    """Nothing can come of it, and each of these was reported as done."""
+    row = form.locator("#tree").item("switched off")
+    assert row.is_visible and not row.is_enabled
+    for act in (row.click, row.double_click, row.check):
+        with pytest.raises(LiberaQtError, match="disabled"):
+            act(timeout=0.2)
+
+
 # ------------------------------------------------------------------ two clicks and a double click
 
 
@@ -146,10 +212,19 @@ def test_two_calls_are_two_clicks(win, folder, twice):
 
 
 def _press_twice(win, row) -> None:
+    """Presses by hand go by real time, so on a busy machine two of them can be two clicks."""
     row.hover()
-    for _ in range(2):
+    for _ in range(5):
+        time.sleep(0.6)  # or the first press would double the last one of the pair before
+        began = time.monotonic()
         win.mouse.down()
         win.mouse.up()
+        win.mouse.down()
+        in_time = time.monotonic() - began < 0.35
+        win.mouse.up()
+        if in_time:
+            return
+    pytest.skip("this machine is too busy for a double click by hand")
 
 
 @pytest.mark.parametrize("doubled", [

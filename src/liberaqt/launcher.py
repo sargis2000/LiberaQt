@@ -169,6 +169,9 @@ def _started_with(token: str) -> dict[int, dict[str, str]]:
     They are told by the token, which every one inherits. Their parents would not do: an
     application whose script has ended has none that leads back to the launch.
 
+    One is missing here for a moment while Linux starts its program, because it shows no
+    environment then: measured, about 1 ms. So one look that finds nothing proves nothing.
+
     Args:
         token: The launch's ``LIBERAQT_TOKEN``.
 
@@ -469,7 +472,7 @@ def build_environment(agent: agent_registry.AgentBuild, token: str, port_dir: Pa
     if record:
         env["LIBERAQT_RECORD"] = "1"
 
-    # Deterministic-ish UI: disable OS animations and scale rounding surprises.
+    # The same UI whatever the screen is set to. Whoever wants the size a user sees sets it to 1.
     env.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
     return env
 
@@ -514,6 +517,9 @@ def launch(executable: str, args: list[str] | None = None, cwd: str | None = Non
             never reported a port, or headless was requested off Linux.
         AgentMismatchError: No installed agent matches the application's Qt build.
     """
+    if qt is not None and not isinstance(qt, str):
+        raise TypeError(f"qt takes the version as text, such as '6.10', which as a number is 6.1; "
+                        f"this is {qt!r}")
     if headless and not sys.platform.startswith("linux"):
         raise LaunchError("headless mode is only supported on Linux (offscreen QPA)")
     base_env = overlay_environment(env)
@@ -567,10 +573,8 @@ def _choose_platform(env: dict[str, str], qt: str, headless: bool) -> None:
     """Settle how Qt reaches the screen on Linux, as far as the environment leaves it open.
 
     A Wayland desktop offers X11 too, and the application is started on that. Qt 6 would take
-    Wayland, where a window knows neither its place nor whether it is minimized, and where a menu
-    opens in answer to a real click: GNOME refuses one that does not, and Qt 6.9 and later then end
-    the application as soon as a submenu opens. It would also take the desktop from under
-    `xvfb-run`.
+    Wayland, where a window knows neither its place nor whether it is minimized, and it would take
+    that under `xvfb-run` as well.
 
     Args:
         env: The application's environment, which is changed. What it settles itself is kept.
@@ -600,11 +604,13 @@ def _end_launch(popen: subprocess.Popen, token: str) -> None:
         token: The launch's ``LIBERAQT_TOKEN``.
     """
     if sys.platform.startswith("linux"):
-        for pid in _started_with(token):
-            try:
-                os.kill(pid, KILL)
-            except OSError:
-                continue        # it has ended meanwhile
+        for _ in range(2):
+            for pid in _started_with(token):
+                try:
+                    os.kill(pid, KILL)
+                except OSError:
+                    continue    # it has ended meanwhile
+            time.sleep(0.05)    # one that was just being started shows itself by then
     elif sys.platform == "win32" and popen.poll() is None:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(popen.pid)], capture_output=True,
                        check=False)
@@ -630,7 +636,11 @@ def _hands_over(popen: subprocess.Popen, exe: Path, token: str) -> bool:
     if popen.returncode != 0:
         return False
     if sys.platform.startswith("linux"):
-        return bool(_started_with(token))
+        for _ in range(10):
+            if _started_with(token):
+                return True
+            time.sleep(0.05)    # it may be starting at this moment
+        return False
     return agent_registry.is_script(exe)
 
 

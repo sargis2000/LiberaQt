@@ -24,26 +24,31 @@ int position(const QString &part)
     return number ? value : -1;
 }
 
-bool reads(const QModelIndex &cell, const QString &text, bool contains)
+// Whether an item is in the branch that a view shows. One that a view showed goes on being in its
+// model when the view is given another branch, as a file dialog does for each folder it goes to.
+bool isBeneath(QModelIndex index, const QModelIndex &root)
 {
-    const QString shown = cell.data(Qt::DisplayRole).toString();
-    return contains ? shown.contains(text) : shown == text;
-}
-
-QString outOfRange(const QAbstractItemModel *model, int row, int column, const QModelIndex &parent)
-{
-    const QString within =
-        parent.isValid() ? QStringLiteral("the row it is beneath") : QStringLiteral("the view");
-    const int rows = model->rowCount(parent);
-    if (row < 0 || row >= rows) {
-        return QStringLiteral("row %1 is out of range; %2 has %3")
-            .arg(QString::number(row), within, QString::number(rows));
+    while (index.isValid()) {
+        index = index.parent();
+        if (index == root)
+            return true;
     }
-    return QStringLiteral("column %1 is out of range; %2 has %3")
-        .arg(QString::number(column), within, QString::number(model->columnCount(parent)));
+    return false;
 }
 
 } // namespace
+
+QString ItemHandles::outOfRange(const QAbstractItemModel *model, int row, int column,
+                                const QModelIndex &parent, const QString &rowsOf)
+{
+    const int rows = model->rowCount(parent);
+    if (row < 0 || row >= rows) {
+        return QStringLiteral("row %1 is out of range; %2 has %3")
+            .arg(QString::number(row), rowsOf, QString::number(rows));
+    }
+    return QStringLiteral("column %1 is out of range; %2 has %3")
+        .arg(QString::number(column), rowsOf, QString::number(model->columnCount(parent)));
+}
 
 bool ItemHandles::isItem(const QString &handle)
 {
@@ -69,6 +74,11 @@ QString ItemHandles::at(const QString &scope, int row, int column)
     if (column >= 0)
         handle += PartSeparator + QString::number(column);
     return handle;
+}
+
+QString ItemHandles::cellOf(const QString &handle, int column)
+{
+    return handle.section(PartSeparator, 0, 1) + PartSeparator + QString::number(column);
 }
 
 QString ItemHandles::withText(const QString &scope, const QString &text, bool contains,
@@ -100,24 +110,28 @@ QModelIndex ItemHandles::find(QAbstractItemView *view, const QString &handle, QS
     QModelIndex index;
     for (int depth = 0; depth < path.size(); ++depth) {
         const QString &step = path.at(depth);
-        if (step.startsWith(LookupMark)) {
+        const bool found = step.startsWith(LookupMark);
+        if (found) {
             index = findLookup(view, step.mid(1).toInt(), why);
             if (!index.isValid())
                 return {};
-            continue;
         }
         // Children hang off column 0; only the last step uses the column that was asked for.
-        const QModelIndex parent = index.siblingAtColumn(0);
-        const int row = position(step);
-        const int column = depth + 1 == path.size() && !isRow(handle)
-                               ? position(handle.section(PartSeparator, 2, 2))
-                               : 0;
+        const bool columnGiven = depth + 1 == path.size() && !isRow(handle);
+        if (found && !columnGiven)
+            continue;
+        const QModelIndex parent = found   ? index.parent()
+                                   : depth ? index.siblingAtColumn(0)
+                                           : view->rootIndex();
+        const int row = found ? index.row() : position(step);
+        const int column = columnGiven ? position(handle.section(PartSeparator, 2, 2)) : 0;
         // A lazy model that was reset has not loaded these children again yet.
-        if (parent.isValid() && row >= model->rowCount(parent) && model->canFetchMore(parent))
-            model->fetchMore(parent);
+        ItemSearch::loadUpTo(model, parent, row);
         // Asked first, because a model's index() may assume that the position exists.
         if (!model->hasIndex(row, column, parent)) {
-            *why = outOfRange(model, row, column, parent);
+            *why = outOfRange(model, row, column, parent,
+                              depth ? QStringLiteral("the row it is beneath")
+                                    : QStringLiteral("the view"));
             return {};
         }
         index = model->index(row, column, parent);
@@ -141,29 +155,40 @@ QModelIndex ItemHandles::findLookup(QAbstractItemView *view, int id, QString *wh
     const QModelIndex followed = lookup.index;
     if (followed.isValid() && followed.model() == model
         && model->hasIndex(followed.row(), followed.column(), followed.parent())
-        && reads(followed, lookup.text, lookup.contains)) {
+        && isBeneath(followed, view->rootIndex())
+        && ItemSearch::Wanted{lookup.text, lookup.contains}.readBy(followed)) {
         return followed;
     }
 
     // It was removed, filtered out or written over, or its model was reset, which drops every row
     // even when the same ones come straight back. So it is looked for again, just as it was
     // found, and a list that refreshes itself or a filter that is cleared gives it back.
-    QModelIndex parent;
-    if (isItem(lookup.scope)) {
-        parent = find(view, lookup.scope, why).siblingAtColumn(0);
+    const QModelIndex found = search(view, lookup.scope, lookup.text, lookup.contains,
+                                     QStringLiteral("it"), why);
+    if (found.isValid())
+        m_lookups[id].index = found;
+    return found;
+}
+
+QModelIndex ItemHandles::search(QAbstractItemView *view, const QString &scope,
+                                const QString &text, bool contains, const QString &within,
+                                QString *why)
+{
+    QModelIndex parent = view->rootIndex();
+    if (isItem(scope)) {
+        parent = find(view, scope, why).siblingAtColumn(0);
         if (!parent.isValid())
             return {};
-        if (model->canFetchMore(parent))
-            model->fetchMore(parent);
     }
-    const QModelIndex found = search(model, parent, lookup.text, lookup.contains);
+    QString stopped;
+    const QModelIndex found = m_search.find(view, parent, scope, {text, contains}, &stopped);
     if (!found.isValid()) {
-        *why = (lookup.contains ? QStringLiteral("no item in it contains '%1'")
-                                : QStringLiteral("no item in it reads '%1'"))
-                   .arg(lookup.text);
-        return {};
+        *why = (contains ? QStringLiteral("no item in %1 contains '%2'")
+                         : QStringLiteral("no item in %1 reads '%2'"))
+                   .arg(within, text);
+        if (!stopped.isEmpty())
+            *why += QStringLiteral("; ") + stopped;
     }
-    m_lookups[id].index = found;
     return found;
 }
 
@@ -175,38 +200,6 @@ void ItemHandles::forgetView(const QString &viewHandle)
         else
             ++it;
     }
-}
-
-// Recursive because a tree keeps its children under their parent index rather than in the root's
-// row count, so a flat scan sees only the top level -- which is almost never where the interesting
-// rows are. Every column is searched too: callers name a cell by what they can see, and which
-// column it happens to live in is a detail they should not have to know.
-QModelIndex ItemHandles::search(QAbstractItemModel *model, const QModelIndex &parent,
-                                const QString &text, bool contains)
-{
-    const int rows = model->rowCount(parent);
-    const int columns = model->columnCount(parent);
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < columns; ++c) {
-            const QModelIndex index = model->index(r, c, parent);
-            if (reads(index, text, contains))
-                return index;
-        }
-        // Children hang off column 0, whatever the matching column turns out to be.
-        const QModelIndex first = model->index(r, 0, parent);
-        // Lazy models only create their children once something asks for them, so a node that has
-        // never been expanded reports zero rows. Real applications are full of these -- a file
-        // tree, a design hierarchy -- and without this the search silently sees only the top
-        // level and reports the item as missing.
-        if (model->canFetchMore(first))
-            model->fetchMore(first);
-        if (model->hasChildren(first)) {
-            const QModelIndex found = search(model, first, text, contains);
-            if (found.isValid())
-                return found;
-        }
-    }
-    return {};
 }
 
 } // namespace liberaqt

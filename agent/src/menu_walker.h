@@ -19,9 +19,10 @@ namespace liberaqt {
 // Drives menus and combo boxes the way a user does: a real click opens each popup, and the next
 // click lands inside it. Because native input is queued, every stage has to wait for the popup
 // the previous click opened to actually be on screen before it can aim -- so these run as
-// asynchronous commands, stepping from the event loop and resolving when the final click has
-// been posted. Resolving then, rather than after it is processed, is what keeps a menu entry
-// that opens a modal dialog from stranding the reply.
+// asynchronous commands, stepping from the event loop and resolving when the final click arrives
+// in its popup. Not sooner, because a click on its way may still go astray, and is repeated then.
+// Nor once it has been handled, because a menu entry that opens a modal dialog would strand the
+// reply.
 namespace menu_walker {
 
 // Click a "File > Export > PDF..." path open, resolving each level only AFTER the click has

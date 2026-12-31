@@ -3,6 +3,8 @@
 #pragma once
 
 #include <memory>
+#include <optional>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QList>
 #include <QString>
@@ -24,6 +26,7 @@ struct Attr
     QString key;
     QString op;     // "=", "*=", "^=", "$=", "~=", "!="
     QString value;
+    QRegularExpression pattern; // the value of a "~="
 };
 
 // Declared ahead of Step so that a step can carry a nested selector for :has(...). Held by
@@ -88,6 +91,10 @@ public:
     // Normalised display text: text / title / windowTitle / plainText / currentText,
     // whichever the class provides, with '&' mnemonics stripped and whitespace collapsed.
     static QString displayText(const QObject *object);
+
+    // How something that can be ticked stands, nothing for something that cannot. What `:checked`
+    // matches and what object.info reports are this one answer.
+    static std::optional<Qt::CheckState> checkState(const QObject *object);
 
     static bool matchesStep(const QObject *object, const Step &step);
 

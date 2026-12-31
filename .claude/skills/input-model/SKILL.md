@@ -1,6 +1,6 @@
 ---
 name: input-model
-description: How LiberaQT delivers input and what each action really does - native input through QWindowSystemInterface versus synthetic sendEvent, why a press activates the window first and keys go to a window, the held keyboard and mouse state between commands (input_synth.cpp Held, keyboard.down/up, mouse.down/up, drags), when two clicks are a double click, selecting is clicking (select_tab, select_item, select_option, menu().trigger, spin, check), what a menu does when another program takes the focus, listing is opening (entries, options, tabs, requireSubmenu), following a link with click_link, fill() writing versus typing, embedded key chords, the asynchronous input.* commands, actions that make the application quit, actionability, the post-action idle wait (idle_tracker.cpp) and IdleTimeoutError, retry chains, and what the application opens outside itself (capture_urls, expect_opened, ShellExecute patching in url_capture.cpp). Use before changing input_synth.cpp, menu_walker.cpp, idle_tracker.cpp, widget_backend.cpp actions, url_capture.cpp, keyboard.py, mouse.py, the action methods in locator.py, desktop.py or waits.py, and whenever a click, key, drag or menu does nothing, lands in the wrong place, or reports success without effect.
+description: How LiberaQT delivers input and what each action really does - native input through QWindowSystemInterface versus synthetic sendEvent, why a press activates the window first and keys go to a window, the held keyboard and mouse state between commands (input_synth.cpp Held, keyboard.down/up, mouse.down/up), real drag and drop (drag_and_drop.cpp, drag_to), when two clicks are a double click, why an action is sent only once, selecting is clicking (select_tab, select_item, select_option, menu().trigger, spin, check), what a menu does when another program takes the focus, listing is opening (entries, options, tabs, is_enabled), following a link with click_link, fill() writing versus typing, embedded key chords, the asynchronous input.* commands, actions that make the application quit, actionability, the post-action idle wait (idle_tracker.cpp) and IdleTimeoutError, retry chains, and what the application opens outside itself (capture_urls, expect_opened, ShellExecute patching in url_capture.cpp). Use before changing input_synth.cpp, drag_and_drop.cpp, menu_walker.cpp, idle_tracker.cpp, widget_backend.cpp actions, url_capture.cpp, keyboard.py, mouse.py, the action methods in locator.py, desktop.py or waits.py, and whenever a click, key, drag or menu does nothing, lands in the wrong place, or reports success without effect.
 ---
 
 # The input model
@@ -25,6 +25,22 @@ coordinates while its tab is not current.
 * **Every `input.*` command is asynchronous**, because it queues rather than delivers. Replying
   before the queue drains lets the next command race the click. Register them with
   `registerInputCommand` (`add-agent-command`).
+* **Positions go to Qt in the platform's pixels**, and Qt divides them by its scale.
+  `compat::postMouse`, `postEnter` and `postWheel` take Qt's own and convert them
+  (`PlatformPosition`); whatever else is handed over there one day has to be converted too. Up to
+  0.1.0-dev.9 Qt's own were handed over. Unscaled those are the same, and a launch switches Qt's
+  scaling off (`QT_ENABLE_HIGHDPI_SCALING=0`, unless it is set), so nothing here had ever run scaled,
+  not even on a screen set to 125%. With `QT_SCALE_FACTOR`, `QT_SCREEN_SCALE_FACTORS` or that switch
+  at 1, every click at 125% landed a fifth of the way back to the corner of its window and reported
+  success. After a change here, run the live suite once with `QT_SCALE_FACTOR=1.5`, which scales on
+  any screen (`test_scaled_live.py` has a few tests at 125% and 200%).
+
+**Synthetic events are sent from the event loop as well** (`fromEventLoop`), never from the command
+itself. What handles one may open a modal dialog or begin a drag, which runs an event loop of its
+own, and the command was answered only when that was over: `click(mode="synthetic")` on a button
+that opens a dialog timed out. GLib adds a trap on Linux: in a loop begun from within a posted
+event, what was posted *before* it is not delivered until something new is, so `fromEventLoop` calls
+the dispatcher's `wakeUp()` first. Windows does not do that, so test such a change on Linux.
 
 An action can make the application quit, and then the turns of the event loop that the reply waits
 for never come. So `aboutToQuit` answers what is outstanding (`Dispatcher::answerInput`), and
@@ -49,7 +65,8 @@ The agent's keyboard and mouse hold state between commands, as real ones do (`in
 `mouse.down()`/`up()` act where the pointer last moved, and a move with a button down reports it,
 which is what makes a drag. Native chords do not re-press a modifier that is already held.
 Everything held is released when the client disconnects (`InputSynth::releaseHeld()`, from the
-server's disconnect handler), so a crashed test cannot leave Shift down.
+server's disconnect handler), so a crashed test cannot leave Shift down. What was being dragged is
+not dropped then.
 
 Two traps found doing this:
 
@@ -63,7 +80,34 @@ Two traps found doing this:
 text and never looks at the key: `press("a")` at a line edit used to type nothing and report
 success. Only what every keyboard layout agrees on has one: with `Shift` that is a letter's
 capital, since a digit with it is another character on each. A chord with Ctrl, Alt or Meta is a
-command and has none.
+command and has none. A character of two UTF-16 units, an emoji, is one key press (`strokesOf`),
+except on Qt 5, whose widgets refuse that; an input method's commit brings it there.
+
+**A text is typed by a `Typist`**, which outlives the command that began it: with a delay, one
+stroke follows another, and the reply comes after the last. When the window closes before that, the
+error is `stale` with `{"typed": N}`, and the client does not begin the text again. Without a delay
+all of it is queued at once, so nobody notices.
+
+## Drag and drop is the agent's own
+
+`QDrag::exec()` hands the drag to the platform plugin, which follows the *real* mouse from there. On
+Windows that is a system call that waits for it to move, so the application stood still, and the
+agent in it; X11 dropped where the real pointer was. So `drag_and_drop.cpp` puts an object of its
+own (`AgentDrag`) in the place of `QDragManager`'s platform drag. The agent's moves become drag
+events at the window they are aimed at (`aimAt`: another one may lie over it), the release drops,
+Escape calls it off, and a held Ctrl or Shift chooses the action. A drag by somebody's own mouse
+goes to the platform as ever. What is measured rather than evident:
+
+* The field and two functions of Qt's are private. The field is reached through an explicit
+  template instantiation, and on Linux the functions are looked up by name (`agent-release`).
+  `AgentDrag` repeats the virtual functions of `QPlatformDrag` in their order and does not derive
+  from it, because deriving links private functions of QtGui, which a distribution's Qt refuses.
+* Item views of Qt 5 begin a drag on the second move, so one step drags nothing there.
+* A widget that starts its drag in the press handler, and only if `QApplication::mouseButtons()`
+  says so, drags nothing in synthetic mode, where Qt does not know of the button: Designer's widget
+  box.
+* The target is checked before the press (`dropProblem`): hidden, covered, scrolled away or behind a
+  modal dialog is refused. A disabled one is not, since it only passes the drop on.
 
 ## Keys aimed at Qt Quick stay in Qt Quick
 
@@ -80,24 +124,65 @@ mouse at Qt Quick is refused, never redirected.
 
 ## Selecting is clicking
 
-`select_tab` clicks the tab rect; `select_item` clicks the row; `select_option` clicks a combo
-open and clicks the entry in its popup; `menu().trigger()` walks the path by clicking each menu
-open (`menu_walker.cpp` -- staged, async, resolves when the final click is posted). `spin()`
-clicks a spin box's arrows via `QStyle::subControlRect`. `check()` clicks the tick box itself, which
-the agent names as `check_point` for a group box and a row (their middle ticks nothing), and then
-reads the state again. All but that one take `mode="synthetic"` to fall back to writing the state,
-which is also the escape hatch for targets a user cannot reach (a tab scrolled off the bar, an
-entry in an overlong menu).
+`select_tab` clicks the tab where its bar shows it (`tabPoint`: the arrows of an overfull bar lie
+over the last tabs, and took the click); `select_item` clicks the row; `select_option` clicks a combo open
+and clicks the entry in its popup; `menu().trigger()` walks the path by clicking each menu open
+(`menu_walker.cpp` -- staged, async, resolves when the final click arrives). `spin()` clicks a
+spin box's arrows via `QStyle::subControlRect`. `check()` clicks the tick box itself, which the
+agent names as `check_point` for a group box and a row (their middle ticks nothing), and then reads
+the state again. A box with three states goes round by way of the dash, so it may take two clicks.
+`select_option` aims at the arrow of an editable combo box (`combo_arrow`), since a click on its
+text only puts the cursor there, and a disabled entry or row is refused: a click on one does
+nothing, and Qt says nothing. All but `check()` take `mode="synthetic"` to fall back to writing the
+state, which is also the escape hatch for targets a user cannot reach (a tab scrolled off the bar,
+an entry in an overlong menu).
 
-Two things a walk through menus has to know:
+Every walk, to trigger or to list, goes through one function (`startWalk`), and `entryToClick`
+decides what it may click: only the last entry of a path to trigger may be an ordinary one, and any
+other has to be a submenu *before* its click. `"File > Exit > Foo"` quit the application, and in a
+context menu, where a failed walk is tried again, `"Delete Bookmark > Foo"` deleted one bookmark
+after another. A menu bar behind a modal dialog is given a second (`BlockedMs`), since dialogs
+close, and then the error names the dialog.
+
+Five more things a walk has to know, combo boxes and context menus included:
 
 * **Qt closes every popup when the application loses the focus** to another program
   (`ApplicationDeactivate`, on Windows, X11 and Wayland alike), so the menu that the next step waits
-  for may have come and gone. `ClickFlow` then begins again with its first click, up to three times;
-  it never repeats the last one, which ends it. This was "a menu did not appear after being clicked",
-  now and then, on any desktop where something else went on.
+  for may have come and gone. `ClickFlow` then begins again with its first click, up to three times.
+  This was "a menu did not appear after being clicked", now and then, on any desktop where something
+  else went on.
+* **A click counts when it arrives, not when it is queued.** `ClickWatch` filters the application's
+  events: a window gets each first and passes it on, so a release that went by a window and never
+  reached the popup has missed it, and the walk begins again. The last click ends the walk the moment
+  it arrives, before it is handled. One whose press arrived and whose release did not is an error and
+  is never repeated, because the press may have done something. Since Qt 6.8 clicks in submenus do go
+  astray, and `trigger()` reported success. On X11 the first menu is given the focus a moment after
+  its submenu opened, which now makes it the active popup again, so the click counted as one beside it
+  (`putInFront` reports the right one). On Windows Qt repeats a press that opens or closes a popup, if
+  the popup before it was closed by anything but a click in it. That repeat comes after the click has
+  been handled, and must not find its menu closed: hence three turns of the loop (`ClickTurns`)
+  before a walk closes anything (`closeUp`). Its next click does not wait for them.
+* **A popup that is open already takes the first click**, for one that is to close it. So a walk
+  closes them first (`closePopups`), down to the one its target is in. The walk of a context menu used
+  to read whatever menu was open.
+* **What opens under the pointer takes no second click at that place** (`pointApartFrom`). A combo box
+  list ignores one for as long as a double click may take, unless the pointer has moved more than 9
+  pixels, and a menu closes without choosing since Qt 6.8. Fusion lays the list over its box, so
+  `select_option()` of the first option, with nothing chosen yet, chose nothing and reported success.
 * **Qt shows no empty menu since 6.8.** `openedMenu()` takes one that stays away for half a second
   and has nothing in it for that, instead of timing out.
+
+**On Wayland itself a popup opens for a person's click, and the agent's clicks are not one**
+(`wayland_popups`, only installed there). Qt asks the compositor for a grab with every menu, combo box
+list and completer, and names the last input event the compositor sent. A grab for an old event is
+refused by closing the popup, and a submenu that asks for one on top of a closed popup breaks the
+protocol, which ends the application. From Qt 6.9 on Qt opens no popup at all before it has been sent
+an event, so nothing opened while the real mouse rested over another program. The agent therefore has
+Qt create each popup as a tooltip, which takes no grab, and names the window to open it over when the
+application named none. The type is back before Qt goes on, because Qt 6.8 and later look at it again
+then. **Try a change here with the real mouse in four states**: over the window, over another program,
+clicked in the window, and clicked in the window and then in another program. Without any of this,
+Qt 5.15 and 6.8 failed only in the last, and Qt 6.9 and later in all but the third.
 
 Every input-ish client action takes a per-call `mode=` -- including `Window.mouse.*` and
 `Window.keyboard.*`, which once silently followed the session default and no longer do. The
@@ -120,6 +205,12 @@ was a click that landed elsewhere and reported success:
   used to scroll the first out from under the point worked out for it, and row 54 was picked up
   for row 3. Work out every point after the last scroll.
 
+**Looking a row up and reading it leave the view alone.** Input scrolls to it and opens its branch,
+and so does what needs its place in the view (`reveal`): its geometry, picture and highlight. Reading
+used to open the branch, so a test changed what it was looking at. Rows are counted from the view's `rootIndex()`, which in Qt's file dialog is the folder
+shown and not the top of the model. `item_search.h` has how a text is looked for, and why that has a
+limit.
+
 Keys are the exception, and open: a view gives them to its *current* row, whichever row the handle
 names (`press("Down")` at row 6 moved from row 0 to row 1).
 
@@ -127,8 +218,9 @@ names (`press("Down")` at row 6 moved from row 0 to row 1).
 
 `options()` and `tabs()` read a combo box or tab bar (`widget.entries`); `menu(path).entries()`
 and `context_menu_entries()` click the menus open the same staged way, read the last one and close
-it all. Every level is checked to be a submenu *before* its click (`requireSubmenu`), because
-clicking an ordinary entry activates it -- listing "File > Quit" must never quit.
+it all. `menu(path).is_enabled` and `.is_checked` read one entry of such a listing, because many
+applications work that out only as the menu opens; with the menu closed it was what it had been the
+last time. `expect(win.menu(path))` looks again until it is so.
 
 ## Following a link is clicking it
 
@@ -151,9 +243,15 @@ success.
 
 Every action: resolve the selector to exactly one object (retry at 50 ms) -> check actionability
 (exists -> visible -> enabled -> not obscured -> has geometry) -> act -> wait for idle (queue
-drained, extra event-loop turn). Actionability *detects* an obscuring widget, a blocking modal or
-an off-window position and names it (native mode only), but does not yet *adjust* the click point
-to an uncovered part of the target.
+drained, extra event-loop turn). Actionability *detects* an obscuring widget, a blocking modal, a
+target scrolled out of its view or a position outside it, and names it (native mode only), but does
+not yet *adjust* the click point to an uncovered part of the target. The point it checks is the one
+the input goes to: both come from `inputPoint()`, whatever `position=`, row or part is asked for.
+
+**An action is sent once** (`Locator._send_once`). The reply comes when the application has handled
+it, so an application that is busy for longer than the timeout still has the action before it: sent
+again, a text arrived twice. Resolving and checking are retried; a sent action is not, and the error
+says that it may have been done.
 
 The idle wait follows the session timeout, not the action's `timeout=`; when it runs out the
 action **has** happened, so it raises `IdleTimeoutError`, which is never retried (every
@@ -175,10 +273,8 @@ when a timer's tick comes late, and what makes one late must be the application'
   `tests/unit/test_agent_sources.py` keeps it out of the agent.
 
 `retry()` retries any `LiberaQtError` whose class sets `retryable = True` and re-raises as
-`LiberaQtTimeoutError` with the real error on `__cause__`. The chain depth depends on the call:
-`loc.click()` gives `TimeoutError -> TimeoutError -> ObjectNotFoundError`, `loc.resolve()` gives
-`TimeoutError -> ObjectNotFoundError`. Walk to the root cause; never assert on
-`exc.value.__cause__`.
+`LiberaQtTimeoutError` with the real error on `__cause__`. An instance may say otherwise than its
+class, as an unanswered action does. Walk to the root cause; never assert on `exc.value.__cause__`.
 
 ## What the application opens outside itself
 
@@ -209,8 +305,9 @@ which only that view's text can tell.
 
 `tests/e2e/qt/test_actions_live.py` (text, chords, held keys native and synthetic, pointer drags,
 unknown keys, item views, wheel), `test_check_live.py` (what can be ticked, and separate clicks),
-`test_rows_live.py` (rows and cells), `test_launch_live.py` (quitting, a busy machine, a menu that
-another program closes), `test_help_live.py` (window events, URL capture released on disconnect),
-`test_qml_live.py` (keys at Qt Quick, and the mouse refused there), and on the other ABI
-`tests/e2e/libero/test_libero_widgets.py` and `test_libero_app.py`. A change here is only proven by
-passing on both ABIs (`libero-testing`).
+`test_rows_live.py` (rows and cells), `test_drag_live.py` (drag and drop, on every platform plugin),
+`test_menus_live.py` (what a path may click, and one entry's state), `test_launch_live.py`
+(quitting, a busy machine, a menu that another program closes), `test_help_live.py` (window events,
+URL capture released on disconnect), `test_qml_live.py` (keys at Qt Quick, and the mouse refused
+there), and on the other ABI `tests/e2e/libero/test_libero_widgets.py` and `test_libero_app.py`. A
+change here is only proven by passing on both ABIs (`libero-testing`).

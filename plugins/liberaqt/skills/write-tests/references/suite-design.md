@@ -75,7 +75,7 @@ class PreferencesDialog:
 
     def close(self):
         self.window.locator("QPushButton[text='Close']").click()
-        wait_until(lambda: not self.window.exists, timeout=10, description="Preferences closed")
+        expect(self.window).to_be_hidden()
 
 
 def test_metric_units_show_mm_on_the_ruler(app, main):

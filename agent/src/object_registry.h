@@ -32,7 +32,7 @@ public:
     // The cell that the handle of a row or a cell names now; for a row, the one it is reached
     // through. An invalid index for the handle of an object. Throws `stale` when it has gone.
     QModelIndex item(const QString &handle) const;
-    ItemHandles &items() { return m_items; }
+    ItemHandles &items() const { return m_items; }
 
     void forget(QObject *object);
     int size() const { return m_byHandle.size(); }

@@ -65,6 +65,10 @@ def easing(qt_tool):
         app.wait_for_idle(timeout=30.0)
         if len(app.windows) < 2:
             pytest.skip("qmleasing did not open both its widget shell and its Quick window")
+        # By its own words: an empty scene could also mean an agent that does not see into one.
+        missing = [line for line in app.logs if "is not installed" in line or "unavailable" in line]
+        if missing:     # Ubuntu packages the tool without the QML modules it imports
+            pytest.skip(f"qmleasing cannot load its scene here: {missing[0]}")
         yield app
 
 

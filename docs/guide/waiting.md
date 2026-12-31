@@ -19,6 +19,10 @@ retry: a menu is built before it is shown, so a missing entry is a mistake rathe
 to wait for, and failing at once turns a wrong path into a 0.02s error instead of a spent
 timeout.
 
+What was done is not done again. When the application does not answer in time, a click has most
+likely arrived all the same, so it is not sent a second time: the call raises `TimeoutError`, and
+says that the application did not answer.
+
 ## `expect` — assertions that retry
 
 ```python
@@ -36,10 +40,11 @@ once, which is a race you will eventually lose.
 |-----------|-------------|
 | `to_exist()` | the object resolves |
 | `to_be_visible()` | it is visible |
-| `to_be_hidden()` | it is not visible |
+| `to_be_hidden()` | it is not visible, or not there |
 | `to_be_enabled()` | it accepts input |
 | `to_be_disabled()` | it does not |
-| `to_be_checked(checked=True)` | its check state matches |
+| `to_be_checked(checked=True)` | it is ticked, or with `False` it is not |
+| `to_be_partially_checked()` | it shows the dash of a third state, which is neither of those |
 | `to_have_text("...")` | its text equals exactly |
 | `to_contain_text("...")` | its text contains |
 | `to_match_text(r"...")` | its text matches a regular expression |
@@ -49,14 +54,23 @@ once, which is a race you will eventually lose.
 | `to_have_title("...")` | (windows) the title equals |
 | `to_be_active()` | (windows) it is the active window |
 
+A window takes the first ones as well. `expect(dialog).to_be_hidden()` waits for a dialog to close.
+A menu entry, `expect(win.menu("Edit > Paste"))`, takes those from `to_exist()` to
+`to_be_checked()`; its menu is opened for each look.
+
 ### Negation
 
 ```python
-expect(win.locator("QProgressBar")).not_.to_be_visible()
+expect(win.locator("QLabel#status")).not_.to_have_text("Loading")
 ```
 
 `not_` inverts the assertion **and keeps the retrying**: it waits for the condition to stop being
 true, rather than checking once that it is already false.
+
+The object still has to be there. A label that does not exist has no text, so it passes neither
+`to_have_text(...)` nor `not_.to_have_text(...)`, and the failure says that nothing was found: a
+misspelt selector never passes. For something that should not be there, say so, with
+`not_.to_exist()`, `to_be_hidden()` or `to_have_count(0)`.
 
 ### Per-assertion timeouts
 
@@ -108,15 +122,7 @@ already predicted.
     1.  `LiberaQtTimeoutError` is exported from the package root, **not** from `liberaqt.errors`
         -- where the class is named `TimeoutError`, shadowing the builtin.
 
-    **The depth of the chain depends on what you called**, so walk it instead of indexing into it:
-
-    | Call | Chain |
-    |------|-------|
-    | `loc.click()` | `TimeoutError -> TimeoutError -> ObjectNotFoundError` |
-    | `loc.resolve()` | `TimeoutError -> ObjectNotFoundError` |
-
-    An action retries the action *and* the resolution inside it, so it is one level deeper than
-    people expect.
+    Walk the chain to its end, as here, rather than counting its levels.
 
 Errors carry context so you can debug without re-running: the selector, the resolved handle if
 there was one, near-miss suggestions, and a one-line remediation hint.
@@ -128,7 +134,7 @@ there was one, near-miss suggestions, and a one-line remediation hint.
 | `NotActionableError` | yes | found, but not clickable yet |
 | `StaleObjectError` | yes | the object was destroyed, or the row is no longer in its view |
 | `UnsupportedOperationError` | **no** | the agent does not implement it |
-| `InvalidSelectorError` | **no** | the selector does not parse |
+| `InvalidSelectorError` | **no** | the selector does not parse, or its regular expression does not |
 | `IdleTimeoutError` | **no** | the action **was performed**, and the application was still busy afterwards |
 
 A non-retryable error fails immediately rather than burning the timeout, which is why an
