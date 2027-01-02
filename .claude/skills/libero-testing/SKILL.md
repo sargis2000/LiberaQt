@@ -1,6 +1,6 @@
 ---
 name: libero-testing
-description: Writing, running and debugging the Libero SoC suites in tests/e2e/libero - the page objects in libero_ui.py (LiberoApp, Project, Catalog, SmartDesign, LiberoStepError), which modules are read-only and which write projects, how long each takes, the startup block and the real-profile trap, Help going through ShellExecuteA, the out-of-process configurator and the 64-bit SmartTime child, the NLview canvas, the core census (LIBERAQT_LIBERO_CORES, LIBERAQT_LIBERO_DOWNLOAD, unlicensed and unsupported cores), LIBERO_DEFECTS.md, and every Libero UI quirk already measured. Use before adding or changing a Libero test, before running any Libero suite, when a Libero test fails or hangs, and when deciding whether something is a LiberaQT bug, a test bug or Libero's own defect.
+description: Writing, running and debugging the Libero SoC suites in tests/e2e/libero - the page objects in libero_ui.py (LiberoApp, Project, Catalog, SmartDesign, LiberoStepError), which modules are read-only and which write projects, how long each takes, the startup block and the real-profile trap, Help going through ShellExecuteA, the out-of-process configurator and the 64-bit SmartTime child, the NLview canvas, the core census (LIBERAQT_LIBERO_CORES, LIBERAQT_LIBERO_DOWNLOAD, unlicensed and unsupported cores), the local list of Libero's own defects, and every Libero UI quirk already measured. Use before adding or changing a Libero test, before running any Libero suite, when a Libero test fails or hangs, and when deciding whether something is a LiberaQT bug, a test bug or Libero's own defect.
 ---
 
 # Testing against Libero SoC
@@ -143,8 +143,10 @@ not in the vault. So a row that fails now is news, about the page objects or the
 - **When Libero itself misbehaves, record it and move on.** Add an `LD-n` entry to
   `tests/e2e/libero/LIBERO_DEFECTS.md` (steps, expected, actual, evidence, census outcome,
   status), make the test classify the case quickly with the dialog's text, and do not dig further
-  or work around it: the user reviews that file. A short probe to *classify* is fine. A LiberaQT
-  bug or a page-object bug is fixed as usual (`fix-finding`).
+  or work around it: the user reviews that file. It is local, and git ignores it, because it is
+  about another company's product: never commit it, and never delete it (`git clean -x` would). A
+  short probe to *classify* is fine. A LiberaQT bug or a page-object bug is fixed as usual
+  (`fix-finding`).
 
 ## Telling the three apart
 

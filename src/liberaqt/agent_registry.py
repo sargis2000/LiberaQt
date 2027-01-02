@@ -537,6 +537,8 @@ def qt_library_dir(executable: str, env: Mapping[str, str] | None = None) -> Pat
 
 def _dll_minor_version(dll: Path) -> int | None:
     """Read a DLL's FileVersion minor number (Windows only). Placeholder for a PE parser."""
+    if sys.platform != "win32":
+        return None
     try:
         import ctypes
         import ctypes.wintypes as wt

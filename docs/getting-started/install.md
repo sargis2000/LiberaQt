@@ -55,6 +55,7 @@ is what lets its own unit tests run on a machine with no Qt installed.
     ```bash
     git clone https://github.com/sargis2000/LiberaQt.git
     cd LiberaQt
+    git switch dev             # the work on the next version; main is the last release
     pip install -e ".[dev]"
     ```
 
@@ -63,10 +64,10 @@ is what lets its own unit tests run on a machine with no Qt installed.
 
 === "A change not released yet"
 
-    Straight from the repository, with no checkout to manage:
+    Straight from the `dev` branch of the repository, with no checkout to manage:
 
     ```bash
-    pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git"
+    pip install "liberaqt[yaml] @ git+https://github.com/sargis2000/LiberaQt.git@dev"
     ```
 
     Or `pip install .` in a checkout, for a fixed copy of it rather than a live one. Either way

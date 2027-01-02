@@ -24,6 +24,10 @@ liberaqt-trace/
 # MkDocs build output
 site/
 
+# What looks like a defect of Libero itself. It is about another company's product, so it is kept on
+# the computer where it was found, and not published.
+tests/e2e/libero/LIBERO_DEFECTS.md
+
 # One person's editor settings; .vscode/launch.json, which makes debugging a test work, is shared.
 .vscode/settings.json
 

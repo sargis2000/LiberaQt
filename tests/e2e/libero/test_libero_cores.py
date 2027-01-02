@@ -34,7 +34,7 @@ unlicensed. Neither fails the test. Some cores are just slow (CoreAXI4Interconne
 50-78 s), so every core records its seconds per step and the summary lists the slowest.
 
 What looks like a defect in Libero itself is not worked around here: the census records it and
-moves on, and ``LIBERO_DEFECTS.md`` beside this file collects them for review.
+moves on, and ``LIBERO_DEFECTS.md`` beside this file, which git ignores, collects them for review.
 
 Setting ``LIBERAQT_LIBERO_CORES`` to comma-separated, case-insensitive name substrings restricts
 the loop to the cores whose names contain one of them -- for developing without waiting for the

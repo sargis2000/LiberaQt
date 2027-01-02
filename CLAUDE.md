@@ -30,7 +30,7 @@ looked right silently broke something, and only the skill says how.
 | `input-model` | clicks, keys, drags, menus, held keys, `fill()` vs typing, the wait after an action, URL capture |
 | `selector-engine` | parsing and matching selectors, pseudo-classes, `has_not`, `ancestor()`, chaining, bound locators |
 | `qml-support` | Qt Quick / QML: what works, what fails silently, `quick_backend.cpp`, qmleasing |
-| `libero-testing` | the Libero SoC suites: page objects, what writes to disk, startup, child processes, the census, `LIBERO_DEFECTS.md` |
+| `libero-testing` | the Libero SoC suites: page objects, what writes to disk, startup, child processes, the census, what to do with a defect of Libero's own |
 | `pytest-internals` | `tests/conftest.py`, `tests/e2e/conftest.py`, `pytest_plugin.py`, options, markers, live modules; live tests collected or skipped unexpectedly |
 | `agent-loading` | an agent that never attaches; `launcher.py`, `agent_registry.py`, plugin keys, child processes, a new Qt version, compiler or architecture |
 | `agent-release` | building, installing, updating or publishing agent binaries; the Windows build recipes; `agent_build.py`, `agent_install.py`, the CI agent matrix; making a release, the package version and the PyPI upload |
@@ -147,7 +147,8 @@ is absent, and is where every agent bug this project has had was found.
 
 **New Libero tests build on the page objects in `tests/e2e/libero/libero_ui.py`**, and what looks
 like Libero's own defect goes in `LIBERO_DEFECTS.md` beside it, recorded rather than worked
-around. `libero-testing` has both, and every Libero quirk already measured.
+around. That file is local: git ignores it, since it is about another company's product.
+`libero-testing` has both, and every Libero quirk already measured.
 
 There is deliberately **no purpose-built sample application**, and there should never be one. A
 toy agrees with whatever the driver happens to do: three bugs that made LiberaQT unusable on real
@@ -176,6 +177,7 @@ pip install -e ".[dev]"        # re-run after renaming or moving anything under 
 # What CI runs, verbatim:
 ruff check .github src tests   # not agent/ (that is C++)
 mypy                           # src/liberaqt, which is typed (py.typed), and a user's typed test
+mypy --platform linux          # CI checks on Linux too, where windll and the like do not exist
 pytest tests/unit -q           # unit tests, no Qt needed
 # In a session, spell these `python -m ruff`, `python -m mypy` and `python -m pytest`:
 # .claude/settings.json allowlists only that form, so the bare commands prompt every time.

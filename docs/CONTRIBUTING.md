@@ -86,10 +86,12 @@ Neither branch is ever rewritten by a forced push: a version that is out was bui
 ```bash
 ruff check .github src tests
 mypy
+mypy --platform linux    # on Windows; --platform win32 on Linux
 pytest tests/unit
 ```
 
-CI runs the same three. What a user will notice belongs in `docs/CHANGELOG.md`, under the version
+CI runs them on Linux and on Windows, and `mypy` skips what is meant for the other system: a call that
+only Windows has passes there and fails on Linux. What a user will notice belongs in `docs/CHANGELOG.md`, under the version
 that is not released yet.
 
 ## Releasing
