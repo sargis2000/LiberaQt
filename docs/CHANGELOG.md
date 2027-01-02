@@ -13,7 +13,7 @@ released with the client you have. So after `pip install -U liberaqt`, run
 **Development versions**, such as 0.2.0.dev1, show what comes next. pip installs one only when it
 is asked to, by its number or with `--pre`.
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2027-01-02)
 
 The first release. LiberaQT tests Qt desktop applications from Python: a small agent is loaded into
 the application you test, so a test finds real objects instead of pixels, and works them the way a
