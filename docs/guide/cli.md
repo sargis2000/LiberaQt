@@ -1,7 +1,7 @@
 # Command line
 
 ```
-liberaqt [-h] [--version] {doctor,agents,inspect,record,docs,run} ...
+liberaqt [-h] [--version] {doctor,agents,inspect,docs,run} ...
 ```
 
 ## doctor
@@ -27,11 +27,16 @@ four outcomes, and the distinction matters:
 None of it is guessed: linkage, version and compiler come from the `QLibraryInfo::build()` stamp
 Qt writes into whichever binary carries QtCore.
 
-`doctor` also flags an agent that predates the per-ABI plugin keys:
+It marks two kinds of installed agent:
 
 ```
-  - qt5.15-windows-x86-msvc2019  ->  ...\liberaqt.dll   [STALE: no liberaqt_32 key]
+  - qt5.15-windows-x86-msvc2019  ->  ...\liberaqt.dll   [STALE: no liberaqt_5_15_32_msvc key]
+  - qt6.7-windows-x86_64-mingw  ->  ...\liberaqt.dll   [from a1b2c3d]
 ```
+
+`STALE` is a damaged agent, or one built long ago: install or build it again. `[from ...]` is an
+agent of another release than the client, which is what upgrading only the package leaves behind.
+A launch warns of it too. `liberaqt agents update` fetches the one that belongs to the client.
 
 !!! note "An outcome doctor cannot see"
     A dynamically-linked Qt process that never constructs a `QGuiApplication` reads the injection
@@ -54,15 +59,16 @@ liberaqt agents remove qt6.7-windows-x86_64-mingw
 | `--tag` | the full tag, as `liberaqt doctor <exe>` names it |
 | `--qt`, `--compiler` | with `<exe>`, fill in what the binary does not say; a `--compiler` it contradicts, or a `--qt` newer than its own, is refused, since that agent could never load. Without `<exe>`, build the tag from parts for *this machine's* architecture (so not for a 32-bit application on 64-bit Windows); `--compiler` is required on Windows |
 | `--from URL\|PATH` | install this archive, ignoring the base URL |
-| `--base-url URL` | where `<tag>.zip` lives; defaults to `$LIBERAQT_AGENT_BASE_URL`, else the public releases page |
+| `--base-url URL` | where `<tag>.zip` lives; defaults to `$LIBERAQT_AGENT_BASE_URL`, else the release of this very version |
 
 A published `<tag>.zip.sha256` is verified when present. The install is refused if the unpacked
 agent does not advertise its architecture's plugin key.
 
-With nothing configured, archives come from
-`https://github.com/sargis2000/LiberaQt/releases/latest/download`, where CI attaches one per ABI
-on every tagged release. Set `LIBERAQT_AGENT_BASE_URL` to host your own -- a vendor-specific
-agent need not leave your network.
+With nothing configured, archives come from the client's own release on GitHub: `liberaqt` 0.1.0
+fetches from `https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0`. The two were tested
+together, so whoever pins the package has pinned the agents as well. A client installed from a
+commit belongs to no release and takes the newest one. Set `LIBERAQT_AGENT_BASE_URL` to host your
+own -- a vendor-specific agent need not leave your network.
 
 Not every ABI is published: there is none for ARM, for Alpine, for LLVM's MinGW, for Qt 5.15
 msvc2015 or for Qt 6.0 to 6.4. For those, `liberaqt agents build` from a local Qt kit, which the
@@ -71,17 +77,18 @@ carry the agent's sources.
 
 ### update
 
-Keeps installed agents in step with what has been published -- the answer to "the agent was
-fixed and released; how do I get it?":
+Upgrading the package does not change the agents that are installed. This does, and fetches those
+that were released with the client you have now:
 
 ```bash
+pip install -U liberaqt
 liberaqt agents update --check     # report only, downloads nothing; exits 1 if anything is behind
 liberaqt agents update             # refresh whatever is behind
 liberaqt agents update --tag qt6.5-windows-x86_64-mingw
 ```
 
 ```title="Output"
-checking 4 agent(s) against https://github.com/sargis2000/LiberaQt/releases/latest/download
+checking 4 agent(s) against https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0
   qt6.5-windows-x86_64-mingw             update available   published archive differs from the installed one (a1b2c3d)
   qt6.7-windows-x86_64-mingw             local build        built here at 443bf85-dirty; `liberaqt agents build` to refresh
   qt5.15-windows-x86_64-msvc2015         cannot tell        nothing published for this ABI at that location
@@ -126,6 +133,8 @@ An agent built before manifests existed has none, and reports its revision as `u
 
 Installing never replaces a working agent with a broken one: the archive is unpacked beside the
 cache, checked, and only then swapped in. A refused install leaves whatever was there untouched.
+An application may be running with the old agent meanwhile, and keeps it until it is started again.
+`agents remove` takes an agent out of the cache, and never out of a folder of your own.
 
 ### kits
 
@@ -310,7 +319,6 @@ liberaqt docs --host 0.0.0.0            # reachable from another machine
 | `--host` | address to bind (default `127.0.0.1`) |
 | `--port` | port to bind (default `8000`); refused up front if something is already listening |
 | `--open` | open a browser at the served address |
-| `--build` | older spelling of `liberaqt docs build` |
 | `--site-dir` | where `build` writes the HTML -- **erased first**, so it must be empty or a previous build |
 | `--force` | let `build` erase a `--site-dir` that holds other files |
 | `--source` | directory holding `mkdocs.yml`, for any mkdocs project |
@@ -357,17 +365,3 @@ A thin pytest wrapper that passes the configured executable through:
 ```bash
 liberaqt run tests/
 ```
-
-## record
-
-```bash
-liberaqt record "C:\Path\app.exe" --output test_recorded.py
-```
-
-!!! failure "Not working yet"
-    The agent does not register `record.start`, so this fails immediately with an
-    unsupported-operation error rather than recording nothing. The client, the code generator and
-    the agent's event filter all exist; the wiring between them does not.
-
-    It is designed to record **semantic** actions ("clicked this button", "committed this text"),
-    not raw events, and not screen video.

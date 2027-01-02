@@ -6,6 +6,7 @@
 #include "dispatcher.h"
 #include "drag_and_drop.h"
 #include "object_registry.h"
+#include "selector_engine.h"
 #include "widget_backend.h"
 
 #ifdef LIBERAQT_HAVE_QUICK
@@ -14,13 +15,16 @@
 
 #include <QAbstractEventDispatcher>
 #include <QAbstractScrollArea>
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
 #include <QGuiApplication>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QLineEdit>
 #include <QMetaEnum>
 #include <QMouseEvent>
 #include <QPoint>
@@ -29,9 +33,12 @@
 #include <QStringList>
 #include <QStyleHints>
 #include <QTimer>
+#include <QValidator>
 #include <QWheelEvent>
 #include <QWidget>
 #include <QWindow>
+
+#include <optional>
 
 namespace liberaqt {
 
@@ -39,30 +46,54 @@ namespace {
 
 InputSynth::Mode g_mode = InputSynth::Mode::Native;
 
-Qt::MouseButton parseButton(const QString &name)
+// The button, the modifiers and the count that a command gives. A name that is misspelt used to be
+// passed over, and the result was a plain left click that reported success.
+Qt::MouseButton buttonOf(const QVariantMap &params)
 {
+    const QString name = params.value(QStringLiteral("button")).toString();
+    if (name.isEmpty() || name == QLatin1String("left"))
+        return Qt::LeftButton;
     if (name == QLatin1String("right"))
         return Qt::RightButton;
     if (name == QLatin1String("middle"))
         return Qt::MiddleButton;
-    return Qt::LeftButton;
+    throw CommandError(ErrorCode::InvalidParams,
+                       QStringLiteral("unknown button '%1'; expected 'left', 'right' or 'middle'")
+                           .arg(name));
 }
 
-Qt::KeyboardModifiers parseModifiers(const QVariantList &names)
+Qt::KeyboardModifiers modifiersOf(const QVariantMap &params)
 {
     Qt::KeyboardModifiers mods = Qt::NoModifier;
+    const QVariantList names = params.value(QStringLiteral("modifiers")).toList();
     for (const QVariant &raw : names) {
         const QString name = raw.toString().toLower();
-        if (name == QLatin1String("ctrl") || name == QLatin1String("control"))
+        if (name == QLatin1String("ctrl") || name == QLatin1String("control")) {
             mods |= Qt::ControlModifier;
-        else if (name == QLatin1String("shift"))
+        } else if (name == QLatin1String("shift")) {
             mods |= Qt::ShiftModifier;
-        else if (name == QLatin1String("alt"))
+        } else if (name == QLatin1String("alt")) {
             mods |= Qt::AltModifier;
-        else if (name == QLatin1String("meta"))
+        } else if (name == QLatin1String("meta")) {
             mods |= Qt::MetaModifier;
+        } else {
+            throw CommandError(ErrorCode::InvalidParams,
+                               QStringLiteral("unknown modifier '%1'; expected 'Ctrl', 'Shift', "
+                                              "'Alt' or 'Meta'")
+                                   .arg(raw.toString()));
+        }
     }
     return mods;
+}
+
+int countOf(const QVariantMap &params)
+{
+    const int count = params.value(QStringLiteral("count"), 1).toInt();
+    if (count < 1) {
+        throw CommandError(ErrorCode::InvalidParams,
+                           QStringLiteral("'count' is how many times to do it, so at least 1"));
+    }
+    return count;
 }
 
 InputSynth::Mode modeFor(const QVariantMap &params)
@@ -260,6 +291,27 @@ const Target &requireWindow(const Target &target)
                                .arg(QString::fromUtf8(target.widget->metaObject()->className())));
     }
     return target;
+}
+
+// Refuses to press where a user could not: beside the widget, and past a modal dialog, where Qt
+// drops what arrives without a word. An action at an object has asked before, about more than this.
+// What is aimed at a window with a bare point comes straight here.
+void requireReach(const Target &target, InputSynth::Mode mode)
+{
+    QString why;
+    if (!target.widget->rect().contains(target.point)) {
+        why = QStringLiteral("the point (%1, %2) is outside of it: it is %3 x %4")
+                  .arg(target.point.x()).arg(target.point.y())
+                  .arg(target.widget->width()).arg(target.widget->height());
+    } else if (mode == InputSynth::Mode::Native) {
+        why = WidgetBackend::modalProblem(target.widget);
+    }
+    if (!why.isEmpty()) {
+        throw CommandError(ErrorCode::NotActionable,
+                           QStringLiteral("%1 cannot be reached: %2")
+                               .arg(QString::fromUtf8(target.widget->metaObject()->className()),
+                                    why));
+    }
 }
 
 // A real click on a window that is not in front activates it, and the platform does that before
@@ -495,6 +547,23 @@ struct KeyTarget
     QPointer<QWidget> widget;
 };
 
+// The window that keys were last aimed at. Those that go on from there do so for as long as it is
+// open: what is left of a text is not typed into the window behind.
+struct KeyAim
+{
+    bool open = false;                      // it was named, and it was on screen
+    QPointer<QWindow> window;
+    QPointer<QWidget> top;                  // the same window, if a widget stands behind it
+
+    bool hasClosed() const { return open && (!window || !window->isVisible()); }
+};
+
+KeyAim &keyAim()
+{
+    static KeyAim aim;
+    return aim;
+}
+
 KeyTarget keyTargetOf(QWidget *widget)
 {
     return KeyTarget{widget->window()->windowHandle(), widget, widget};
@@ -515,7 +584,8 @@ void sendKey(const KeyTarget &target, QKeyEvent *event)
 // QApplication::activeWindow() is null.
 //
 // A window that has closed may still exist, and took the keys: they went into the fields of a
-// dialog that was not on screen.
+// dialog that was not on screen. And keys for a window behind a modal dialog are dropped by Qt,
+// unless a popup is open, which gets them all.
 void prepareNativeKeys(const KeyTarget &target)
 {
     if (!target.window->isVisible()) {
@@ -524,6 +594,11 @@ void prepareNativeKeys(const KeyTarget &target)
                                           "keys")
                                .arg(target.window->title()));
     }
+    const QString blocked = QApplication::activePopupWidget()
+                                ? QString()
+                                : WidgetBackend::modalProblem(target.window.data());
+    if (!blocked.isEmpty())
+        throw CommandError(ErrorCode::NotActionable, blocked);
     ensureActive(target.window);
 }
 
@@ -586,7 +661,7 @@ KeyTarget bareKeyTarget(QObject *object)
 // QApplication knows only widget windows, so with a Qt Quick window in front activeWindow() is
 // null: the keys went to the one widget window instead (measured on qmleasing: the shell's spin
 // box read "9" after keys meant for its Quick window).
-KeyTarget implicitKeyTarget()
+std::optional<KeyTarget> focusedKeyTarget()
 {
     if (QWidget *popup = QApplication::activePopupWidget())
         return widgetKeyTarget(popup);
@@ -598,21 +673,28 @@ KeyTarget implicitKeyTarget()
         if (isBareWindow(focus))
             return bareKeyTarget(focus);
     }
+    return std::nullopt;
+}
+
+KeyTarget implicitKeyTarget()
+{
+    if (const auto focused = focusedKeyTarget())
+        return *focused;
 
     QWidget *onlyWidget = nullptr;
     QWindow *onlyWindow = nullptr;
     QStringList candidates;
-    for (QWidget *top : QApplication::topLevelWidgets()) {
-        if (!top->isVisible() || !top->windowHandle())
-            continue;
-        onlyWidget = top;
-        candidates << windowLabel(top->windowTitle(), top);
-    }
-    for (QWindow *window : QGuiApplication::topLevelWindows()) {
-        if (!isBareWindow(window))
-            continue;
-        onlyWindow = window;
-        candidates << windowLabel(window->title(), window);
+    const QList<QObject *> all = WidgetBackend::topLevels();
+    for (QObject *object : all) {
+        if (auto *top = qobject_cast<QWidget *>(object)) {
+            if (!top->isVisible() || !top->windowHandle())
+                continue;
+            onlyWidget = top;
+            candidates << windowLabel(top->windowTitle(), top);
+        } else if (auto *window = qobject_cast<QWindow *>(object); isBareWindow(window)) {
+            onlyWindow = window;
+            candidates << windowLabel(window->title(), window);
+        }
     }
     if (candidates.size() == 1)
         return onlyWidget ? widgetKeyTarget(onlyWidget) : bareKeyTarget(onlyWindow);
@@ -623,6 +705,19 @@ KeyTarget implicitKeyTarget()
                                             "from: %2. Name a widget, or activate a window first.")
                                  .arg(candidates.size())
                                  .arg(candidates.join(QLatin1String(", "))));
+}
+
+// Where typing goes on: to what the keys before have led to, as with a user who types a name, Tab
+// and a password without a look at the screen. `before` is where they went. In an application
+// that is in the background no window has the focus, and then it is that window's own focus widget.
+KeyTarget followedKeyTarget(const KeyTarget &before)
+{
+    if (const auto focused = focusedKeyTarget())
+        return *focused;
+    if (before.widget)
+        return widgetKeyTarget(before.widget->window());
+    // Return has closed the editor of a cell, and the keys go on in its view.
+    return keyAim().top ? widgetKeyTarget(keyAim().top) : before;
 }
 
 // A named target that does not already hold focus is focused first, or the text lands wherever
@@ -657,10 +752,23 @@ KeyTarget keyTarget(ObjectRegistry &registry, const QVariantMap &params)
     // handle that had died as well, so typing through a Window whose dialog had closed went to
     // the main window's focused field and reported success (measured: Assistant's Bookmarks
     // filter read "zz" after keyboard.type("zz") through its closed About box).
-    QObject *object = registry.resolveRoot(params.value(QStringLiteral("handle")).toString());
+    const QString handle = params.value(QStringLiteral("handle")).toString();
+    if (params.value(QStringLiteral("follow")).toBool()) {
+        if (keyAim().hasClosed()) {
+            throw CommandError(ErrorCode::Stale,
+                               QStringLiteral("the window has closed, so the rest was not typed"),
+                               {{QStringLiteral("typed"), 0}});
+        }
+        const KeyTarget followed = followedKeyTarget({});
+        if (followed.window)
+            return followed;
+    }
+    QObject *object = registry.resolveRoot(handle);
     KeyTarget target;
     if (!object) {
         target = implicitKeyTarget();
+    } else if (ItemHandles::isItem(handle)) {
+        target = namedWidgetKeyTarget(WidgetBackend::itemKeyWidget(object, handle, registry));
     } else if (auto *named = qobject_cast<QWidget *>(object)) {
         target = namedWidgetKeyTarget(named);
     } else {
@@ -674,6 +782,8 @@ KeyTarget keyTarget(ObjectRegistry &registry, const QVariantMap &params)
         throw CommandError(ErrorCode::NotActionable,
                            QStringLiteral("the target's window is not mapped yet"));
     }
+    keyAim() = KeyAim{object && target.window->isVisible(), target.window,
+                      target.widget ? target.widget->window() : nullptr};
     return target;
 }
 
@@ -704,12 +814,15 @@ QString textOf(int keyCode, Qt::KeyboardModifiers mods)
     const bool shift = mods.testFlag(Qt::ShiftModifier);
     if (keyCode == Qt::Key_Tab && !shift)
         return QStringLiteral("\t");
-    if (keyCode < Qt::Key_Space || keyCode > Qt::Key_ydiaeresis)
+    // Below Key_Escape, a key has the number of the character that is on it, in every script.
+    const uint character = uint(keyCode);
+    if (keyCode < Qt::Key_Space || keyCode >= Qt::Key_Escape || !QChar::isPrint(character))
         return QString();
-    const QChar ch(keyCode);
-    if (ch.isLetter())
-        return QString(shift ? ch.toUpper() : ch.toLower());
-    return shift && keyCode != Qt::Key_Space ? QString() : QString(ch);
+    const bool letter = QChar::isLetter(character);
+    if (shift && !letter && keyCode != Qt::Key_Space)
+        return QString();
+    const char32_t entered = shift ? QChar::toUpper(character) : QChar::toLower(character);
+    return QString::fromUcs4(&entered, 1);
 }
 
 // One chord, pressed the way a hand presses it: modifiers down, key down, key up, modifiers up.
@@ -781,7 +894,8 @@ class Typist : public QObject
 {
 public:
     Typist(const KeyTarget &target, const QString &text, InputSynth::Mode mode, int delay,
-           std::function<void()> typed, std::function<void(const CommandError &)> failed)
+           std::function<void(const QVariantMap &)> typed,
+           std::function<void(const CommandError &)> failed)
         : QObject(typing()), m_target(target), m_strokes(strokesOf(text)), m_mode(mode),
           m_delay(delay), m_typed(std::move(typed)), m_failed(std::move(failed))
     {
@@ -805,10 +919,19 @@ public:
             });
         }
         while (!m_strokes.isEmpty()) {
+            if (m_led) {
+                if (m_queued) {
+                    onceHandled();
+                    return;
+                }
+                m_led = false;
+                if (!keyAim().hasClosed())
+                    m_target = followedKeyTarget(m_target);
+            }
             const bool gone = m_mode == InputSynth::Mode::Native
                                   ? !m_target.window || !m_target.window->isVisible()
                                   : !m_target.receiver;
-            if (gone) {
+            if (gone || keyAim().hasClosed()) {
                 deleteLater();
                 m_failed(CommandError(
                     ErrorCode::Stale,
@@ -819,16 +942,17 @@ public:
                 return;
             }
             if (m_queued && isPair(m_strokes.first())) {
-                afterInput(this, [this] {
-                    m_queued = false;
-                    go();
-                });
+                onceHandled();
                 return;
             }
             const QPointer<Typist> self(this);
             m_inKey = true;
             ++m_done;
-            type(m_strokes.takeFirst());
+            m_secret = m_secret || (m_target.receiver && WidgetBackend::isSecret(m_target.receiver));
+            const QString stroke = m_strokes.takeFirst();
+            m_led = stroke == QLatin1String("\t") || stroke == QLatin1String("\n")
+                    || stroke == QLatin1String("\r");
+            type(stroke);
             if (!self || m_turn != turn)
                 return;                     // the driver has gone, or a later turn has gone on
             m_inKey = false;
@@ -838,13 +962,24 @@ public:
             }
         }
         deleteLater();
-        m_typed();
+        QVariantMap out;
+        if (m_secret)
+            out.insert(QStringLiteral("secret"), true);
+        m_typed(out);
     }
 
 private:
     void next()
     {
         QTimer::singleShot(m_delay, Qt::PreciseTimer, this, [this] { go(); });
+    }
+
+    void onceHandled()
+    {
+        afterInput(this, [this] {
+            m_queued = false;
+            go();
+        });
     }
 
     // Whether the stroke is a character that no key can enter in this Qt.
@@ -904,9 +1039,11 @@ private:
     int m_turn = 0;
     bool m_inKey = false;                   // type() has not returned
     bool m_queued = false;                  // keys are on their way that may not have arrived
+    bool m_led = false;                     // the last key may have given the focus to another
+    bool m_secret = false;                  // something of it went into a password field
     InputSynth::Mode m_mode;
     int m_delay;
-    std::function<void()> m_typed;
+    std::function<void(const QVariantMap &)> m_typed;
     std::function<void(const CommandError &)> m_failed;
 };
 
@@ -970,10 +1107,9 @@ QVariantMap InputSynth::click(ObjectRegistry &registry, const QVariantMap &param
     QWidget *widget = targetWidget(registry, params, &point);
     const Target target = locate(widget, point);
 
-    const Qt::MouseButton button = parseButton(params.value(QStringLiteral("button")).toString());
-    const Qt::KeyboardModifiers mods =
-        parseModifiers(params.value(QStringLiteral("modifiers")).toList());
-    const int count = qMax(1, params.value(QStringLiteral("count"), 1).toInt());
+    const Qt::MouseButton button = buttonOf(params);
+    const Qt::KeyboardModifiers mods = modifiersOf(params);
+    const int count = countOf(params);
 
     // A view opens its context menu over a disabled row as well, so only this button is refused.
     if (button == Qt::LeftButton) {
@@ -982,6 +1118,7 @@ QVariantMap InputSynth::click(ObjectRegistry &registry, const QVariantMap &param
     }
 
     const Mode mode = modeFor(params);
+    requireReach(target, mode);
     if (mode == Mode::Native) {
         requireWindow(target);
         ensureActive(target.window);
@@ -1034,8 +1171,8 @@ QVariantMap InputSynth::hover(ObjectRegistry &registry, const QVariantMap &param
 QVariantMap InputSynth::key(ObjectRegistry &registry, const QVariantMap &params)
 {
     const QList<Chord> chords = parseChords(params.value(QStringLiteral("key")).toString());
+    const int count = countOf(params);
     const KeyTarget target = keyTarget(registry, params);
-    const int count = qMax(1, params.value(QStringLiteral("count"), 1).toInt());
     if (modeFor(params) == Mode::Native) {
         prepareNativeKeys(target);
         for (int i = 0; i < count; ++i) {
@@ -1060,10 +1197,36 @@ QVariantMap InputSynth::key(ObjectRegistry &registry, const QVariantMap &params)
     return {};
 }
 
+namespace {
+
+CommandError notWritable(const QObject *object, const QString &why)
+{
+    const QString name = object->objectName();
+    const QString label = QString::fromUtf8(object->metaObject()->className())
+                          + (name.isEmpty() ? QString() : QStringLiteral(" '%1'").arg(name));
+    return CommandError(ErrorCode::NotActionable, QStringLiteral("%1 %2").arg(label, why));
+}
+
+// Refuses a field that takes no text from a user. Its keys are another matter: a caret can be moved
+// in one that is read-only, and what is in it copied.
+void requireWritable(const QObject *object)
+{
+    const QVariant readOnly = object->property("readOnly");
+    if (readOnly.isValid() && readOnly.toBool())
+        throw notWritable(object, QStringLiteral("is read-only; a user could not type into it"));
+}
+
+} // namespace
+
 void InputSynth::typeText(ObjectRegistry &registry, const QVariantMap &params,
-                          std::function<void()> typed,
+                          std::function<void(const QVariantMap &)> typed,
                           std::function<void(const CommandError &)> failed)
 {
+    const QString handle = params.value(QStringLiteral("handle")).toString();
+    if (!handle.isEmpty() && !params.value(QStringLiteral("follow")).toBool()
+        && !ItemHandles::isItem(handle)) {
+        requireWritable(registry.resolve(handle));
+    }
     const KeyTarget target = keyTarget(registry, params);
     const Mode mode = modeFor(params);
     if (mode == Mode::Native)
@@ -1080,43 +1243,143 @@ void InputSynth::typeText(ObjectRegistry &registry, const QVariantMap &params,
         });
 }
 
-QVariantMap InputSynth::setText(ObjectRegistry &registry, const QVariantMap &params)
+namespace {
+
+// Whether every character of `text` is in `taken`, in the same order. The case may be another one,
+// which is what an input mask makes of a letter.
+bool isWithin(const QString &text, const QString &taken)
 {
-    QObject *object = registry.resolve(params.value(QStringLiteral("handle")).toString());
-    const QString text = params.value(QStringLiteral("text")).toString();
-
-    // Fast path used by Locator.fill(): set the property directly so the change signals fire once
-    // rather than once per character. This is the one command that is deliberately *not* user
-    // input -- it reaches fields a user could not, which is why read-only ones are refused here
-    // rather than written to silently.
-    const QVariant readOnly = object->property("readOnly");
-    if (readOnly.isValid() && readOnly.toBool()) {
-        throw CommandError(ErrorCode::NotActionable,
-                           QStringLiteral("%1 is read-only; a user could not type into it")
-                               .arg(QString::fromUtf8(object->metaObject()->className())));
+    int at = 0;
+    for (const QChar &ch : text) {
+        while (at < taken.size() && taken.at(at).toLower() != ch.toLower())
+            ++at;
+        if (at++ >= taken.size())
+            return false;
     }
+    return true;
+}
 
-    // Disabled, for the same reason as read-only. This command owns its own preconditions
-    // because the generic actionability probe is wrong for it: the probe requires visibility,
-    // and filling a field on a form page that is not currently shown is exactly what this is
-    // for. Enabled and writable are the conditions that actually matter here.
-    const QVariant enabled = object->property("enabled");
-    if (enabled.isValid() && !enabled.toBool()) {
-        throw CommandError(ErrorCode::NotActionable,
-                           QStringLiteral("%1 is disabled; a user could not type into it")
-                               .arg(QString::fromUtf8(object->metaObject()->className())));
-    }
-
-    static const char *keys[] = {"text", "plainText", "currentText"};
-    for (const char *key : keys) {
-        if (object->property(key).isValid()) {
-            if (object->setProperty(key, text))
-                return {};
+// Why a line edit does not take a text, or nothing. setText() asks neither its maximum length nor
+// its validator: the first cut the text short, and the second let everything in. A password is not
+// repeated: what a test failed with is printed, and kept.
+QString refusedBy(const QLineEdit *edit, const QString &text)
+{
+    const bool secret = WidgetBackend::isSecret(edit);
+    if (!edit->inputMask().isEmpty()) {
+        QLineEdit trial;
+        trial.setInputMask(edit->inputMask());
+        trial.setText(text);
+        if (!isWithin(text, trial.text())) {
+            return secret ? QStringLiteral("has the input mask '%1', which does not take all of "
+                                           "the text").arg(edit->inputMask())
+                          : QStringLiteral("has the input mask '%1', which makes '%2' of '%3'")
+                                .arg(edit->inputMask(), trial.text(), text);
         }
+    } else if (text.size() > edit->maxLength()) {
+        return QStringLiteral("takes no more than %1 characters, and the text has %2")
+            .arg(edit->maxLength()).arg(text.size());
+    }
+    if (const QValidator *validator = edit->validator()) {
+        QString checked = text;
+        int cursor = int(text.size());
+        if (validator->validate(checked, cursor) == QValidator::Invalid) {
+            return QStringLiteral("does not take %1; its validator refuses it")
+                .arg(secret ? QStringLiteral("the text") : QStringLiteral("'%1'").arg(text));
+        }
+    }
+    return {};
+}
+
+void requireTaken(const QObject *object, const QLineEdit *edit, const QString &text)
+{
+    const QString why = edit ? refusedBy(edit, text) : QString();
+    if (!why.isEmpty())
+        throw notWritable(object, why);
+}
+
+// Writes a text into the field that an object is.
+void writeText(QObject *object, const QString &text)
+{
+    if (auto *combo = qobject_cast<QComboBox *>(object)) {
+        // Written there, a text that is no entry changed nothing, and an entry was chosen past the
+        // question whether it can be.
+        if (!combo->isEditable()) {
+            throw notWritable(object, QStringLiteral("has only its entries to choose from, and no "
+                                                     "text to edit; use select_option()"));
+        }
+        requireTaken(object, combo->lineEdit(), text);
+        combo->setEditText(text);
+        return;
+    }
+    if (auto *spin = qobject_cast<QAbstractSpinBox *>(object)) {
+        auto *edit = spin->findChild<QLineEdit *>(QString(), Qt::FindDirectChildrenOnly);
+        QString checked = text;
+        int cursor = int(text.size());
+        if (!edit || spin->validate(checked, cursor) != QValidator::Acceptable) {
+            throw notWritable(object,
+                              QStringLiteral("does not take '%1'; it reads '%2' now")
+                                  .arg(text, spin->text()));
+        }
+        edit->setText(text);
+        spin->interpretText();
+        return;
+    }
+    requireTaken(object, qobject_cast<QLineEdit *>(object), text);
+
+    // Buttons and labels have a writable text as well, and a caption that was overwritten passed
+    // for a field that had been filled. An editor of the application's own takes the text of an
+    // input method, or no emoji and no Chinese could be entered in it.
+    const auto *widget = qobject_cast<QWidget *>(object);
+    const bool field = SelectorEngine::isField(object)
+                       || (widget ? widget->testAttribute(Qt::WA_InputMethodEnabled)
+                                  : !object->inherits("QQuickText")
+                                        && !object->inherits("QQuickAbstractButton"));
+    if (!field)
+        throw notWritable(object, QStringLiteral("is not a field; a user could not type into it"));
+
+    for (const char *key : {"text", "plainText", "currentText"}) {
+        if (object->property(key).isValid() && object->setProperty(key, text))
+            return;
     }
     throw CommandError(ErrorCode::Unsupported,
                        QStringLiteral("%1 has no writable text property")
                            .arg(QString::fromUtf8(object->metaObject()->className())));
+}
+
+} // namespace
+
+QVariantMap InputSynth::setText(ObjectRegistry &registry, const QVariantMap &params)
+{
+    const QString handle = params.value(QStringLiteral("handle")).toString();
+    QObject *object = registry.resolve(handle);
+    const QString text = params.value(QStringLiteral("text")).toString();
+    if (ItemHandles::isItem(handle)) {
+        object = WidgetBackend::itemEditor(object, handle, registry);
+        if (!object) {
+            throw CommandError(ErrorCode::NotActionable,
+                               QStringLiteral("no editor is open in this row or cell, and only that "
+                                              "can be filled; double-click the cell first"));
+        }
+    }
+
+    // Fast path used by Locator.fill(): the text is written at once, so the change signals fire
+    // once rather than once per character. This is the one command that is deliberately *not* user
+    // input: it reaches fields a user could not, on a page that is not shown. All the more it has
+    // to refuse what no user could enter in the field if it were.
+    requireWritable(object);
+
+    // This command owns its own preconditions, because the generic actionability probe is wrong for
+    // it: the probe requires visibility, and filling a field on a form page that is not currently
+    // shown is exactly what this is for. Enabled and writable are what matters here.
+    const QVariant enabled = object->property("enabled");
+    if (enabled.isValid() && !enabled.toBool())
+        throw notWritable(object, QStringLiteral("is disabled; a user could not type into it"));
+
+    writeText(object, text);
+    QVariantMap out;
+    if (WidgetBackend::isSecret(object))
+        out.insert(QStringLiteral("secret"), true);
+    return out;
 }
 
 namespace {
@@ -1126,6 +1389,10 @@ namespace {
 // and splitting them would mean two names for one concept on the wire.
 QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, bool down)
 {
+    // What was held down when its window closed can be let go of all the same. It was refused with
+    // the window, and then held for everything that followed.
+    const QString handle = params.value(QStringLiteral("handle")).toString();
+    const bool gone = !down && !handle.isEmpty() && !registry.resolveOrNull(handle);
     const InputSynth::Mode mode = modeFor(params);
     const QVariant key = params.value(QStringLiteral("key"));
     if (key.isValid() && !key.toString().isEmpty()) {
@@ -1138,7 +1405,8 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
         }
         const int keyCode = chords.first().key;
         const Qt::KeyboardModifiers mods = chords.first().mods;
-        const KeyTarget target = keyTarget(registry, params);
+        const KeyTarget target = gone ? focusedKeyTarget().value_or(KeyTarget{})
+                                      : keyTarget(registry, params);
         if (down && mode == InputSynth::Mode::Native)
             prepareNativeKeys(target);
         const QEvent::Type type = down ? QEvent::KeyPress : QEvent::KeyRelease;
@@ -1153,6 +1421,8 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
                 state.modifiers &= ~Qt::KeyboardModifiers(modifier);
             state.keyWindow = target.window;
         }
+        if (!target.window)
+            return {};
         const Qt::KeyboardModifiers effective =
             (mods & ~Qt::KeyboardModifiers(modifier)) | state.modifiers;
         if (mode == InputSynth::Mode::Native) {
@@ -1167,12 +1437,15 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
         return {};
     }
 
+    const Qt::MouseButton button = buttonOf(params);
+    if (gone) {
+        letGo(button);
+        return {};
+    }
     QPoint point;
     QWidget *widget = targetWidget(registry, params, &point);
     Target target = locate(widget, point);
-    const Qt::MouseButton button = parseButton(params.value(QStringLiteral("button")).toString());
-    const Qt::KeyboardModifiers mods =
-        parseModifiers(params.value(QStringLiteral("modifiers")).toList());
+    const Qt::KeyboardModifiers mods = modifiersOf(params);
     const QEvent::Type type = down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease;
     Held &held = ::liberaqt::held();
 
@@ -1188,6 +1461,8 @@ QVariantMap pressOrRelease(ObjectRegistry &registry, const QVariantMap &params, 
         point = target.point;
     }
 
+    if (down)
+        requireReach(target, mode);
     if (mode == InputSynth::Mode::Native) {
         requireWindow(target);
         if (down) {
@@ -1216,6 +1491,10 @@ QVariantMap InputSynth::press(ObjectRegistry &registry, const QVariantMap &param
 
 QVariantMap InputSynth::release(ObjectRegistry &registry, const QVariantMap &params)
 {
+    if (params.value(QStringLiteral("all")).toBool()) {
+        releaseHeld();
+        return {};
+    }
     return pressOrRelease(registry, params, false);
 }
 
@@ -1231,10 +1510,11 @@ QVariantMap InputSynth::wheel(ObjectRegistry &registry, const QVariantMap &param
     const QPoint angle(dx * -120, dy * -120);
     const QPoint pixels(dx * -20, dy * -20);
     // Ctrl held with keyboard.down() and a wheel is a zoom in most applications.
-    const Qt::KeyboardModifiers mods =
-        parseModifiers(params.value(QStringLiteral("modifiers")).toList()) | held().modifiers;
+    const Qt::KeyboardModifiers mods = modifiersOf(params) | held().modifiers;
 
-    if (modeFor(params) == Mode::Native) {
+    const Mode mode = modeFor(params);
+    requireReach(locate(widget, point), mode);
+    if (mode == Mode::Native) {
         const Target target = requireWindow(locate(widget, point));
         compat::postWheel(target.window, QPointF(target.window->mapFromGlobal(target.global)),
                           QPointF(target.global), pixels, angle, mods);
@@ -1310,6 +1590,7 @@ void InputSynth::drag(ObjectRegistry &registry, const QVariantMap &params,
 
     const Target start = locate(source, from);
     const Target end = locate(target, to);
+    requireReach(start, mode);
     if (mode == Mode::Native) {
         requireWindow(start);
         ensureActive(start.window);

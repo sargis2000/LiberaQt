@@ -45,8 +45,14 @@ void walkContextMenu(QWidget *target, const QPoint &point, const QStringList &pa
                      Dispatcher::Resolver resolve, Dispatcher::Rejecter reject);
 
 // What a menu offers as a user sees it: every visible entry that is not a separator, as
-// {text, enabled, checked, submenu}, accelerators removed.
+// {text, enabled, checkable, checked, submenu}, accelerators removed.
 QVariantList entriesOf(const QList<QAction *> &actions);
+
+// The entry of a menu that reads `wanted`. Of several that do, "terms.qph [2]" is the one at place 2
+// among entriesOf(), counted from 0, and the caption alone is `ambiguous`: a list of recent files
+// has one of the same name from every folder. An error names `context`, the menu it is in, and
+// says what is there.
+QAction *findEntry(const QList<QAction *> &actions, const QString &wanted, const QString &context);
 
 // Open `path` the way walkMenu does -- a real click per level -- then read the menu the last
 // click opened, close everything, and resolve with {"entries": [...]}. Listing is opening: a menu

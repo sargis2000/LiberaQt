@@ -60,9 +60,16 @@ public:
 
     // Types a text, and calls `typed` once all of it has been queued, or `failed` when the window
     // closed before that. Both may come later: with a delay, one character follows another.
+    //
+    // The text is aimed at one object, and goes on where the keys in it lead: after a Tab, into the
+    // next field. With `follow`, so does a command: it is the continuation of the one before, and
+    // goes where the focus is by now instead of back to its object.
     static void typeText(ObjectRegistry &registry, const QVariantMap &params,
-                         std::function<void()> typed,
+                         std::function<void(const QVariantMap &)> typed,
                          std::function<void(const CommandError &)> failed);
+
+    // Writes the text of a field at once. Refused where a user could not have entered it: in what
+    // is no field, or read-only, or disabled, and when the field does not take this text.
     static QVariantMap setText(ObjectRegistry &registry, const QVariantMap &params);
 
     // Held keys and buttons, for shortcuts and modifier-dependent behaviour. Unlike key(), these
@@ -76,8 +83,9 @@ public:
     static bool isPressing();
 
     // Lets go of every key and button input.press left down, drops nothing that is being dragged,
-    // and types no further. Called when the driver disconnects: a test that dies mid-drag must not
-    // leave the application with a button down or Shift held for whatever the user does next.
+    // and types no further. Called when the driver disconnects, or asks for it between two tests: a
+    // test that dies mid-drag must not leave the application with a button down or Shift held for
+    // whatever comes next.
     static void releaseHeld();
 
     // Press on the source, move across in steps, release on the target, and then call `dropped`.

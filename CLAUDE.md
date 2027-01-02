@@ -41,28 +41,28 @@ looked right silently broke something, and only the skill says how.
 
 ## Project state — read this before planning work
 
-The Python client is written ahead of the agent. `protocol.Cmd` lists **50** commands;
-`agent/src/dispatcher.cpp` registers **44**. An unregistered command
-returns `code: "unsupported"`, which maps to `UnsupportedOperationError` (`retryable = False`), so
-the client API for it exists and fails cleanly rather than hanging.
+`protocol.Cmd` lists **50** commands; `agent/src/dispatcher.cpp` registers **44**. An unregistered
+command returns `code: "unsupported"`, which maps to `UnsupportedOperationError` (`retryable =
+False`). **The public API offers nothing that no agent can do**: `evaluate()`, `launch(record=)` and
+`liberaqt record` rested on such commands, and were taken out for 0.1.0.
 
 **Do not count these by hand — ask the agent.** It reports every command it registered in the
 hello banner, so `app.capabilities["commands"]`, `app.supports(Cmd.X)` and `session.commands`
 answer this against the binary actually loaded, which is the only answer that is true for a given
 build. The counts above are a snapshot and will drift; the handshake will not.
 
-Consequences when adding a feature: the client method usually already exists and the work is the
-C++ handler. Check `dispatcher.cpp`'s `registerCommand` calls before assuming something is missing
-from the client.
+Consequence when adding a feature: look for both halves before writing either. The name may be in
+`protocol.Cmd`, C++ may be written and not registered, and the client half of what was taken out is
+at `baf91ac`.
 
 Known gaps, in the order they unblock the most client surface:
 
 * `quick.evaluate`, `quick.find_by_id`, `quick.list_view_item`, `quick.wait_animations` — all QML
-* `record.start` / `record.stop` — the recorder, and therefore `liberaqt record`. Closer than
-  "unregistered" suggests: `spy.py`, `codegen.py`, the CLI command and the agent's `Recorder`
-  event filter are written; the wiring, typing capture (`FocusOut` is empty) and selector
-  verification are not, and `add-agent-command` has the three steps. It records *semantic*
-  actions ("clicked this button"), not raw events or video.
+* `record.start` / `record.stop` — the recorder, which comes after 0.1.0. Closer than
+  "unregistered" suggests: `spy.py`, `codegen.py` and the agent's `Recorder` event filter are
+  written; the wiring, typing capture (`FocusOut` is empty) and selector verification are not, and
+  `docs/ROADMAP.md` has the steps. It records *semantic* actions ("clicked this button"), not raw
+  events or video.
 * `session.set_options` honours `input_mode` and nothing else; `idle_poll_ms`, `animation_wait`
   and `network_wait` are accepted and dropped
 * actionability *detects* an obscuring widget, a blocking modal, or a target that is scrolled away
@@ -98,8 +98,9 @@ Libero SoC and a 32-bit MSVC agent. Orthogonal properties are markers: `live`, `
 `libero` come from the directory (so a new live test cannot forget one), `writes_disk` and `slow`
 are declared per file.
 
-**CI runs `tests/unit` only** — no Qt, no agent. A green run says the client parses selectors and
-maps errors correctly and says *nothing* about whether a click lands. CI also builds the agent on
+**CI runs `tests/unit` only**, on Linux and on Windows, with no Qt and no agent. A green run says
+the client parses selectors and maps errors correctly and says *nothing* about whether a click
+lands. CI also builds the agent on
 eleven ABIs and smoke-tests each one (`.github/scripts/agent_smoke.py`: both its plugins must attach
 to the kit's own Assistant under the right key, resolve selectors, open a menu and type, and a Linux
 one may ask of the system only what Qt itself does), and builds the PyPI package and checks what is
@@ -107,7 +108,7 @@ in it (`.github/scripts/check_dist.py`). That proves an agent *loads*; only `tes
 input, waits and selectors.
 
 **The live suites are opted into by path, and only by path.** `pytest` and `pytest tests/unit`
-never collect them; `pytest tests/` collects and deselects all 367, and says which command asks
+never collect them; `pytest tests/` collects and deselects all 439, and says which command asks
 for each part. A marker is never consent, and neither is an option's value (`--ignore
 tests/e2e/qt` once opted a run into all of Libero). `tests/conftest.py` enforces this and
 `tests/unit/test_live_gate.py` pins it; load `pytest-internals` before touching either.
@@ -118,11 +119,13 @@ is absent, and is where every agent bug this project has had was found.
 | File | Target | What it is for |
 |------|--------|----------------|
 | `tests/e2e/qt/test_actions_live.py` | Qt Assistant, Qt Designer | Text input, chords, held keys, delays, emoji, drags, checkboxes, combo boxes, tabs, item views, wheel, highlighting, an action done only once |
+| `tests/e2e/qt/test_fields_live.py` | Qt Designer | What each kind of field takes, refuses and reads: a text that goes on in the next field, a password kept out of the trace, spin boxes, dates, validators and masks, held keys, a text that closes its own window |
+| `tests/e2e/qt/test_windows_live.py` | Qt Assistant, Designer | Which window is meant, two of one title, which came first, and what cannot be done to the one behind a modal dialog |
 | `tests/e2e/qt/test_scaled_live.py` | Qt Designer | Clicks, the wheel, drags and a menu in an application that Qt scales to 125% and 200% |
-| `tests/e2e/qt/test_launch_live.py` | Qt Assistant, Linguist, Designer | Starting and ending an application: which of two agents loads, what it may lack, its Qt found through a variable, a script that starts it, quitting and what it saves then, crashes, idle beside other work, a menu another program closes |
+| `tests/e2e/qt/test_launch_live.py` | Qt Assistant, Linguist, Designer | Starting and ending an application: which of two agents loads, what it may lack, its Qt found through a variable, a script that starts it, one that something else started and `connect()`, quitting and what it saves then, crashes, idle beside other work, a menu another program closes |
 | `tests/e2e/qt/test_check_live.py` | Qt Assistant, Qt Designer | Ticking a row and a group box where the tick box is, three states, what is switched off, and two clicks that must not become a double click |
 | `tests/e2e/qt/test_drag_live.py` | Qt Designer | Real drag and drop, by the agent's mouse alone: between lists, with a held key, called off, refused, by hand, a client that goes away in the middle |
-| `tests/e2e/qt/test_menus_live.py` | Qt Assistant, Linguist, Designer | What a menu path may click, how one entry stands, a menu behind a dialog; clicks that went astray in a submenu, with another menu open, or in a list that lies over its combo box; menus on Wayland itself |
+| `tests/e2e/qt/test_menus_live.py` | Qt Assistant, Linguist, Designer | What a menu path may click, how one entry stands, a menu behind a dialog; clicks that went astray in a submenu, with another menu open, or in a list that lies over its combo box; a menu walked while the mouse moves; menus on Wayland itself |
 | `tests/e2e/qt/test_rows_live.py` | Qt Assistant, Linguist, Designer | Rows and cells: gone, moved by a filter or a sort, rewritten in place, hidden columns, a cell wider than its view, a row just below the edge, pictures, widgets in a row, a drag from one row to another; a view that shows one branch of its model, a search that has to end, reading that changes nothing |
 | `tests/e2e/qt/test_selectors_live.py` | Qt Assistant | Every selector rule, operator, pseudo-class, strictness, scoped chaining |
 | `tests/e2e/qt/test_qml_live.py` | qmleasing | The Quick tree, `Window.kind`, rootless searches across both trees, keys and screenshots at Quick items, the mouse refused there |
@@ -150,8 +153,9 @@ There is deliberately **no purpose-built sample application**, and there should 
 toy agrees with whatever the driver happens to do: three bugs that made LiberaQT unusable on real
 software sat behind a green sample suite (`sync.wait_idle`, namespaced class names, objectNames
 that are not identifiers). Every suite here drives software written with no knowledge of this
-project, and that keeps paying. `tests/e2e/qt/form.ui` is no exception: it holds a few of Qt's own
-widgets that no program of Qt's shows, such as a box with three states, and Designer previews it.
+project, and that keeps paying. `form.ui` and `fields.ui` in `tests/e2e/qt/` are no exception: they
+hold a few of Qt's own widgets that no program of Qt's shows, such as a box with three states or a
+password field, and Designer previews them.
 
 **Two ABIs matter, not one.** Assistant is Qt 6.7 / MinGW / x86_64 and ships inside the Qt the
 agent is built from. Libero is Qt 5.15 / MSVC / **x86**, from a vendor who has never heard of
@@ -170,17 +174,15 @@ Linguist, qdbusviewer, qmleasing) is at `b51cfa0:integration/`; take from it rat
 pip install -e ".[dev]"        # re-run after renaming or moving anything under src/
 
 # What CI runs, verbatim:
-ruff check src tests           # note: src tests, not agent/ (that is C++)
+ruff check .github src tests   # not agent/ (that is C++)
+mypy                           # src/liberaqt, which is typed (py.typed), and a user's typed test
 pytest tests/unit -q           # unit tests, no Qt needed
-# In a session, spell these `python -m ruff` / `python -m pytest`: .claude/settings.json
-# allowlists only that form, so the bare commands prompt every time.
+# In a session, spell these `python -m ruff`, `python -m mypy` and `python -m pytest`:
+# .claude/settings.json allowlists only that form, so the bare commands prompt every time.
 
 pytest tests/unit/test_selectors.py::test_parse_type_with_nth -v   # single test
 ruff format src tests
-
-# Not in CI, and not currently clean — a handful of pre-existing errors, mostly missing stubs.
-# Advisory only; do not read a red run as something you broke.
-mypy src/liberaqt
+python .github/scripts/release_notes.py v0.1.0   # the text of a release, or what it still lacks
 
 # The live suites. Not in CI. They skip when the application is missing.
 pytest tests/e2e/qt/test_actions_live.py tests/e2e/qt/test_selectors_live.py   # needs Qt's assistant
@@ -194,11 +196,11 @@ pytest tests/e2e/libero/test_libero_selectors.py                          # read
 pytest tests/e2e/libero/test_libero_synthesis.py                          # writes a project, ~85s
 
 # Or by category, once inside the live tree. Measured counts:
-pytest tests/e2e             # 367   everything live
-pytest tests/e2e/qt          # 242   Qt's own tools
+pytest tests/e2e             # 439   everything live
+pytest tests/e2e/qt          # 314   Qt's own tools
 pytest tests/e2e/libero      # 125   Libero SoC
 pytest tests/e2e -m "libero and not writes_disk"   # 94, the read-only Libero suite
-pytest tests/e2e -m "live and not slow"            # 365, all but the synthesis and cores runs
+pytest tests/e2e -m "live and not slow"            # 437, all but the synthesis and cores runs
 
 liberaqt doctor <exe>          # first thing to run against any new target
 liberaqt agents list           # installed agents: tag, revision, provenance
@@ -255,11 +257,12 @@ need Qt on `PATH`; it loads its own DLLs from its own directory.
 | `locator.py` | Lazy resolution, chaining, actions, auto-wait retry (by far the biggest module) |
 | `selectors.py` | Parse the selector mini-language into a JSON query |
 | `expect.py` | Retrying assertions with human-friendly failure text |
+| `_args.py` | What a caller passed, checked before anything is sent: a misspelt name is an error |
 | `waits.py` | `retry()` loop and `TimeoutPolicy` |
 | `mouse.py` / `keyboard.py` | Low-level input for interactions locators do not cover |
-| `spy.py` / `codegen.py` | Event recording → generated pytest file |
+| `spy.py` / `codegen.py` | Groundwork for the recorder, used by nothing yet |
 | `suggest.py` | What `inspect` and `Window.inspect()` print: selectors ranked per object, scoped beneath a unique ancestor before any position, uniqueness answered by the agent; object-map skeletons |
-| `cli.py` | `doctor`, `agents list\|install\|update\|kits\|build\|remove`, `inspect`, `record`, `docs`, `run` |
+| `cli.py` | `doctor`, `agents list\|install\|update\|kits\|build\|remove`, `inspect`, `docs`, `run`; `python -m liberaqt` is the same |
 | `pytest_plugin.py` | Fixtures, CLI options, `liberaqt.toml`, failure diagnostics |
 
 Design rules: synchronous API only; locators do no I/O until action time; **no Qt dependency in
@@ -289,7 +292,7 @@ the client** (that is what keeps `pytest tests/unit` runnable with no Qt at all)
 | `signal_waiter` | One-shot runtime-named signal connection behind `sync.wait_signal` |
 | `url_capture` | Records URLs the application opens: `QDesktopServices` everywhere, the Windows shell's `ShellExecute*` by patching import tables |
 | `screenshot` | `QWidget::grab` of a widget or widget window, `QQuickWindow::grabWindow` of a Quick window (an item is cut from it), PNG encode |
-| `recorder` | Global event filter feeding codegen |
+| `recorder` | Global event filter for the recorder; nothing starts it |
 | `idle_tracker` | "UI settled" heuristic: queue drained, by the application's own time |
 | `compat.h` | **Every** `#if QT_VERSION` in the agent. Header only, no `.cpp` |
 
@@ -329,10 +332,11 @@ Five rules for agent C++, each of which closed a bug that produced a wrong answe
   and `WidgetBackend` where that is; never keep a position. A row used to be its position, or the
   whole view once that was past the end, so clicks landed on other rows and reported success.
 * **Two commands own preconditions the generic actionability probe gets wrong.** `fill()` skips
-  the visibility probe (a field on a page not shown can be filled) and `InputSynth::setText`
-  enforces only not-read-only and not-disabled; `keyTarget` refuses a non-window widget that
-  cannot take focus, because native keys go to the window — typing at a `QStatusBar` once edited
-  an unrelated field and reported success.
+  the visibility probe (a field on a page not shown can be filled), and `InputSynth::setText`
+  refuses what a user could not have entered: a read-only or disabled field, a text too long for it
+  or against its validator or mask, and anything that is no field. `keyTarget` refuses a non-window
+  widget that cannot take focus, because native keys go to the window — typing at a `QStatusBar` once
+  edited an unrelated field and reported success.
 * **`headerData`'s default is the 1-based section number as an int**, never empty. Detect "no
   header" by that int type, not `isEmpty()`, or `to_records()` keys become `"1", "2"` while
   `cell(row, column)` stays 0-based.
@@ -346,8 +350,7 @@ the handler does — `registerCommand` answers immediately, `registerAsyncComman
 loop turn, `registerInputCommand` (every `input.*`) replies once its events drain — and never
 block or pump `processEvents` inside a handler: the reply is stranded the moment the application
 enters a nested loop of its own. Nothing in the repository exercises a handler, so drive it against
-a real application before believing it works. `docs/CONTRIBUTING.md`'s "conformance suite entry"
-and "test against the sample app" do not exist and should not be looked for.
+a real application before believing it works.
 
 ## Injection
 
@@ -359,7 +362,6 @@ QT_QPA_GENERIC_PLUGINS=<two keys per installed agent>,liberaqt   # e.g. liberaqt
 LIBERAQT_TOKEN=<per-launch random token>
 LIBERAQT_PORT=0                 # 0 => bind an ephemeral port
 LIBERAQT_PORT_DIR=<temp dir>    # each agent writes <pid>.port here; the launcher polls the dir
-LIBERAQT_RECORD=1               # only in recorder mode
 QT_ENABLE_HIGHDPI_SCALING=0     # unless it is set: Qt does not scale the application to the screen
 LD_LIBRARY_PATH=<app's Qt lib dir>   # Linux only, from ldd: see below
 QT_QPA_PLATFORM=xcb;wayland     # Linux only, on a Wayland desktop; offscreen with headless=True
@@ -404,21 +406,31 @@ diagnose an agent that never attaches.
   normally, because the agent says goodbye, and `ConnectionLostError` means a crash.
 
 Exercised: the live Qt suites on Windows with Qt 5.15, 6.5, 6.7 (LLVM's MinGW too), 6.8, 6.10 and
-6.13, on Linux with 5.15 and all of 6.5 to 6.13, on X11, offscreen and Wayland itself, there also
-with GNOME's and KDE's compositor; and at a scale of 150% on both systems.
+6.13, on Linux with 5.15 and all of 6.5 to 6.13, on X11, with and without a window manager,
+offscreen, and on Wayland itself; on the GNOME desktops of RHEL 9, Ubuntu 24.04 and Ubuntu 26.04 and
+with KDE's compositor; and at a scale of 150% on both systems.
 `docs/guide/linux.md` lists the distributions. Generic-plugin injection is the only mode that
-works: `docs/INJECTION.md`'s fallbacks are not implemented (`agent/injector_win/` and
-`agent/preload/` hold a README each), and `agent/src/embed.h` declares
-`liberaqt::startIfRequested` with no definition anywhere, so code linking against it fails.
+works: the fallbacks that `docs/INJECTION.md` describes are plans, with no source in the repository.
 
 **Distributing agents.** Each installed agent carries a `liberaqt-agent.json` manifest (revision,
 `source_hash`, Qt, plugin key, compiler, bitness, protocol); the source hash is what tells two
 `-dirty` builds apart, and the live suites name every installed agent whose hash is not the
 checkout's. The revision is fixed at **configure** time, so a
 bare `cmake --build` after new commits keeps the old one; `liberaqt agents build` reconfigures
-every time. A fix reaches other machines by release: pushing a `v*` tag runs CI's `publish` job,
-and everyone's `liberaqt agents update` picks it up. `agent-release` has the update states, the
-staged install and the release procedure.
+every time. A fix reaches other machines by release: pushing a `v*` tag runs CI's `publish` job, and
+**a client downloads the agents of its own release** (`agent_install.default_base_url`), so whoever
+upgrades the package gets them with `liberaqt agents update`. A launch with one of another release
+warns, and `liberaqt doctor` marks it. `agent-release` has the update states, the staged install and
+the release procedure.
+
+**`main` is the last final version and `dev` the work on the next one**, from 0.1.0 on. Work goes to
+`dev`; a release brings `main` to it with `git merge --ff-only dev`, and a correction made on `main`
+is merged back. Visitors and the plugin marketplace read `main`, so nothing unreleased goes there.
+**A tag with a hyphen (`v0.2.0-dev.1`, `v0.2.0-rc.1`) is a development version**: a pre-release on
+GitHub and PyPI that nobody gets unasked, and the published site stays. A final version (`v0.2.0`)
+moves all three, and CI refuses it until `docs/CHANGELOG.md` has its section with the day and every
+page that pins a version names it (`.github/scripts/release_notes.py`). What a user will notice goes
+into the changelog with the change itself.
 
 **The package on PyPI** follows the agents: once they are on the release, CI starts `release.yml`,
 which uploads the client. Its version is the tag's (`v0.1.0-dev.8` is `0.1.0.dev8`, read by
@@ -436,9 +448,16 @@ through, so Qt routes it as it routes a user's: hit-testing, grabs, popup dismis
 focus-on-click, modal blocking. `input_mode: "synthetic"` switches to `sendEvent` aimed at one
 widget, which also reaches targets a user could not. Load `input-model` before changing any of it.
 
+* **What a user could not do is refused, and what is misspelt is an error.** A modal dialog keeps
+  clicks, keys and `close()` from the windows behind it (`WidgetBackend::modalProblem`), a key for a
+  row goes only to the current one, and `_args.py` checks every button, modifier, mode and event name.
+  Each of these once reported success.
 * **A press activates an inactive window first**, or window-context shortcuts match nothing.
 * **Keys are aimed at a window**, because `QApplication::focusWidget()` is null whenever the
   application is not in the foreground. Assert on where typing lands, never on `hasFocus()`.
+* **A text belongs to the window it was aimed at** (`KeyAim` in `input_synth.cpp`). In it, the text
+  follows the focus, so `"bob<Tab>secret"` fills two fields; once a key in it closes that window, the
+  rest is typed nowhere, where it used to go into the window behind.
 * **Every `input.*` command is asynchronous** and replies once its events drain.
 * **Positions go to Qt in the platform's pixels**, which `PlatformPosition` in `compat.h` makes of
   Qt's own. In an application that Qt scales, every click went astray and reported success. A launch
@@ -452,18 +471,19 @@ widget, which also reaches targets a user could not. Load `input-model` before c
 * **A click of a menu walk counts when it arrives in its popup** (`ClickWatch`), not when it is sent:
   Qt closes every menu when another program comes to the front, and since 6.8 loses clicks in submenus
   by itself. The walk then begins again, since no click before the last activates anything. It first
-  closes any popup that is open, and never clicks twice at one place, which Qt takes for a double click.
+  closes any popup that is open, never clicks twice at one place, which Qt takes for a double click, and
+  keeps the real mouse's moves from the application, because a menu follows those too.
 * **One command is one click**: two `click()`s never make a double click, because `MouseClock` stamps
   each command's press as if that interval had passed. `check()` clicks where the tick box is, only
   when the state differs, and raises when it did not follow.
 * **The keyboard and mouse hold state between commands** (`Held` in `input_synth.cpp`): a held
   modifier applies to later events, `mouse.down()`/`up()` act where the pointer last was, and all
-  of it is released when the client disconnects.
+  of it is released when the client disconnects, and by the pytest plugin after each test.
 * **A real drag is the agent's own to carry out**, because the platform's follows the real mouse:
   on Windows it stopped the application until somebody moved that.
 * **Looking a row up and reading it change nothing.** Input scrolls to it and opens its branch, and so
   does asking for its place or its picture.
-* **`fill()` writes, it does not type**: no user-edit signal, and it refuses a read-only widget.
+* **`fill()` writes, it does not type**: no user-edit signal, and it refuses what nobody could type.
 * `Locator.type` and `Keyboard.type` share one chord splitter (`"abc<Ctrl+A>xyz"`), and every
   input action takes a per-call `mode=`.
 
@@ -547,8 +567,14 @@ Grammar in `docs/SELECTORS.md`; `selector-engine` has the depth and the bug behi
   `has_not` were each once parsed by the client and silently dropped by the agent. The hello
   banner's `selectors` list says what it evaluates (`has`, `parent`, `has_not`, `focused`), and
   the client refuses `has_not` to an agent that does not list it.
-* **Chaining off a narrowed locator scopes to it**, and a locator that is already one object (an
-  `.all()` element, a row, a cell, a `parent()` result, a `Window`) answers about itself.
+* **Chaining off a narrowed locator scopes to it**, however many steps follow, and a locator that is
+  already one object (an `.all()` element, a `parent()` result, a `Window`) answers about itself.
+* **A row, an item and a cell are locators like any other**: looked up at each use, waited for, and
+  strict, as are tabs, options and menu entries of one name. An element of `.all()` is one row.
+* **Visible is what shows** (`WidgetBackend::isShown`), in `:visible`, `is_visible` and
+  `to_be_visible()` alike: not what is behind another tab or dock or pushed shut, but what is only
+  scrolled away or covered. **A text is what the user reads**: a field's is its content and never its
+  hint, a caption's is without the mnemonic. `loc["visible"]` and `loc["text"]` are Qt's own.
 
 ## Coding style
 
@@ -557,7 +583,7 @@ Grammar in `docs/SELECTORS.md`; `selector-engine` has the depth and the bug behi
   class. Tests and examples are exempt from the missing-docstring rules.
 * Indented code samples in docstrings need a Google section header (`Example:` + `::`), or D208
   strips the indentation and silently corrupts them.
-* Python 3.11 is the minimum, and CI runs 3.11, 3.12 and 3.14. Every module carries
+* Python 3.11 is the minimum, and CI runs 3.11, 3.12 and 3.14, on Windows 3.12. Every module carries
   `from __future__ import annotations`; a runtime alias naming a class by string, like
   `SelectorLike`, must keep `Union`, because `type | "name"` raises `TypeError`.
 * A fixture *error* escapes an `xfail` marker; only call-phase failures are covered. Fixtures for
@@ -638,16 +664,18 @@ already is, at the right altitude.
 | `docs/SELECTORS.md` | Selector grammar, matching rules, object maps |
 | `docs/API.md` | Python API design philosophy |
 | `docs/INJECTION.md` | Injection trade-offs and fallbacks |
-| `docs/ROADMAP.md` | Milestones, sizing, risk register |
-| `docs/OPEN_QUESTIONS.md` | Unresolved design decisions |
-| `docs/CONTRIBUTING.md` | Repo layout and house rules |
+| `docs/CHANGELOG.md` | What each version changed for users; the text of its GitHub release |
+| `docs/ROADMAP.md` | What comes next, what 1.0 will mean, what could go wrong |
+| `docs/OPEN_QUESTIONS.md` | Decisions with their reasons, and the questions still open |
+| `docs/SECURITY.md` | What the agent lets a program do, and how to report a weakness |
+| `docs/CONTRIBUTING.md` | Repo layout, house rules, making a release |
 | `docs/troubleshooting.md` | Symptom → cause, for the failures that look like nothing |
 
 `docs/` is also the mkdocs source (`mkdocs.yml`): `index.md`, `getting-started/`, `guide/` and
 `reference/` are the user-facing half, and the table above is the reference half. **Both ship
 inside the wheel** (`force-include` puts them at `liberaqt/_docs/`), so anything written into
-`docs/` reaches users, and each release publishes the site at <https://sargis2000.github.io/LiberaQt/>
-(`.github/workflows/docs.yml`). `tests/e2e/qt/test_docs_examples.py` runs the code in
+`docs/` reaches users, and each final release publishes the site at
+<https://sargis2000.github.io/LiberaQt/> (`.github/workflows/docs.yml`). `tests/e2e/qt/test_docs_examples.py` runs the code in
 `docs/getting-started/first-test.md` as a test, and `mkdocstrings` renders `reference/api.md` from
 the docstrings in `src/` — the other reason the docstring rules above are enforced. A docs build
 erases its destination, so load `docs-site` before touching the `liberaqt docs` command, the

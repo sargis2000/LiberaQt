@@ -5,7 +5,7 @@ page objects in `libero_ui.py`. They are **recorded here rather than worked arou
 classifies the core and moves on, and each entry waits for review.
 
 Measured on Libero SoC 2026.1 (Qt 5.15, MSVC, 32-bit), part `M2S005-1TQ144`, with a license that
-carries the base features only (`ACTEL_BASESOC`, `ACTEL_CC_BASEIP` in `C:\FlexLM\License.dat`).
+carries the base features only.
 
 Status values: **open** (not reviewed yet), **license** (a limit of this machine's license, not a
 defect), **not a defect**, **reported** (sent to Microchip).

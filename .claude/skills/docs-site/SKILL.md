@@ -13,10 +13,10 @@ pinned by `tests/unit/test_docs_command.py`.
 
 ## The command
 
-`liberaqt docs` serves the site locally and `liberaqt docs build` builds it (`--build` is the older
-spelling, kept working). It uses mkdocs when the `docs` extra is installed, or else serves the last
-built site over `http.server`. It prints the real address, which is under the `site_url` path
-rather than the root, and which copy of the sources it is using.
+`liberaqt docs` serves the site locally and `liberaqt docs build` builds it. It uses mkdocs when the
+`docs` extra is installed, or else serves the last built site over `http.server`. It prints the real
+address, which is under the `site_url` path rather than the root, and which copy of the sources it
+is using.
 
 `site/` is a local build and is gitignored. So the fallback to "the last built site" exists only on
 a machine that has built one; on a fresh clone the command needs `pip install -e ".[docs]"`.
@@ -73,9 +73,10 @@ python -m build && python .github/scripts/check_dist.py
 deployed by `.github/workflows/docs.yml`. There is no `gh-pages` branch, so `mkdocs gh-deploy`
 publishes nothing and leaves a stray branch behind.
 
-- **A release publishes its own documentation.** The last job of a `v*` tag's CI run (`docs` in
+- **A final release publishes its own documentation.** The last job of its tag's CI run (`docs` in
   `ci.yml`) starts `docs.yml` with that tag. A tag whose CI failed therefore changes nothing, and
-  the site never describes something nobody can install.
+  the site never describes something nobody can install. A development version (a tag with a hyphen)
+  leaves the site as it is, since `pip install liberaqt` does not install one.
 - **The workflow runs on `main` and checks the tag out.** The `github-pages` environment lets only
   `main` deploy, so a deployment from the tag's own run would be refused. Starting it with
   `gh workflow run` works because `workflow_dispatch` is one of the two events a workflow's own
@@ -83,16 +84,21 @@ publishes nothing and leaves a stray branch behind.
 - **To publish a correction between releases**, run the workflow by hand: Actions, Docs, "Run
   workflow", with a tag, a branch or a commit. A push to `main` that changes `docs.yml` itself
   publishes `main`, so that a change to it is tried at once.
-- The pages pin the release to install by hand: four places in `docs/guide/ci.md`, and one pin and
-  one sample output in `docs/getting-started/install.md`. Move them in the commit that will be
-  tagged. `tests/unit/test_packaging.py` fails when the pins disagree, and `verify-release` checks
-  the published page for the tag.
+- The pages name the version to install by hand: `docs/guide/ci.md`,
+  `docs/getting-started/install.md` and the plugin's `setup` skill. Move them in the commit that
+  will be tagged. `tests/unit/test_packaging.py` fails when they disagree, and
+  `.github/scripts/release_notes.py` refuses a final tag while a page still names another version.
+- `docs/CHANGELOG.md` is a page of the site and the text of each GitHub release at once, so a link in
+  it is a whole address: one relative to the page leads nowhere on GitHub.
 
 ## Pages that are code
 
 - `tests/e2e/qt/test_docs_examples.py` runs the code in `docs/getting-started/first-test.md` as a
   test against Qt Assistant, so editing that page can break a suite. That is deliberate: it is how
   the tutorial is kept from rotting. Run it after editing the page.
+- **A docstring names things in plain code**, ``` ``click()`` ``` or ``` ``Window.title`` ```.
+  mkdocstrings shows a role of Sphinx's as raw text, and 215 of them once made the API page hard to
+  read; `tests/unit/test_api_shape.py` keeps them out.
 - `mkdocstrings` renders `docs/reference/api.md` from the docstrings in `src/`. That is the other
   reason the Google-docstring rules in CLAUDE.md's Coding style are enforced rather than advisory:
   an indented sample without an `Example:` header is corrupted on the published page.

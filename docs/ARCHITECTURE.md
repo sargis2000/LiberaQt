@@ -4,10 +4,9 @@
 A driver process in Python talks to an agent loaded inside the application under test, and the
 thing it addresses is the application's live `QObject` tree.
 
-Target Qt versions for v0: **Qt 5.15** and **Qt 6.5 and later**. Target platforms: **Windows** and
-**Linux**.
-Both **QWidget** and **QML / Qt Quick** are in scope from day one; Qt Quick discovery, keys and
-screenshots work, and mouse input at Qt Quick does not yet.
+It supports **Qt 5.15** and **Qt 6.5 and later**, on **Windows** and **Linux**. **QWidget**
+applications are covered in full. In **QML / Qt Quick**, discovery, keys and screenshots work, and
+the mouse does not yet.
 
 ---
 
@@ -24,7 +23,6 @@ screenshots work, and mouse input at Qt Quick does not yet.
 |                              |  events |   |  * Selector engine             | |
 |                              |         |   |  * Input synthesis             | |
 |                              |         |   |  * Widget + Quick backends     | |
-|                              |         |   |  * Recorder (event filter)     | |
 |                              |         |   +--------------------------------+ |
 +------------------------------+         +--------------------------------------+
 ```
@@ -32,7 +30,7 @@ screenshots work, and mouse input at Qt Quick does not yet.
 Three components:
 
 1. **`liberaqt` (Python package)** — what users `pip install`. Public API, selector parsing,
-   auto-waiting, assertions, process launching, pytest plugin, recorder/codegen, CLI.
+   auto-waiting, assertions, process launching, pytest plugin, CLI.
 2. **`liberaqt-agent` (C++ Qt library)** — loaded inside the AUT. It is the only piece that
    touches Qt internals. Compiled once per (Qt version, platform, compiler ABI) combination and
    shipped as a downloadable binary.
@@ -62,15 +60,15 @@ slots. The only way to reach them is from inside the process, which is what the 
 | `protocol.py` | Command name constants, payload helpers, protocol version check. |
 | `launcher.py` | Spawns the AUT with the correct injection environment; handshake, stdout/stderr capture, teardown. |
 | `agent_registry.py` | Resolves which prebuilt agent binary matches the AUT Qt version/platform/ABI. |
-| `application.py` | `Application` handle: windows, screenshots, close, logs, `evaluate()`. |
+| `application.py` | `Application` handle: windows, screenshots, close, logs. |
 | `window.py` | Window handle: geometry, activate, close, root locator. |
 | `selectors.py` | Parses the selector mini-language into a JSON query object. |
 | `locator.py` | Lazy `Locator`: chaining, `.nth()`, `.filter()`, actions, property access. All actions auto-wait. |
 | `expect.py` | Retrying assertions (`expect(loc).to_be_visible()`). |
 | `waits.py` | Retry engine, timeout policy, `wait_for_idle()`. |
 | `mouse.py` / `keyboard.py` | Low-level input for cases where locator actions are not enough. |
-| `spy.py` / `codegen.py` | Recorder client + Python source generation. |
-| `cli.py` | `liberaqt doctor / inspect / record / agents`. |
+| `suggest.py` | What `liberaqt inspect` prints: selectors ranked for each object, each one checked by the agent. |
+| `cli.py` | `liberaqt doctor / agents / inspect / docs / run`. |
 | `pytest_plugin.py` | Fixtures, screenshot-on-failure, `--liberaqt-*` options. |
 
 Design rules for the client:
@@ -98,7 +96,6 @@ Design rules for the client:
 | `quick_backend` | Qt Quick specifics: `QQuickItem` tree, keyboard focus and key delivery, grabbing a window and cropping an item from it, attached properties, QML ids, JS evaluation. Mouse input at Qt Quick is not delivered yet. |
 | `input_synth` | Mouse/key/touch/wheel synthesis, drag and drop, IME text input. |
 | `screenshot` | `QWidget::grab`, `QQuickWindow::grabWindow`, item-level crops, PNG encode. |
-| `recorder` | Global event filter that streams semantic user actions to the client for codegen. |
 | `idle_tracker` | Heuristic "UI is settled" signal: the event loop keeps up (a timer's tick arrives on time, by the application's own time) for `quiet_ms`, then one more turn. Animation and network checks are hooks that report nothing yet. |
 
 **Threading rule:** the agent has no thread of its own. The socket, the dispatcher and every
@@ -182,16 +179,10 @@ candidates ("found 3 QPushButton, none with text 'OK'; closest was 'Ok'").
 
 ---
 
-## 6. Recording
+## 6. Recording a test
 
-`liberaqt record ./app` launches the AUT with the agent in recorder mode. The agent installs an
-application-level event filter, converts raw events into semantic actions (click on the widget that
-actually handled it, text committed on focus-out, item-view row selected), computes the most robust
-selector for the target, and streams them. The Python side renders a runnable pytest file.
-
-Selector ranking during recording: `objectName` > accessible name > unique type+text >
-type + index within a named ancestor. Anything that resolves to a position-only match is emitted
-with a `# TODO: brittle selector` comment.
+Not in this version. Parts of it exist on both sides (`spy.py`, `codegen.py` and the agent's
+`recorder`), and nothing uses them. The [roadmap](ROADMAP.md) says what is missing.
 
 ---
 
@@ -199,9 +190,9 @@ with a `# TODO: brittle selector` comment.
 
 * `pip install liberaqt` -> pure-Python client + CLI, no agent binaries.
 * `liberaqt agents install <exe>` -> reads the Qt version, architecture and compiler from the
-  application and downloads the matching prebuilt agent from GitHub Releases into a user cache
-  dir; `--tag <tag>` names one outright.
-* Optional platform wheels (`liberaqt-agent-qt67-manylinux`, `-win64`) for air-gapped CI.
+  application and downloads the matching prebuilt agent, of the client's own release, from GitHub
+  into a user cache dir; `--tag <tag>` names one outright, and `--from <file>` takes it from a
+  file, for a machine without a network.
 * Building the agent from source is one CMake invocation against any Qt install; documented for
   users whose Qt build has a custom ABI.
 
@@ -211,10 +202,10 @@ that stops legal review even when the answer is no).
 
 ---
 
-## 8. Non-goals for v0
+## 8. Non-goals
 
 * Languages other than Python.
 * Mobile (Android/iOS) and embedded targets.
-* Qt versions other than 5.15 and 6.7.
+* Qt versions before 5.15.
 * Image/OCR-based matching (deliberately deferred — object-based matching first).
 * Remote/distributed execution grid.

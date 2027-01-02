@@ -1,14 +1,17 @@
 """Retry engine and assertion behaviour, exercised with fake locators."""
 
+import re
 import time
 
 import pytest
 
 from liberaqt.errors import (
     ConnectionLostError,
+    InvalidArgumentError,
     LiberaQtError,
     ObjectNotFoundError,
     StaleObjectError,
+    UnsupportedOperationError,
 )
 from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.expect import _root_cause, expect
@@ -274,7 +277,9 @@ class OneLabel:
             return self.info
         if cmd == "object.get_property":
             known = params["name"] in self.info
-            return {"value": self.info.get(params["name"]), "exists": known}
+            hidden = self.info.get("secret") and params["name"] == "text"
+            return {"value": self.info.get(params["name"]), "exists": known,
+                    **({"secret": True} if hidden else {})}
         if cmd == "object.list_properties":
             return {"properties": [{"name": name} for name in self.info]}
         raise AssertionError(f"unexpected command {cmd}")
@@ -334,6 +339,13 @@ def test_a_crashed_application_fails_every_assertion_at_once(name, negated):
     assert len(session.calls) == 1, "it asked a dead application again"
 
 
+def test_a_property_that_is_not_there_is_an_error_and_not_nothing():
+    """``assert not box["chekced"]`` passed on every box, because a misspelt name read as None."""
+    label = OneLabel().locator("QLabel#there")
+    with pytest.raises(UnsupportedOperationError, match="has no property 'enbled'.*'enabled'"):
+        label["enbled"]
+
+
 def test_what_is_not_there_is_hidden_and_absent():
     """The assertions that are about its being there take an absent object for an answer."""
     missing = expect(OneLabel().locator("QLabel#statsu"))
@@ -365,7 +377,6 @@ def test_an_assertion_about_a_state_the_object_lacks_fails_both_ways():
             sense.to_be_checked(False)
         with pytest.raises(AssertionError, match="no value"):
             sense.to_have_value(5)
-    label.to_have_value(None)
 
     # A layout, say: Qt has no such property for it, so the agent sends null.
     neither = expect(OneLabel({"visible": None, "enabled": None}).locator("QLabel#there"))
@@ -399,6 +410,124 @@ def test_a_misspelt_property_fails_both_ways_and_is_named():
     label.to_have_property("enabled", True)
     label.not_.to_have_property("enabled", False)
     label.to_have_property("enbled", None)          # the way to say that it is not set
+
+
+# ------------------------------------------------------- texts, compared as each is read
+
+
+def _passes(assertion, *arguments):
+    """Whether an assertion holds, which its negation has to agree with."""
+    outcomes = []
+    for sense in (assertion.__self__, assertion.__self__.not_):
+        try:
+            getattr(sense, assertion.__name__)(*arguments)
+        except AssertionError:
+            outcomes.append(False)
+        else:
+            outcomes.append(True)
+    assert outcomes[0] is not outcomes[1], "an assertion and its negation both held, or neither"
+    return outcomes[0]
+
+
+@pytest.mark.parametrize("field, holds, expected, passes", [
+    (False, "Log  in\n now", "Log in now", True),       # a caption, however it is broken
+    (False, " Log in ", "Log in", True),
+    (True, "a  b", "a b", False),                       # what somebody typed is what counts
+    (True, "a  b", "a  b", True),
+    (True, " a", "a", False),
+    (True, "one\ntwo", "one\ntwo", True),
+    (True, "one\ntwo", "one two", False),
+    (False, "Drag & Drop", "Drag & Drop", True),
+    (False, "Drag & Drop", "Drag  Drop", False),        # an & was once dropped on both sides
+    (False, "R&D", "RD", False),
+    (True, "", "", True),
+])
+def test_a_field_is_compared_as_it_is_and_a_caption_as_it_reads(field, holds, expected, passes):
+    thing = expect(OneLabel({"text": holds, "field": field}).locator("QLabel#there"))
+    assert _passes(thing.to_have_text, expected) is passes
+
+
+@pytest.mark.parametrize("field, holds, part, passes", [
+    (False, "Log  in now", "in now", True),
+    (True, "a  b", "a b", False),
+    (True, "a  b", "  ", True),                         # two spaces are there to be found
+    (False, "Ready", " ", False),                       # and say nothing about a caption
+    (False, "Not ready", "  ", False),
+    (False, "Drag & Drop", "&", True),
+    (False, "Drag Drop", "&", False),
+])
+def test_a_part_of_a_text_is_looked_for_in_the_same_way(field, holds, part, passes):
+    thing = expect(OneLabel({"text": holds, "field": field}).locator("QLabel#there"))
+    assert _passes(thing.to_contain_text, part) is passes
+
+
+def test_a_pattern_may_be_compiled_and_is_not_changed():
+    field = expect(OneLabel({"text": "one\nTwo", "field": True}).locator("QLabel#there"))
+    field.to_match_text(r"e\nT")
+    field.to_match_text(re.compile("two", re.IGNORECASE))
+    field.not_.to_match_text("^Two")                    # only (?m) makes ^ match at every line
+    field.to_match_text("(?m)^Two$")
+    with pytest.raises(AssertionError, match="expected: 'three'"):
+        field.to_match_text(re.compile("three"))
+
+
+#: Arguments that cannot be what the assertion means, whatever the object is like.
+WRONG_TYPES = {
+    "to_have_text": (None, 9, ["Ready"]),
+    "to_contain_text": (None, 9),
+    "to_match_text": (None, 9),
+    "to_have_value": (None,),
+    "to_have_count": ("3", True, None, 1.5),
+    "to_be_checked": ("no", 0, None),
+}
+
+
+@pytest.mark.parametrize("name, argument", [
+    (name, argument) for name, given in WRONG_TYPES.items() for argument in given])
+@pytest.mark.parametrize("negated", [False, True])
+def test_an_argument_of_the_wrong_type_is_a_mistake_and_no_verdict(name, argument, negated):
+    """``to_have_text(None)`` passed on an empty label, and ``not_.to_have_text(9)`` on every one.
+
+    ``to_have_value(None)`` passed on whatever has no value, and ``to_be_checked("no")`` asserted
+    the opposite of what it says.
+    """
+    session = OneLabel({"text": "", "checked": True, "value": 9})
+    checks = expect(session.locator("QLabel#there"))
+    with pytest.raises(TypeError, match=re.escape(f"not {argument!r}")):
+        getattr(checks.not_ if negated else checks, name)(argument)
+    assert not session.calls, "it is wrong before anything is asked"
+
+
+@pytest.mark.parametrize("name", ["to_contain_text", "to_match_text"])
+def test_an_empty_text_is_contained_in_every_one(name):
+    checks = expect(OneLabel().locator("QLabel#there"))
+    for sense in (checks, checks.not_):
+        with pytest.raises(InvalidArgumentError, match="everything contains"):
+            getattr(sense, name)("")
+
+
+def test_what_a_password_field_holds_is_in_no_message():
+    """Reports of a test run are shown around: CI prints them, and a trace is uploaded."""
+    session = OneLabel({"text": "hunter2", "field": True, "secret": True})
+    field = expect(session.locator("QLabel#there"))
+    field.to_have_text("hunter2")
+    failing = [
+        lambda: field.to_have_text("hunter3"),
+        lambda: field.to_contain_text("unter3"),
+        lambda: field.to_match_text("unter3$"),
+        lambda: field.not_.to_have_text("hunter2"),
+        lambda: field.to_have_property("text", "hunter3"),
+        lambda: field.not_.to_have_property("text", "hunter2"),
+    ]
+    for assertion in failing:
+        with pytest.raises(AssertionError) as excinfo:
+            assertion()
+        message = str(excinfo.value)
+        assert "unter" not in message, message
+        assert message.count("<the text of a password field, not shown>") == 2, message
+
+
+# ------------------------------------------------------- one look at a time
 
 
 @pytest.mark.parametrize("name", ["to_be_visible", "to_be_enabled", "to_be_checked"])

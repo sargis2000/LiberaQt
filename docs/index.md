@@ -31,7 +31,7 @@ through Qt's own generic-plugin mechanism, and exposes the live `QObject` tree o
 JSON socket:
 
 ```
-pytest / script (Python) ──JSON over TCP──► liberaqt agent (C++ Qt plugin) ──► QObject tree
+your test (Python) ──JSON over TCP──► agent (C++ Qt plugin) ──► QObject tree
 ```
 
 That has three consequences worth understanding before you write a test:
@@ -60,15 +60,9 @@ your afternoon rather than its own.
 | QML **keys and screenshots** — typing at a `QQuickItem`, grabbing a Quick window or item | Working |
 | QML **mouse** — clicking, hovering, dragging at a `QQuickItem` | Not implemented; raises `UnsupportedOperationError` — see [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not) |
 | A Qt Quick scene inside a `QQuickWidget` | Not reached; the `QQuickWidget` itself can be found and screenshotted — see [Troubleshooting](troubleshooting.md#qml-discovery-keys-and-screenshots-work-the-mouse-does-not) |
-| `quick.evaluate` and the other `quick.*` commands | Not implemented |
-| The recorder (`liberaqt record`) | Not wired up; fails immediately |
+| Recording a test while you use the application | Not in this version |
 
-Ask the agent rather than trusting this table, which is a snapshot:
-
-```python
-app.capabilities["commands"]        # every command this agent registered
-app.supports("quick.evaluate")      # False on a current build
-```
+[The changelog](CHANGELOG.md) says what each version brought.
 
 ## Where to go next
 

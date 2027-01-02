@@ -9,15 +9,16 @@
 
 #include "dispatcher.h"
 #include "object_registry.h"
+#include "widget_backend.h"
 
-#include <QApplication>
 #include <QCheckBox>
-#include <QWidget>
-#include <QGuiApplication>
+#include <QLabel>
 #include <QMetaObject>
-#include <QMetaProperty>
+#include <QTextDocument>
+#include <QTextDocumentFragment>
 #include <QVariant>
-#include <QWindow>
+
+#include <initializer_list>
 
 #ifdef LIBERAQT_HAVE_QUICK
 #  include "quick_backend.h"
@@ -86,19 +87,74 @@ SelectorEngine::SelectorEngine(ObjectRegistry &registry)
 {
 }
 
+namespace {
+
+bool isOneOf(const QObject *object, std::initializer_list<const char *> types)
+{
+    return std::any_of(types.begin(), types.end(),
+                       [object](const char *type) { return object->inherits(type); });
+}
+
+// Whether Qt takes an '&' in an object's caption for the mark of an accelerator.
+bool hasMnemonics(const QObject *object)
+{
+    if (const auto *label = qobject_cast<const QLabel *>(object))
+        return label->buddy();
+    return isOneOf(object, {"QAbstractButton", "QAction", "QMenu", "QGroupBox", "QDockWidget",
+                            "QQuickAbstractButton", "QQuickAction", "QQuickMenu"});
+}
+
+// What a label shows. Its text may be the source of that, with the markup in it.
+QString labelText(const QLabel *label)
+{
+    const QString text = label->text();
+    const Qt::TextFormat format = label->textFormat();
+    if (format == Qt::RichText || (format == Qt::AutoText && Qt::mightBeRichText(text)))
+        return QTextDocumentFragment::fromHtml(text).toPlainText();
+    return text;
+}
+
+} // namespace
+
+bool SelectorEngine::isField(const QObject *object)
+{
+    return isOneOf(object, {"QLineEdit", "QAbstractSpinBox", "QTextEdit", "QPlainTextEdit",
+                            "QComboBox", "QKeySequenceEdit", "QQuickTextInput", "QQuickTextEdit",
+                            "QQuickComboBox"});
+}
+
+QString SelectorEngine::withoutMnemonics(const QString &caption)
+{
+    QString shown;
+    shown.reserve(caption.size());
+    for (int i = 0; i < caption.size(); ++i) {
+        if (caption.at(i) == QLatin1Char('&') && ++i == caption.size())
+            break;
+        shown.append(caption.at(i));
+    }
+    return shown;
+}
+
 QString SelectorEngine::displayText(const QObject *object)
 {
-    static const char *keys[] = {"text", "title", "windowTitle", "plainText", "currentText",
-                                 "displayText", "placeholderText"};
-    for (const char *key : keys) {
-        const QVariant value = object->property(key);
-        if (value.isValid() && value.canConvert<QString>()) {
-            QString text = value.toString();
-            if (!text.isEmpty()) {
-                text.remove(QLatin1Char('&'));
-                return text.simplified();
-            }
+    if (isField(object)) {
+        for (const char *key : {"text", "plainText", "displayText", "currentText", "keySequence"}) {
+            const QVariant value = object->property(key);
+            if (value.isValid())
+                return value.toString();
         }
+        return {};
+    }
+    const auto *label = qobject_cast<const QLabel *>(object);
+    for (const char *key : {"text", "title", "windowTitle", "plainText", "currentText",
+                            "displayText"}) {
+        const QVariant value = object->property(key);
+        if (!value.isValid() || !value.canConvert<QString>())
+            continue;
+        const QString text = label && qstrcmp(key, "text") == 0 ? labelText(label)
+                                                                : value.toString();
+        if (!text.isEmpty())
+            return (hasMnemonics(object) ? withoutMnemonics(text) : text).simplified();
     }
     return {};
 }
@@ -131,10 +187,23 @@ bool SelectorEngine::matchesType(const QObject *object, const Step &step)
 QString SelectorEngine::attrValue(const QObject *object, const QString &key)
 {
     if (key == QLatin1String("text"))
-        return displayText(object);
+        return displayText(object).simplified();
     if (key == QLatin1String("objectName"))
         return object->objectName();
-    return object->property(key.toUtf8().constData()).toString();
+    const QVariant value = object->property(key.toUtf8().constData());
+    if (!value.isValid())
+        return {};
+    // These two agree with the states of the same name. A dock behind another tab is visible to Qt,
+    // so it was neither :visible nor [visible='false'], and a box with a dash was [checked='true'].
+    if (key == QLatin1String("visible"))
+        return QVariant(WidgetBackend::isShown(object)).toString();
+    if (key == QLatin1String("checked")) {
+        const auto state = checkState(object);
+        if (!state || *state == Qt::PartiallyChecked)
+            return {};
+        return QVariant(*state == Qt::Checked).toString();
+    }
+    return value.toString();
 }
 
 bool SelectorEngine::matchesAttr(const QObject *object, const Attr &attr)
@@ -179,6 +248,8 @@ bool SelectorEngine::matchesState(const QObject *object, const QString &state)
 {
     if (state == QLatin1String("checked"))
         return checkState(object) == Qt::Checked;
+    if (state == QLatin1String("visible"))
+        return WidgetBackend::isShown(object);
 
     // Every other state reads the property of the same name -- except :focused, which no Qt class
     // names that way: a widget calls it "focus", a Quick item "activeFocus" (its own "focus" is
@@ -223,35 +294,13 @@ bool SelectorEngine::matchesStep(const QObject *object, const Step &step)
 QList<QObject *> SelectorEngine::rootObjects() const
 {
     QList<QObject *> roots;
-
-    // Top-level widgets first, and this is the part that used to be missing entirely. A QWidget
-    // is not a QObject child of its backing QWindow, so enumerating windows alone reaches no
-    // widget at all: a rootless search in a widget application found zero QPushButtons in an
-    // application full of them, silently.
-    const auto widgets = QApplication::topLevelWidgets();
-    QSet<QWindow *> widgetWindows;
-    for (QWidget *widget : widgets) {
-        if (QWindow *backing = widget->windowHandle())
-            widgetWindows.insert(backing);
-        // Only genuine roots. topLevelWidgets() means "is a window", not "has no owner": a
-        // dialog, a menu and a popup are all windows *and* QObject children of the widget that
-        // owns them, so they are already reached by walking that owner. Adding them here as
-        // well walks their subtrees a second time -- measured on qmleasing as 168 widgets
-        // reported where only 150 exist.
-        if (widget->parent())
-            continue;
-        roots.append(widget);
-    }
-
-    const auto windows = QGuiApplication::topLevelWindows();
-    for (QWindow *window : windows) {
-        // Skip the backing window of a widget, which is walked through the widget, or its
-        // subtree is walked twice and every match inside it reported twice. Asked by pointer:
-        // this used QWidget::find(window->winId()), and winId() creates a native window for one
-        // that has none. A QQuickWidget's scene lives in a QQuickWindow Qt never creates one
-        // for, and every rootless search gave it one (measured on Qt's quickwidget example: a
-        // hidden Qt673QWindowOwnDCIcon window appeared).
-        if (widgetWindows.contains(window))
+    const QList<QObject *> windows = WidgetBackend::topLevels();
+    for (QObject *window : windows) {
+        // Only genuine roots. A dialog, a menu and a popup are all windows *and* QObject children
+        // of the widget that owns them, so they are already reached by walking that owner. Adding
+        // them here as well walks their subtrees a second time -- measured on qmleasing as 168
+        // widgets reported where only 150 exist.
+        if (window->isWidgetType() && window->parent())
             continue;
         roots.append(window);
     }
@@ -324,7 +373,8 @@ void SelectorEngine::searchItem(QObject *view, const QList<QObject *> &widgets)
     m_itemWidgets = widgets;
 }
 
-QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, int limit)
+QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, int limit,
+                                      int *failedStep)
 {
     QList<QObject *> current = root ? QList<QObject *>{root} : rootObjects();
 
@@ -370,8 +420,11 @@ QList<QObject *> SelectorEngine::find(const Selector &selector, QObject *root, i
         }
 
         current = next;
-        if (current.isEmpty())
+        if (current.isEmpty()) {
+            if (failedStep)
+                *failedStep = stepIndex;
             break;
+        }
     }
 
     if (limit > 0 && current.size() > limit)
@@ -414,36 +467,55 @@ double textDistance(const QString &actual, const QString &wanted)
 // explain itself.
 constexpr int MaxCandidates = 1000;
 
+// How much of a near miss's text is told. A log view's is all that was ever written to it.
+constexpr int MaxText = 100;
+
 struct Candidate
 {
     QObject *object = nullptr;
     QStringList failed;
+    QVariantMap values;         // what the attributes that failed read instead
     double distance = 0.0;
 };
 
+QString shortened(const QString &text)
+{
+    return text.size() > MaxText ? text.left(MaxText) + QChar(0x2026) : text;
+}
+
 } // namespace
 
-QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root, int limit)
+QVariantList SelectorEngine::nearMisses(const Selector &selector, int step, QObject *root,
+                                        int limit)
 {
     QVariantList result;
-    if (selector.steps.isEmpty())
+    if (step < 0 || step >= selector.steps.size())
         return result;
 
-    // Relax the last step to its type alone, find what that matches, then rank every candidate
-    // by the predicates it fails and how far off it is. Ranking is the point: taking the first
-    // few in tree order listed Assistant's first five tool buttons for `text='Zoom inn'`, and
-    // never the "Zoom in" button that was the 23rd.
-    const Step wanted = selector.steps.last();
-    Selector relaxed = selector;
+    // Relax the step to its type alone, find what that matches, then rank every candidate by the
+    // predicates it fails and how far off it is. Ranking is the point: taking the first few in
+    // tree order listed Assistant's first five tool buttons for `text='Zoom inn'`, and never the
+    // "Zoom in" button that was the 23rd.
+    const Step wanted = selector.steps.at(step);
+    Selector relaxed;
+    relaxed.steps = selector.steps.mid(0, step + 1);
     Step &last = relaxed.steps.last();
     last.attrs.clear();
     last.states.clear();
     last.objectName.clear();
     last.hasIndex = false;
     last.has.reset();
+    last.hasNot.reset();
     last.parent.reset();
 
     QObjectList found = find(relaxed, root, 0);
+
+    // An object that is there, but further down than a `>` allows, is the nearest miss there is.
+    const QObjectList direct = found;
+    if (wanted.directChild) {
+        last.directChild = false;
+        found = find(relaxed, root, 0);
+    }
 
     // Relaxing everything *except* the type means a typo'd type relaxes to itself and finds
     // nothing -- so the best diagnostic in the product switched off for the commonest mistake
@@ -477,13 +549,14 @@ QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root,
         for (const Attr &attr : wanted.attrs) {
             if (attr.key.startsWith(QLatin1String("__")) || matchesAttr(object, attr))
                 continue;
+            const QString actual = attrValue(object, attr.key).simplified();
             candidate.failed.append(attr.key);
+            if (!WidgetBackend::isSecret(object, attr.key.toUtf8()))
+                candidate.values.insert(attr.key, shortened(actual));
             const bool literal = attr.op == QLatin1String("=") || attr.op == QLatin1String("*=")
                                  || attr.op == QLatin1String("^=")
                                  || attr.op == QLatin1String("$=");
-            candidate.distance += literal ? textDistance(attrValue(object, attr.key).simplified(),
-                                                         attr.value.simplified())
-                                          : 1.0;
+            candidate.distance += literal ? textDistance(actual, attr.value.simplified()) : 1.0;
         }
         for (const QString &state : wanted.states) {
             if (!matchesState(object, state)) {
@@ -503,6 +576,13 @@ QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root,
             candidate.failed.append(QStringLiteral(":parent"));
             candidate.distance += 1.0;
         }
+        if (wanted.directChild && !typeDropped && !direct.contains(object)) {
+            candidate.failed.append(QStringLiteral(">"));
+            candidate.distance += 1.0;
+        }
+        // One of the matches there are, which were too few for the position asked for.
+        if (wanted.hasIndex && candidate.failed.isEmpty())
+            candidate.failed.append(QStringLiteral(":nth"));
         ranked.append(candidate);
     }
 
@@ -516,11 +596,12 @@ QVariantList SelectorEngine::nearMisses(const Selector &selector, QObject *root,
     for (const Candidate &candidate : ranked) {
         if (limit > 0 && result.size() >= limit)
             break;
-        QVariantMap entry;
+        QVariantMap entry = candidate.values;
         entry.insert(QStringLiteral("class"),
                      QString::fromUtf8(candidate.object->metaObject()->className()));
         entry.insert(QStringLiteral("objectName"), candidate.object->objectName());
-        entry.insert(QStringLiteral("text"), displayText(candidate.object));
+        if (!WidgetBackend::isSecret(candidate.object))
+            entry.insert(QStringLiteral("text"), shortened(displayText(candidate.object)));
         entry.insert(QStringLiteral("failed_predicates"), candidate.failed);
         result.append(entry);
     }

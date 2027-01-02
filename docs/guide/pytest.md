@@ -1,7 +1,8 @@
 # Running under pytest
 
 The pytest plugin loads automatically once the package is installed — it registers a `pytest11`
-entry point.
+entry point. pytest itself is installed separately, in version 7.0 or newer: LiberaQT also works in a
+script without it.
 
 !!! danger "Do not add `pytest_plugins = ["liberaqt.pytest_plugin"]` to a conftest"
     That registers the module twice and pytest aborts. Declare it only when running against a
@@ -55,6 +56,13 @@ Not every setting has every source:
     `win` is built on `app`, so asking for `win` alongside `app_session` starts a *second*
     process. With `app_session`, take the window from it: `app_session.window()`.
 
+!!! warning "What one test leaves behind, the next one finds"
+    `app_session` is one application for the whole run. A dialog that a failed test left open blocks
+    the window behind it in every test that follows, and after a crash all of them fail. The error
+    then names the test during which the application ended. Close in a fixture's teardown what a test
+    may leave open, or use `app`, which starts afresh for each test. Keys and mouse buttons still
+    held down at the end of a test are let go of in either case.
+
 ```python
 def test_the_window_opens(win):
     expect(win.locator("CentralWidget")).to_be_visible()
@@ -63,6 +71,18 @@ def test_the_window_opens(win):
 def test_a_dock_is_present(app):
     win = app.window(title="Qt Assistant")
     expect(win.locator("QDockWidget#IndexWindow")).to_exist()
+```
+
+LiberaQT carries its types. Name those of the fixtures in a test, and your editor completes every
+call in it, while a type checker finds a misspelt one before the application has started:
+
+```python
+from liberaqt import Application, Window, expect
+
+
+def test_the_index_is_listed(app: Application, win: Window) -> None:
+    expect(win.locator("QDockWidget#IndexWindow")).to_exist()
+    assert win in app.windows
 ```
 
 !!! note "`Window` does not know its `Application`"
@@ -122,17 +142,18 @@ application running, each file name carries the process id.
 Each window is grabbed by itself, so an application in the background still gets its pictures,
 and a dialog that was open is saved beside the window behind it. One window is saved as
 `<test>.png`, several as `<test>.window1.png`, `<test>.window2.png`, and so on. A window the agent
-cannot grab, such as a Qt Quick window when the agent was built without Qt Quick or is
-0.1.0-dev.6 or older, is named in a `liberaqt: no screenshot of window N ...` warning with the
-reason, and the rest are still saved.
+cannot grab is named in a `liberaqt: no screenshot of window N ...` warning with the reason, and
+the rest are still saved.
 
 Files are named from the full test id, made safe for every filesystem, so two tests with the same
 name in different files cannot overwrite each other, and a parametrize id containing a Windows
 path cannot turn into something no directory listing shows. The folder is cleared at the start
 of each run, so what is in it always belongs to the run that just finished.
 
-The per-launch authentication token is redacted from the protocol log. The folder is meant to
-be uploaded as a CI artifact, and while an application is running that token is a credential.
+The folder is meant to be uploaded as a CI artifact, so two things are left out of the protocol log:
+the authentication token of the launch, and the text typed or filled into a password field. When
+typing fails, its text is left out as well, because nothing says then which field it was for. The
+arguments of `invoke()` are written as they are, and the pictures show what the application showed.
 
 ## Writing your own fixtures
 

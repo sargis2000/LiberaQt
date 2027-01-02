@@ -1,26 +1,22 @@
 # LiberaQT
 
-Modern UI automation for Qt desktop applications. Python only, open source,
-`pip install`-able.
+[![PyPI](https://img.shields.io/pypi/v/liberaqt)](https://pypi.org/project/liberaqt/)
+[![Python](https://img.shields.io/pypi/pyversions/liberaqt)](https://pypi.org/project/liberaqt/)
+[![CI](https://github.com/sargis2000/LiberaQt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sargis2000/LiberaQt/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/sargis2000/LiberaQt/blob/main/LICENSE)
 
-**Documentation: <https://sargis2000.github.io/LiberaQt/>**
+Test Qt desktop applications from Python. A test finds real objects instead of pixels, works them
+as a user does, and waits by itself until the application is ready.
 
-Scoped deliberately narrowly: **Python** as the only test language,
-**Qt 5.15 and 6.5 to 6.13** as the exercised versions, **Windows and Linux** as the platforms, and
-**QWidget and QML** both supported from day one.
-
-> Status: pre-release (0.1.0-dev). Widget automation works, exercised against real applications:
-> Qt's own tools on Windows and [on Linux](https://sargis2000.github.io/LiberaQt/guide/linux/), and
-> Libero SoC on Windows (Qt 5.15, 32-bit MSVC). In QML, finding items, typing at them and
-> screenshots work; the mouse, `quick.evaluate` and the recorder do not yet.
-> [What is proven, and what is not](https://sargis2000.github.io/LiberaQt/#what-is-proven-and-what-is-not)
-> has the detail, and `app.capabilities["commands"]` asks the agent you are running.
+**[Documentation](https://sargis2000.github.io/LiberaQt/)** ·
+**[Your first test](https://sargis2000.github.io/LiberaQt/getting-started/first-test/)** ·
+**[Changelog](https://sargis2000.github.io/LiberaQt/CHANGELOG/)**
 
 ```python
 from liberaqt import liberaqt, expect
 
-with liberaqt() as qd:
-    app = qd.launch("./build/myapp")
+with liberaqt() as lq:
+    app = lq.launch("./build/myapp")
     win = app.window(title="Login")
 
     win.locator("QLineEdit#usernameField").fill("sargis")
@@ -33,10 +29,28 @@ with liberaqt() as qd:
 No `sleep()`. Every action waits for the object to exist, become visible and become enabled, then
 waits for the UI to settle afterwards.
 
+## What it supports
+
+| | |
+| --- | --- |
+| **Qt** | 5.15, and 6.5 and later, tried up to 6.13 |
+| **Systems** | Windows, and Linux on X11, on Wayland desktops and without a screen |
+| **Compilers** | MSVC and MinGW on Windows, for 32-bit applications too with Qt 5.15; GCC and Clang on Linux |
+| **Python** | 3.11 and later. The client has no dependencies, and needs no Qt |
+| **Widgets** | all of them, with menus, tabs, dialogs, rows and cells, drag and drop, and the programs that the application starts |
+| **QML** | finding and reading items, typing, screenshots. **No mouse yet** |
+
+It is tested against applications that were written without it in mind: Qt's own tools on
+[both systems](https://sargis2000.github.io/LiberaQt/guide/linux/), and Libero SoC, a large
+commercial application. The source code of the application is not needed, and nothing in it has to
+change. An application that is linked statically with Qt cannot be tested this way.
+[What is proven, and what is not](https://sargis2000.github.io/LiberaQt/#what-is-proven-and-what-is-not)
+has the details.
+
 ## How it works
 
 A small C++ agent is loaded into the application under test through Qt's **generic plugin**
-mechanism — three environment variables, no source changes, no debugger, no elevated privileges.
+mechanism — a few environment variables, no source changes, no debugger, no elevated privileges.
 The agent exposes the live `QObject` tree over a loopback JSON socket; the Python package turns
 that into locators, assertions and a pytest plugin.
 
@@ -50,7 +64,7 @@ and deliver real `QEvent`s — none of which accessibility-based tools can do re
 ## Install
 
 ```bash
-pip install "liberaqt[yaml]"             # Python 3.11 or newer; [yaml] is for object maps
+pip install "liberaqt[yaml]" pytest      # Python 3.11 or newer; [yaml] is for object maps
 liberaqt agents install ./build/myapp    # download the agent this application needs
 liberaqt doctor ./build/myapp            # verify the pieces line up
 ```
@@ -140,15 +154,14 @@ messages to `liberaqt-trace/`, so a red CI run is debuggable without reproducing
 
 ```
 liberaqt doctor [exe]        environment and ABI check
-liberaqt agents list|install manage agent binaries
+liberaqt agents list|install|update   the agents on this computer
 liberaqt inspect ./app       suggest a selector for every object, and say which are unique
 liberaqt inspect ./app -i    same, then drop into a REPL with `app` and `win` bound
 liberaqt inspect ./app --map objects.yaml        write an object map of every unique selector
 liberaqt inspect ./app --validate objects.yaml   check an object map still resolves
-liberaqt record ./app -o test_x.py   not working yet: fails at once
 liberaqt docs                serve the documentation locally (needs the [docs] extra)
 liberaqt docs build          build it into ./site
-liberaqt run tests/
+liberaqt run tests/          run pytest, with the application to test
 ```
 
 ## Using it with Claude Code
@@ -175,8 +188,14 @@ without changing it. See
 The agent is a remote-code-execution surface by design. It binds `127.0.0.1` only, requires a
 per-launch token, accepts one client, and stays completely dormant unless `LIBERAQT_TOKEN` is set.
 **Never ship the agent plugin in a production build.**
+[Security](https://sargis2000.github.io/LiberaQt/SECURITY/) says what else to mind, and how to
+report a problem privately.
 
 ## Documentation
+
+The [guide](https://sargis2000.github.io/LiberaQt/) is the place to start: installing, a first test,
+selectors, actions, waiting, pytest, CI, Linux, and what to do when something fails. It also comes
+with the package: `liberaqt docs` shows the pages of the version you have. For how it works inside:
 
 | Document | Contents |
 | --- | --- |
@@ -185,8 +204,8 @@ per-launch token, accepts one client, and stays completely dormant unless `LIBER
 | [`docs/SELECTORS.md`](https://sargis2000.github.io/LiberaQt/SELECTORS/) | Selector grammar, matching rules, object maps |
 | [`docs/API.md`](https://sargis2000.github.io/LiberaQt/API/) | Python API design |
 | [`docs/INJECTION.md`](https://sargis2000.github.io/LiberaQt/INJECTION/) | Ways to get the agent into a process; only the generic plugin is implemented |
-| [`docs/ROADMAP.md`](https://sargis2000.github.io/LiberaQt/ROADMAP/) | Milestones, sizing, risk register |
-| [`docs/OPEN_QUESTIONS.md`](https://sargis2000.github.io/LiberaQt/OPEN_QUESTIONS/) | Decisions still to make |
+| [`docs/ROADMAP.md`](https://sargis2000.github.io/LiberaQt/ROADMAP/) | What comes next, and what 1.0 means |
+| [`docs/OPEN_QUESTIONS.md`](https://sargis2000.github.io/LiberaQt/OPEN_QUESTIONS/) | What was decided and why, and what is open |
 | [`docs/CONTRIBUTING.md`](https://sargis2000.github.io/LiberaQt/CONTRIBUTING/) | Repo layout, build instructions, house rules |
 
 ## Building from source
@@ -236,4 +255,7 @@ with liberaqt() as lq:
 
 ## Licence
 
-Apache-2.0.
+[Apache-2.0](https://github.com/sargis2000/LiberaQt/blob/main/LICENSE). The published agents use the
+open source edition of Qt under the LGPLv3, and
+[NOTICE](https://github.com/sargis2000/LiberaQt/blob/main/NOTICE) says what that means for whoever
+passes one on. LiberaQT is not made by, nor connected with, The Qt Company. Qt is its trademark.

@@ -49,7 +49,7 @@ most tests port directly. The biggest change is waiting: Squish makes you wrap o
 | `activateItem(waitForObjectItem(menubar, "File"))` and so on, level by level | `win.menu("File > Open...").trigger()`: one call, every caption exact |
 | `openContextMenu(o, x, y, 0)` then `activateItem(...)` | `loc.context_menu("Delete")` |
 | `clickTab(tabwidget, "Advanced")` | `loc.select_tab(text="Advanced")` |
-| `waitForObjectItem(view, "row/column")`, `clickItem(...)` | `view.cell(row, column).click()`, `view.select_item(text=...)`, `view.row(has_text=...)` |
+| `waitForObjectItem(view, "row/column")`, `clickItem(...)` | `view.cell(row, column).click()`, `view.item("text").click()`, `view.row(has_text=...)`. Each waits for its row |
 | `test.compare(o.text, "x")` | `expect(loc).to_have_text("x")` |
 | `test.verify(o.enabled)` | `expect(loc).to_be_enabled()` |
 | `dragAndDrop(a, x, y, b, x2, y2, Qt.MoveAction)` | `a.drag_to(b)`; for a copy, hold the key: `win.keyboard.down("Ctrl")` before it and `up("Ctrl")` after |
@@ -87,7 +87,7 @@ keep the widget unit tests in pytest-qt, where they belong.
 | `qtbot.keyClick(edit, Qt.Key_Return)` | `loc.press("Return")` |
 | `edit.setText("x")` to arrange state | `loc.fill("x")`, which also sends no key events |
 | `qtbot.waitUntil(cond, timeout=5000)` | `expect(...)`, or `wait_until(cond, timeout=5)` |
-| `qtbot.waitSignal(obj.finished, timeout=...)` | `loc.wait_for_signal("finished", timeout=...)` |
+| `with qtbot.waitSignal(obj.finished): button.click()` | usually `button.click()` and an `expect(...)` on what the job leaves on the screen. `loc.wait_for_signal("finished", timeout=...)` begins to listen only when it is called, so it is for a job that is certainly still running then, and never for a signal that the click itself emits. Seconds, not milliseconds |
 | `assert edit.text() == "x"` | `expect(loc).to_have_text("x")` |
 | a direct call on the object (`model.reload()`) | `loc.invoke("reload")` when it is a slot or `Q_INVOKABLE` (`loc.methods()` lists them); otherwise it is not reachable from outside |
 | `monkeypatch` on application code | not possible across processes; drive the input that causes the behaviour, or keep that test in pytest-qt |
@@ -126,8 +126,7 @@ Say so in the migration table rather than forcing a port:
   Windows, `env={"XDG_CURRENT_DESKTOP": "X-Generic"}` on Linux (`write-tests` →
   `references/recipes.md`).
 - **QML clicks**: in 0.1.x, mouse input at a Quick item raises. Port the discovery, the property
-  checks, the typing and the screenshots, and mark the click steps as not portable yet. An agent
-  from 0.1.0-dev.6 or older types somewhere else instead and matches a Qt Quick Controls item
-  several times over, so make sure it is current (`write-tests` → `references/limitations.md`).
+  checks, the typing and the screenshots, and mark the click steps as not portable yet
+  (`write-tests` → `references/limitations.md`).
 - **Screenshot comparison.** `win.screenshot()` returns PNG bytes. Comparing images is up to
   you, and comparisons of a GUI's pixels are brittle anyway.

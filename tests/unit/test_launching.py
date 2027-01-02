@@ -71,6 +71,19 @@ def test_a_qt_version_that_is_a_number_is_refused_by_name():
         launcher.launch(sys.executable, qt=6.7)
 
 
+@pytest.mark.parametrize("args, message", [
+    ("-quiet", r"one entry for each argument: \['-quiet'\]"),
+    (Path("a.txt"), r"one entry for each argument: \['a.txt'\]"),
+    (["--port", 8080], "is a text, not 8080"),
+    ([None], "is a text, not None"),
+])
+def test_arguments_are_a_list_of_texts(monkeypatch, args, message):
+    """``args="-quiet"`` started the application with six arguments of one letter each."""
+    monkeypatch.setattr(launcher, "_find_program", lambda *a: pytest.fail("it goes on"))
+    with pytest.raises(TypeError, match=message):
+        launcher.launch(sys.executable, args)
+
+
 @pytest.fixture
 def asked(tmp_path, monkeypatch):
     """An agent that fits every program. Gives the paths it was asked to fit."""
@@ -183,6 +196,16 @@ def test_the_commands_take_a_name_on_path_too(command, tmp_path, monkeypatch, ca
     assert cli.main([*command, name]) != 0
     assert asked and set(asked) == {folder / name}
     assert "has no Qt in it" in capsys.readouterr().out
+
+
+def test_paths_need_not_be_made_texts_of(asked, tmp_path, monkeypatch):
+    process = launcher.launch(Path(sys.executable), [_program(tmp_path)], cwd=tmp_path,
+                              timeout=20.0)
+    process.terminate()
+    assert [Path(p) for p in asked] == [Path(sys.executable)]
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+    monkeypatch.chdir(tmp_path)
+    launcher.launch(Path(Path(sys.executable).name), [_program(tmp_path)], timeout=20.0).terminate()
 
 
 def test_a_program_that_is_nowhere_is_refused(asked):

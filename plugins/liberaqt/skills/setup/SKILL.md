@@ -26,15 +26,15 @@ report which files you created and which you changed.
 ## 2. Install the package
 
 ```bash
-pip install "liberaqt[yaml]"
+pip install "liberaqt[yaml]" pytest
 python -c "import liberaqt; print(liberaqt.__version__)"
 ```
 
-`[yaml]` is needed for object maps. Record the version it printed wherever the project keeps its
-test dependencies (`requirements-dev.txt`, an optional-dependencies group in `pyproject.toml`), as
-`liberaqt[yaml]==<version>`, so a later release cannot alter the project's test runs. Do not add
-`pytest_plugins = ["liberaqt.pytest_plugin"]` to any conftest: the plugin loads itself, and naming
-it again makes pytest abort.
+`[yaml]` is needed for object maps, and pytest does not come with the package. Record the version it
+printed wherever the project keeps its test dependencies (`requirements-dev.txt`, an
+optional-dependencies group in `pyproject.toml`), as `liberaqt[yaml]==<version>`, so a later release
+cannot alter the project's test runs. Do not add `pytest_plugins = ["liberaqt.pytest_plugin"]` to
+any conftest: the plugin loads itself, and naming it again makes pytest abort.
 
 ## 3. Install the agent and check it
 
@@ -44,9 +44,8 @@ liberaqt doctor "<exe>"
 ```
 
 `agents install` reads the application's Qt version, compiler and architecture from the binary
-and fetches the agent built for exactly that. To keep the agent in step with the package, pass
-`--base-url https://github.com/sargis2000/LiberaQt/releases/download/<release tag>`. The tag is the
-package's version spelled differently: `0.1.0.dev10` is `v0.1.0-dev.10`.
+and fetches the agent for exactly that, of the same release as the package. After the package is
+upgraded, `liberaqt agents update` brings the agent along.
 
 `doctor` must end with `matching agent: <tag>` and `OK`. Anything else means no test can drive
 this application yet. Stop and work through the `troubleshoot` skill, part A. Writing tests

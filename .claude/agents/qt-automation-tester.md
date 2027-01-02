@@ -145,7 +145,8 @@ that commit, and the QML behaviour after keys and screenshots at Qt Quick were f
 example under `qml` on 6.7.3), and again after the duplicate matches were fixed on top of
 `544e357` (same day, the layouts example on all three). What is not about QML was measured again
 when the findings against v0.1.0-dev.9 were fixed on top of `d1c9dd5` (2026-12-30, Assistant,
-Designer and Linguist on all three). Do not re-derive these; do confirm them if your scenario
+Designer and Linguist on all three), and again after those against v0.1.0-dev.10, on top of `baf91ac`
+(2026-12-31, on Windows and on Linux). Do not re-derive these; do confirm them if your scenario
 touches one, and go deeper than the one-liner. When something here has been fixed, say so in your
 report: this list is only useful while it is true.
 
@@ -162,13 +163,8 @@ report: this list is only useful while it is true.
   `QQuickWidget` itself can be found, and its screenshot shows the scene. Measured on Qt's own
   `quickwidget` example (6.7.3), which no installed Qt tool provides: it was built from the
   installation's examples into a scratch directory.
-- **Keys aimed at a row go to the view's current row.** `view.row(index=6).press("Down")` with row
-  0 current moves to row 1, and nothing says so. `docs/guide/actions.md` tells the reader to click
-  the row first.
-- **`row.parent()` is the parent of the row's view**, not the view or the row above it, though
-  `docs/guide/selectors.md` calls it "one level up".
-- **`row["name"]` and `row.invoke(...)` are the view's**, since a row has no properties or slots of
-  its own, and nothing says so.
+- **`to_be_active()` asks Qt, not the system**, and Qt believes what the agent told it as it clicked.
+  So the windows of two applications can both pass, which the docstring says.
 - **`row.check()` looks at one cell**, the one the row was found by. A tick box in another column
   takes `row.cell("Done").check()`.
 - **`drag_to(mode="synthetic")` may drag nothing and report success**, where the application asks Qt
@@ -188,14 +184,17 @@ report: this list is only useful while it is true.
   and `loc.options()`. Judge whether a user finds them before parsing an error message. So is
   reading one entry, `.is_enabled` and `.is_checked`, which open its menu for a moment.
 - `row(index=2).text` is the text of the first column, which is empty where that holds an icon.
-- Typing at full speed does not notice that the window closed half way through, so the rest of the
-  text is lost without a word; with `delay=` it raises `StaleObjectError`.
+- `row()`, `item()` and `cell()` look their row up when they are used, and take no `timeout=`; the
+  action does, or `expect(...)`. `row.parent()` is its view, and `row["name"]` and `row.invoke(...)`
+  are refused, because a row is no object.
+- Rows, tabs, options and menu entries of one name are refused until one is chosen by its place. In a
+  menu that is written into the path: `"File > Recent > notes.txt [2]"`.
 - Looking for a row stops after 100 closed branches or 3 seconds, and says so.
 - `filter(has=...)` and `filter(has_not=...)` take a selector, and refuse a `Locator`.
 - The agent reports its real command set: `app.capabilities["commands"]` (44 at the last count; read
   it, do not trust this number) and `app.supports(...)`. The six unregistered commands are the four
-  `quick.*` and `record.start`/`record.stop`, so `evaluate()` and `liberaqt record` fail
-  immediately.
+  `quick.*` and `record.start`/`record.stop`. No method of the client sends one: there is no recorder
+  and no way to evaluate JavaScript, and `docs/CHANGELOG.md` and `docs/ROADMAP.md` say so.
 
 **Fixed, so treat a recurrence as a regression.** Everything an earlier run of this agent found
 and that has since been fixed is listed in `.claude/skills/fix-finding/references/fixed-findings.md`,

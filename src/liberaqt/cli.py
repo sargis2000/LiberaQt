@@ -112,7 +112,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"cache    {agent_registry.cache_dir()}")
 
     builds = agent_registry.installed()
-    stale = []
+    stale, behind = [], []
+    release = agent_install.release_tag(__version__)
     if builds:
         print("agents installed:")
         for b in builds:
@@ -120,6 +121,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             if not b.advertises_abi_key():
                 stale.append(b)
                 note = f"   [STALE: no {b.abi_key} key]"
+            elif agent_install.from_another_release(b, release):
+                behind.append(b)
+                note = f"   [from {b.revision}]"
             print(f"  - {b}  ->  {b.library}{note}")
     else:
         print("agents installed: NONE")
@@ -134,6 +138,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "loading its own agent -- with no agent, no port file and no error to show for it. "
             "Rebuild and reinstall it before driving an application that spawns children of "
             "another bitness."))
+    if behind:
+        print(_wrap(
+            f"NOTE: this client is from {release}, and {len(behind)} agent(s) above are from "
+            f"another release. Upgrading the package does not change the agents. To fetch the ones "
+            f"that belong to this client:"))
+        print("  liberaqt agents update")
 
     ok = bool(builds)
     if args.exe:
@@ -173,8 +183,8 @@ def _update_state(build, base_url: str | None) -> tuple[str, str]:
     it is usually *newer*, not older.
 
     Args:
-        build: The installed :class:`~liberaqt.agent_registry.AgentBuild`, which must be the one
-            a launch would use (see :func:`~liberaqt.agent_registry.effective`).
+        build: The installed ``AgentBuild``, which must be the one
+            a launch would use (see ``effective()``).
         base_url: Where archives live, or None for the configured default.
 
     Returns:
@@ -386,7 +396,7 @@ def cmd_agents(args: argparse.Namespace) -> int:
         # By location, not identity: effective() lists afresh, so comparing id()s matched nothing
         # and marked every agent on the machine "shadowed".
         in_use = {b.root.resolve() for b in agent_registry.effective()}
-        loads: dict[tuple, agent_registry.AgentBuild] = {}
+        loads: dict[tuple[str | None, bool], agent_registry.AgentBuild] = {}
         print(f"{'TAG':38} {'REVISION':18} ORIGIN")
         for b in builds:
             manifest = b.manifest
@@ -467,13 +477,30 @@ def cmd_agents(args: argparse.Namespace) -> int:
         return 2 if failures else 0
 
     if args.agents_command == "remove":
-        for b in agent_registry.installed():
-            if str(b) == args.name:
-                shutil.rmtree(b.root)
-                print(f"removed {b.root}")
-                return 0
-        print(f"no such agent: {args.name}")
-        return 1
+        return _agents_remove(args.name)
+    return 1
+
+
+def _agents_remove(tag: str) -> int:
+    """Take one agent out of the cache.
+
+    Args:
+        tag: Its tag. A copy in a folder that ``LIBERAQT_AGENT_PATH`` names is the user's own, and
+            stays.
+
+    Returns:
+        Process exit code: ``1`` when the cache has no such agent.
+    """
+    copies = [build for build in agent_registry.installed() if str(build) == tag]
+    for build in copies:
+        if agent_registry.is_cached(build):
+            agent_install.remove(build.root)
+            print(f"removed {build.root}")
+            return 0
+    if copies:
+        print(f"{tag} lives in {copies[0].root.parent}, outside the cache; left as it is")
+    else:
+        print(f"no such agent: {tag}")
     return 1
 
 
@@ -572,7 +599,7 @@ def _window_title(window) -> str:
         return (getattr(window, "_cached", None) or {}).get("title", "")
 
 
-def _window_handles(windows) -> set:
+def _window_handles(windows) -> set[str]:
     """The handles of the windows listed, skipping any that has closed meanwhile."""
     handles = set()
     for window in windows:
@@ -620,7 +647,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         # again until something stays open long enough to show, and say so if nothing does.
         shown = 0
         sections = []
-        titles = set()
+        titles: set[str] = set()
         inspected = []
         deadline = time.monotonic() + args.timeout
         while True:
@@ -654,7 +681,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
                 except StaleObjectError:
                     print("(closed while being read)")
                     continue
-                rows = result
+                rows: list[suggest.Suggestion] = result
                 if args.grep:
                     needle = args.grep.lower()
                     rows = [s for s in result
@@ -803,11 +830,11 @@ def check_site_dir_is_disposable(site_dir: Path, force: bool = False) -> None:
     """Refuse to hand mkdocs a directory it would erase and someone would miss.
 
     ``mkdocs build`` cleans its destination unconditionally, keeping only dotfiles. So the
-    destination must be empty, or a site this command built -- which carries :data:`SITE_STAMP`.
-    Naming it with ``--site-dir`` is not consent: ``--site-dir .`` in a project directory used to
-    erase every visible file in it, exit 0. ``--force`` is consent, for a directory whose
-    contents really are disposable -- but never for a filesystem root, the home directory, or
-    anything above the working directory, which no build is ever meant to replace.
+    destination must be empty, or a site this command built -- which carries ``SITE_STAMP``. Naming
+    it with ``--site-dir`` is not consent: ``--site-dir .`` in a project directory used to erase
+    every visible file in it, exit 0. ``--force`` is consent, for a directory whose contents really
+    are disposable -- but never for a filesystem root, the home directory, or anything above the
+    working directory, which no build is ever meant to replace.
 
     A link is judged by what it points at, and named by it too: through a junction, the files
     erased used to live outside the working tree entirely, while the message named only the link.
@@ -899,8 +926,8 @@ def docs_command(root: Path, host: str, port: int, build: bool = False,
     """Work out how to serve or build the documentation, and say which way it went.
 
     Prefers mkdocs, which rebuilds a page as you edit it. Falls back to serving an already-built
-    site over :mod:`http.server` -- but only one this command built, so a stranger's ``./site``
-    is not served under LiberaQT's name.
+    site over ``http.server`` -- but only one this command built, so a stranger's ``./site`` is not
+    served under LiberaQT's name.
 
     ``site_dir`` exists because ``root`` is not necessarily the caller's to write to: ``site_dir:``
     in mkdocs.yml is resolved against the config file, so a packaged install would otherwise build
@@ -1019,10 +1046,7 @@ def cmd_docs(args: argparse.Namespace) -> int:
     Returns:
         Process exit code.
     """
-    if args.action == "serve" and args.build:
-        print("`serve` and --build ask for opposite things; `liberaqt docs build` builds")
-        return 2
-    build = args.build or args.action == "build"
+    build = args.action == "build"
     try:
         root = docs_root(args.source)
     except LiberaQtError as exc:
@@ -1095,45 +1119,6 @@ def cmd_docs(args: argparse.Namespace) -> int:
     return code
 
 
-def cmd_record(args: argparse.Namespace) -> int:
-    """Record interaction with an application and emit it as a pytest module.
-
-    Runs until the application closes or the user interrupts, then writes the generated test to
-    ``--output`` or to stdout.
-
-    **Not working yet**, and it fails immediately rather than recording nothing: the agent does
-    not register ``record.start``, so this reports an unsupported-operation error. The client,
-    the code generator and the agent's event filter all exist; the wiring does not.
-
-    Args:
-        args: Parsed arguments.
-
-    Returns:
-        Process exit code.
-    """
-    from .spy import Recorder
-
-    with LiberaQt() as qd:
-        app = qd.launch(args.exe, args=args.app_args, qt=args.qt, record=True)
-        recorder = Recorder(app)
-        recorder.start()
-        print("Recording. Interact with the application, then close it to finish.")
-        try:
-            while app.is_running:
-                import time
-                time.sleep(0.2)
-        except KeyboardInterrupt:
-            pass
-        recorder.stop()
-        source = recorder.to_python(test_name=args.test_name)
-    if args.output:
-        Path(args.output).write_text(source, encoding="utf-8")
-        print(f"wrote {args.output} ({len(recorder.actions)} actions)")
-    else:
-        print(source)
-    return 0
-
-
 def cmd_run(args: argparse.Namespace) -> int:
     """Run pytest, so a suite can be started without knowing it is pytest underneath.
 
@@ -1163,13 +1148,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"liberaqt {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("doctor", help="check the environment")
+    p = sub.add_parser("doctor", help="check the setup, and whether an application can be driven")
     p.add_argument("exe", nargs="?", help="optional: application to check against")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("agents", help="manage agent binaries")
     asub = p.add_subparsers(dest="agents_command", required=True)
-    asub.add_parser("list")
+    asub.add_parser("list", help="the installed agents: tag, release, and where each came from")
     pi = asub.add_parser("install", help="install the agent an application needs, or a named tag")
     pi.add_argument("executable", nargs="?",
                     help="the application to drive; its Qt version, architecture and compiler "
@@ -1185,14 +1170,15 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--from", dest="source", metavar="URL|PATH",
                     help="archive to install from, instead of looking under the base URL")
     pi.add_argument("--base-url",
-                    help=f"where <tag>.zip lives (default ${agent_install.BASE_URL_ENV})")
+                    help=f"where <tag>.zip lives (default ${agent_install.BASE_URL_ENV}, "
+                         "else the release of this very version)")
     pu = asub.add_parser("update", help="refresh installed agents from published builds")
     pu.add_argument("--tag", help="only this build tag (default: every installed agent)")
     pu.add_argument("--check", action="store_true",
                     help="report what is behind without downloading anything")
     pu.add_argument("--base-url",
                     help=f"where <tag>.zip lives (default ${agent_install.BASE_URL_ENV}, "
-                         "else the public releases page)")
+                         "else the release of this very version)")
     asub.add_parser("kits", help="Qt kits on this machine an agent can be built from")
     pb = asub.add_parser("build", help="build an agent from an installed Qt kit")
     pb.add_argument("--qt", help="Qt minor version, e.g. 6.7")
@@ -1204,15 +1190,16 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--prefix", help="install here instead of the cache")
     pb.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
 
-    pr = asub.add_parser("remove")
-    pr.add_argument("name")
+    pr = asub.add_parser("remove", help="delete an installed agent")
+    pr.add_argument("name", help="its tag, as `agents list` shows it")
     p.set_defaults(func=cmd_agents)
 
     p = sub.add_parser("inspect", help="show how to address the objects in a running app")
-    p.add_argument("exe")
+    p.add_argument("exe", help="the application to start")
     p.add_argument("app_args", nargs="*", help="arguments passed to the application")
-    p.add_argument("--qt")
-    p.add_argument("--depth", type=int, default=-1)
+    p.add_argument("--qt", help="its Qt version, e.g. 6.7, when the file does not say")
+    p.add_argument("--depth", type=int, default=-1,
+                   help="how many levels of children to read (default: all of them)")
     p.add_argument("--interactive", "-i", action="store_true",
                    help="drop into a REPL with `app` and `win` bound")
     p.add_argument("--json", action="store_true", help="dump the raw object tree instead")
@@ -1228,29 +1215,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="check every entry in an object map still resolves uniquely")
     p.add_argument("--timeout", type=float, default=60.0,
                    help="seconds to wait for the application to start and settle (default 60)")
-    p.add_argument("--trace", action="store_true")
+    p.add_argument("--trace", action="store_true",
+                   help="print every message between LiberaQT and the application")
     p.set_defaults(func=cmd_inspect)
-
-    p = sub.add_parser("record", help="record interactions into a pytest file")
-    p.add_argument("exe")
-    p.add_argument("app_args", nargs="*")
-    p.add_argument("--qt")
-    p.add_argument("-o", "--output")
-    p.add_argument("--test-name", default="test_recorded")
-    p.set_defaults(func=cmd_record)
 
     p = sub.add_parser("docs", help="serve or build the documentation for local viewing")
     # A verb, because every other noun in this CLI takes one ("agents list", "agents build").
     # A plain positional with choices rather than a nested subparser: nested would force
     # --host/--port/--open/--source to be declared once per verb, and would make bare
     # `liberaqt docs` a special case.
-    p.add_argument("action", nargs="?", choices=("serve", "build"), default=None,
+    p.add_argument("action", nargs="?", choices=("serve", "build"), default="serve",
                    help="serve the documentation (the default), or build it and exit")
     p.add_argument("--host", default="127.0.0.1", help="address to bind (default 127.0.0.1)")
     p.add_argument("--port", type=int, default=8000, help="port to bind (default 8000)")
     p.add_argument("--open", action="store_true", help="open a browser at the served address")
-    p.add_argument("--build", action="store_true",
-                   help="older spelling of `liberaqt docs build`")
     p.add_argument("--site-dir",
                    help="where `build` writes the HTML. It is ERASED first, so it must be empty or "
                         "a previous build (default: site/ in a checkout, else ./site)")
@@ -1259,8 +1237,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", help="directory holding mkdocs.yml")
     p.set_defaults(func=cmd_docs)
 
-    p = sub.add_parser("run", help="thin pytest wrapper")
-    p.add_argument("pytest_args", nargs=argparse.REMAINDER)
+    p = sub.add_parser("run", help="run pytest")
+    p.add_argument("pytest_args", nargs=argparse.REMAINDER, help="what pytest is given")
     p.set_defaults(func=cmd_run)
 
     return parser
@@ -1283,7 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
     # the command before it did anything. Escape what cannot be encoded rather than dying on it.
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="backslashreplace")
+            stream.reconfigure(errors="backslashreplace")   # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass
 

@@ -24,14 +24,20 @@ Third-party software
 Qt (https://www.qt.io/)
     The LiberaQT agent under agent/ is a Qt plugin. It is compiled against, and
     dynamically links to, the Qt libraries of whichever Qt installation it is
-    built for -- typically Qt Core, Gui, Widgets and Network, plus Qt Quick and
-    Qml where those are available. Qt is not distributed as part of this source
-    repository.
+    built for: Qt Core, Gui and Widgets, and in one of its two files Qt Quick
+    and Qml as well. Qt is distributed neither with this source repository nor
+    with an agent, which uses the Qt of the application it is loaded into.
 
     Qt is available under commercial terms from The Qt Company and under open
     source terms, the relevant one here being the GNU Lesser General Public
     License version 3 (LGPLv3). Which terms apply to a given agent binary is
     decided by the Qt installation it was built against, not by this project.
+
+    The agents that this project publishes with its releases are built with the
+    open source edition of Qt, and use it under the LGPLv3. Each of them comes
+    with this notice, the texts of the LGPLv3 and of the GPLv3 that it refers
+    to, and the licence of LiberaQT. Their source code is this repository at
+    the tag of the release.
 
     If you distribute a compiled LiberaQT agent that links an LGPL-licensed Qt,
     the LGPL places obligations on you as the distributor. In outline: say that
@@ -44,8 +50,8 @@ Qt (https://www.qt.io/)
     The agent also uses Qt private API -- QWindowSystemInterface, reached via
     the GuiPrivate module -- to deliver input the way a platform plugin does.
     That is a source and binary compatibility commitment Qt does not make, and
-    it is why an agent must match the application's Qt minor version exactly. It
-    carries no separate licence consequence.
+    it is why one agent cannot serve every version of Qt. It carries no separate
+    licence consequence.
 
 
 --------------------------------------------------------------------------------

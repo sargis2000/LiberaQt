@@ -8,6 +8,7 @@ the selector, the resolved handle (if any), and a one-line remediation hint.
 
 from __future__ import annotations
 
+import builtins
 from typing import Any
 
 
@@ -22,12 +23,13 @@ class LiberaQtError(Exception):
     #: is still disabled -- and retrying is the whole point of the waiting model. A few are
     #: permanent: no amount of polling makes an unimplemented command exist or an unparseable
     #: selector parse. Retrying those burns the caller's entire timeout and then reports a
-    #: TimeoutError, hiding the real cause.
+    #: LiberaQtTimeoutError, hiding the real cause.
     retryable: bool = True
 
-    def __init__(self, message: str, *, hint: str = "", data: dict | None = None):
-        self.data = data or {}
-        if hint:
+    def __init__(self, message: str, *, hint: str | None = None,
+                 data: dict[str, Any] | None = None):
+        self.data: dict[str, Any] = data or {}
+        if hint is not None:
             self.hint = hint
         full = message
         if self.hint:
@@ -68,11 +70,21 @@ class ProtocolError(LiberaQtError):
     retryable = False
 
 
+class InvalidArgumentError(LiberaQtError, ValueError):
+    """An argument has a value that means nothing here, such as a button that no mouse has.
+
+    A ``ValueError`` too. An argument of the wrong type, such as a number where a text belongs,
+    raises Python's own ``TypeError`` instead.
+    """
+
+    retryable = False
+
+
 class SelectorError(LiberaQtError):
     """Base for selector resolution problems."""
 
 
-class InvalidSelectorError(SelectorError):
+class InvalidSelectorError(SelectorError, ValueError):
     """The selector could not be parsed, or a regular expression in it is broken."""
 
     retryable = False
@@ -87,7 +99,7 @@ class ObjectNotFoundError(SelectorError):
     Args:
         selector: The selector that matched nothing.
         near_misses: Descriptions of the closest candidates.
-        **kw: Passed to :class:`LiberaQtError`.
+        **kw: Passed to ``LiberaQtError``.
 
     Attributes:
         selector: The selector that matched nothing.
@@ -96,7 +108,7 @@ class ObjectNotFoundError(SelectorError):
 
     hint = "`liberaqt inspect` shows what is there, and how to select it."
 
-    def __init__(self, selector: Any, near_misses: list | None = None,
+    def __init__(self, selector: Any, near_misses: list[Any] | None = None,
                  message: str | None = None, **kw: Any):
         msg = message or f"no object matched selector: {selector}"
         if near_misses:
@@ -104,17 +116,18 @@ class ObjectNotFoundError(SelectorError):
             msg += f"\n  near misses:\n{lines}"
         super().__init__(msg, **kw)
         self.selector = selector
-        self.near_misses = near_misses or []
+        self.near_misses: list[Any] = near_misses or []
 
 
 class AmbiguousSelectorError(SelectorError):
-    """The selector matched several objects where exactly one was required.
+    """Several things matched where exactly one was required: objects, rows, tabs, menu entries.
 
     Args:
         selector: The selector that matched too much.
         matches: Descriptions of the matches, capped for readability.
         total: True number of matches, which may exceed ``len(matches)``.
-        **kw: Passed to :class:`LiberaQtError`.
+        message: What to say instead of the message that is made from these.
+        **kw: Passed to ``LiberaQtError``.
 
     Attributes:
         selector: The selector that matched too much.
@@ -123,11 +136,11 @@ class AmbiguousSelectorError(SelectorError):
 
     hint = "Narrow it with .filter(...), or pick one explicitly with .first / .nth(i)."
 
-    def __init__(self, selector: Any, matches: list | None = None,
-                 total: int | None = None, **kw: Any):
+    def __init__(self, selector: Any, matches: list[Any] | None = None,
+                 total: int | None = None, message: str | None = None, **kw: Any):
         # `matches` is capped for readability, so the true count has to be passed separately.
         n = total if total is not None else len(matches or [])
-        msg = f"selector matched {n} objects, expected exactly 1: {selector}"
+        msg = message or f"selector matched {n} objects, expected exactly 1: {selector}"
         if matches:
             lines = "\n".join(f"    - {m}" for m in matches[:8])
             msg += f"\n  matches:\n{lines}"
@@ -135,7 +148,7 @@ class AmbiguousSelectorError(SelectorError):
                 msg += f"\n    ... and {n - len(matches)} more"
         super().__init__(msg, **kw)
         self.selector = selector
-        self.matches = matches or []
+        self.matches: list[Any] = matches or []
 
 
 class StaleObjectError(SelectorError):
@@ -150,22 +163,30 @@ class NotActionableError(LiberaQtError):
     hint = "Wait for the precondition explicitly, or check whether a modal dialog is covering it."
 
 
-class TimeoutError(LiberaQtError):  # noqa: A001 - intentionally shadows builtin within package
-    """A wait or an agent command exceeded its deadline."""
+class LiberaQtTimeoutError(LiberaQtError, builtins.TimeoutError):
+    """A wait or an agent command exceeded its deadline.
+
+    Python's own ``TimeoutError`` as well, so ``except TimeoutError`` catches it. What was wrong
+    until the time ran out is on ``__cause__``.
+    """
+
+
+#: The name this class had, for ``from liberaqt.errors import TimeoutError``.
+TimeoutError = LiberaQtTimeoutError  # noqa: A001 - the builtin is a base of it
 
 
 class FetchError(LiberaQtError):
     """A URL or document the application opened could not be read at all.
 
-    No such file, no route to the host, or no answer in time. A server that answers with an
-    error status is not this: that is a :class:`~liberaqt.desktop.Page` whose ``status`` says so.
+    No such file, no route to the host, or no answer in time. A server that answers with an error
+    status is not this: that is a ``Page`` whose ``status`` says so.
     """
 
     # The same request a moment later meets the same missing file or dead host.
     retryable = False
 
 
-class IdleTimeoutError(TimeoutError):
+class IdleTimeoutError(LiberaQtTimeoutError):
     """The application did not go idle in time -- after an action, once the action was done.
 
     Every action ends by waiting for idle, and when that wait runs out the action has already
@@ -184,19 +205,19 @@ class UnsupportedOperationError(LiberaQtError):
     retryable = False
 
 
-ERROR_CODE_MAP = {
+ERROR_CODE_MAP: dict[str, type[LiberaQtError]] = {
     "not_found": ObjectNotFoundError,
     "ambiguous": AmbiguousSelectorError,
     "stale": StaleObjectError,
     "not_actionable": NotActionableError,
     "unsupported": UnsupportedOperationError,
-    "invalid_params": ProtocolError,
+    "invalid_params": InvalidArgumentError,
     "internal": LiberaQtError,
-    "timeout": TimeoutError,
+    "timeout": LiberaQtTimeoutError,
 }
 
 
-def from_agent_error(payload: dict, selector: Any = None) -> LiberaQtError:
+def from_agent_error(payload: dict[str, Any], selector: Any = None) -> LiberaQtError:
     """Translate a protocol error object into a Python exception.
 
     Args:
@@ -205,8 +226,8 @@ def from_agent_error(payload: dict, selector: Any = None) -> LiberaQtError:
             failure names what was being looked for.
 
     Returns:
-        The subclass matching ``code``, or :class:`LiberaQtError` for a code this client does not
-        know -- an agent newer than the client must not crash it.
+        The subclass matching ``code``, or ``LiberaQtError`` for a code this client does not know --
+        an agent newer than the client must not crash it.
     """
     code = payload.get("code", "internal")
     message = payload.get("message", "agent error")
@@ -221,8 +242,10 @@ def from_agent_error(payload: dict, selector: Any = None) -> LiberaQtError:
             return ObjectNotFoundError(None, data.get("near_misses"),
                                        message=f"[{code}] {message}", data=data)
         return ObjectNotFoundError(context, data.get("near_misses"), data=data)
-    if cls is AmbiguousSelectorError and context is not None:
-        return AmbiguousSelectorError(context, data.get("matches"), data=data)
-    if cls is ProtocolError and "selector" in data:
+    if cls is AmbiguousSelectorError:
+        # Several rows, tabs or menu entries: the message says which, and how to name one of them.
+        return AmbiguousSelectorError(context, total=data.get("total"),
+                                      message=f"[{code}] {message}", hint="", data=data)
+    if cls is InvalidArgumentError and "selector" in data:
         return InvalidSelectorError(message, data=data)
     return cls(f"[{code}] {message}", data=data)

@@ -1,5 +1,5 @@
 site_name: LiberaQT
-site_description: Modern UI automation for Qt desktop applications
+site_description: Test Qt desktop applications from Python
 site_url: https://sargis2000.github.io/LiberaQt/
 repo_url: https://github.com/sargis2000/LiberaQt
 repo_name: sargis2000/LiberaQt
@@ -114,6 +114,8 @@ nav:
       - Injection: INJECTION.md
       - API philosophy: API.md
   - Project:
-      - Contributing: CONTRIBUTING.md
+      - Changelog: CHANGELOG.md
       - Roadmap: ROADMAP.md
-      - Open questions: OPEN_QUESTIONS.md
+      - Decisions: OPEN_QUESTIONS.md
+      - Security: SECURITY.md
+      - Contributing: CONTRIBUTING.md

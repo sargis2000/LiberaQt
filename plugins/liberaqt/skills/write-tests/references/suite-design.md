@@ -37,6 +37,9 @@ With a shared application, each test starts where the previous one stopped, fail
   application whose layout a test changed with `app.kill()`, which leaves it no time to save.
 - **Find order dependence early.** Run one test on its own, then its whole file. A test that
   passes only in one of the two depends on its neighbours.
+- **After a crash, every later test fails too.** Their `ConnectionLostError` names the test during
+  which the application ended, so start with that one. Keys and mouse buttons that a failed test held
+  down are let go of by the plugin.
 
 ## Page objects: one class per window or dialog
 

@@ -109,8 +109,9 @@ def test_the_pytest_plugin_drives_libero_and_keeps_the_evidence(pytester, libero
                                                                 monkeypatch):
     """The plugin in an inner session, as a user's own suite would run it.
 
-    Its fixtures launch Libero, and a failure writes a screenshot and the protocol history to
-    liberaqt-trace/, named after the test.
+    Its fixtures launch Libero, and a failure writes a picture of each window and the protocol
+    history to liberaqt-trace/, named after the test. How many windows there are is chance, so soon
+    after the start: once it was a menu rolling open beside the "Information" question.
     """
     for key, value in REAL_PROFILE.items():
         monkeypatch.setenv(key, value)
@@ -122,4 +123,6 @@ def test_the_pytest_plugin_drives_libero_and_keeps_the_evidence(pytester, libero
     trace = pytester.path / "liberaqt-trace"
     stem = "test_inner.py_test_a_failure_leaves_its_evidence"
     assert (trace / f"{stem}.jsonl").stat().st_size > 0, sorted(p.name for p in trace.iterdir())
-    assert (trace / f"{stem}.png").read_bytes().startswith(b"\x89PNG")
+    pictures = sorted(trace.glob(f"{stem}*.png"))
+    assert pictures, sorted(p.name for p in trace.iterdir())
+    assert all(p.read_bytes().startswith(b"\x89PNG") for p in pictures), pictures

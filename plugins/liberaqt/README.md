@@ -11,8 +11,8 @@ debug [LiberaQT](https://github.com/sargis2000/LiberaQt) UI tests for your Qt ap
 ```
 
 The plugin teaches Claude to use LiberaQT; it does not install it. You still need the package in the
-environment your tests run in (`pip install "liberaqt[yaml]"`), and an agent for your application's
-ABI (`liberaqt agents install "<your app>"`). Run `liberaqt doctor "<your app>"` to check.
+environment your tests run in (`pip install "liberaqt[yaml]" pytest`), and an agent that fits your
+application (`liberaqt agents install "<your app>"`). Run `liberaqt doctor "<your app>"` to check.
 
 ## What it adds
 
@@ -51,7 +51,7 @@ python <plugin>/skills/review-tests/scripts/lint_liberaqt.py tests/ --github
 ## Versions
 
 The plugin describes one LiberaQT release line, and its version follows the library's. If you
-pin LiberaQT to an older revision, Claude is told to treat the installed package as the authority
+pin LiberaQT to an older version, Claude is told to treat the installed package as the authority
 whenever the two disagree.
 
 Every API name in the plugin is checked against the library by

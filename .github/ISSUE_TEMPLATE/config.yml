@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/sargis2000/LiberaQt/security/advisories/new
+    about: Please report it in private, not as an issue.
+  - name: Documentation
+    url: https://sargis2000.github.io/LiberaQt/
+    about: Installation, the first test, and what to do when an application is not found or not driven.

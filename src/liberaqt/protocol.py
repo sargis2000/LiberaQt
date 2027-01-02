@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 PROTOCOL_VERSION = 1
 
 DEFAULT_TIMEOUT = 5.0        # seconds, per action
@@ -88,21 +90,23 @@ class Cmd:
 class Event:
     """Events the agent pushes without being asked.
 
-    Unlike commands these arrive unsolicited, so the transport demultiplexes them away from
-    request replies and hands them to callbacks registered with :meth:`Application.on`.
+    Unlike commands these arrive unsolicited, so the transport demultiplexes them away from request
+    replies and hands them to callbacks registered with ``Application.on()``.
     """
 
     WINDOW_OPENED = "window.opened"
     WINDOW_CLOSED = "window.closed"
-    OBJECT_DESTROYED = "object.destroyed"
-    APP_MESSAGE = "app.message"
     APP_ABOUT_TO_QUIT = "app.about_to_quit"
     RECORD_ACTION = "record.action"
 
 
+#: The events that an agent sends. The remaining one waits for the recorder.
+EVENTS = frozenset({Event.WINDOW_OPENED, Event.WINDOW_CLOSED, Event.APP_ABOUT_TO_QUIT})
+
+
 # ---------------------------------------------------------------- QVariant <-> JSON
 
-def decode_value(value):
+def decode_value(value: Any) -> Any:
     """Convert an agent-encoded value into a plain Python value.
 
     The agent encodes non-primitive QVariants as tagged dicts so that round-tripping is explicit
@@ -119,7 +123,7 @@ def decode_value(value):
     return value
 
 
-def check_state(info: dict) -> str | None:
+def check_state(info: dict[str, Any]) -> str | None:
     """How something that can be ticked stands, by what ``object.info`` says of it.
 
     Args:
@@ -142,13 +146,13 @@ class OpaqueValue:
     __slots__ = ("type_name", "repr_")
 
     def __init__(self, type_name: str, repr_: str = ""):
-        self.type_name = type_name
-        self.repr_ = repr_
+        self.type_name: str = type_name
+        self.repr_: str = repr_
 
     def __repr__(self) -> str:
         return f"<{self.type_name} {self.repr_}>"
 
-    def __eq__(self, other) -> bool:
+    def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, OpaqueValue)
             and other.type_name == self.type_name

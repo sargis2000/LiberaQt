@@ -6,6 +6,8 @@
 #include <QAbstractItemView>
 #include <QStringList>
 
+#include <algorithm>
+
 namespace liberaqt {
 
 namespace {
@@ -81,21 +83,28 @@ QString ItemHandles::cellOf(const QString &handle, int column)
     return handle.section(PartSeparator, 0, 1) + PartSeparator + QString::number(column);
 }
 
-QString ItemHandles::withText(const QString &scope, const QString &text, bool contains,
+QString ItemHandles::questionOf(const Lookup &lookup)
+{
+    return QStringList{lookup.scope, QString::number(lookup.contains), QString::number(lookup.nth),
+                       lookup.text}
+        .join(PartSeparator);
+}
+
+QString ItemHandles::withText(const QString &scope, const QString &text, bool contains, int nth,
                               const QModelIndex &found)
 {
-    int id = 0;
-    for (auto it = m_lookups.constBegin(); it != m_lookups.constEnd() && !id; ++it) {
-        // A test that polls makes the same lookup over and over, and one entry serves them all.
-        // Not when the earlier one is still following a row of its own, though.
-        if (it->scope == scope && it->text == text && it->contains == contains
-            && (!it->index.isValid() || it->index == found)) {
-            id = it.key();
-        }
-    }
-    if (!id)
-        id = m_nextId++;
-    m_lookups.insert(id, Lookup{scope, text, contains, QPersistentModelIndex(found)});
+    const Lookup lookup{scope, text, contains, nth, QPersistentModelIndex(found)};
+    QList<int> &same = m_asked[questionOf(lookup)];
+    // A test that polls makes the same lookup over and over, and one entry serves them all. Not
+    // when the earlier one is still following a row of its own, though.
+    const auto serves = std::find_if(same.cbegin(), same.cend(), [&](int id) {
+        const QPersistentModelIndex &index = m_lookups[id].index;
+        return !index.isValid() || index == found;
+    });
+    const int id = serves != same.cend() ? *serves : m_nextId++;
+    if (serves == same.cend())
+        same.append(id);
+    m_lookups.insert(id, lookup);
     return viewPart(scope) + PartSeparator + LookupMark + QString::number(id);
 }
 
@@ -163,16 +172,25 @@ QModelIndex ItemHandles::findLookup(QAbstractItemView *view, int id, QString *wh
     // It was removed, filtered out or written over, or its model was reset, which drops every row
     // even when the same ones come straight back. So it is looked for again, just as it was
     // found, and a list that refreshes itself or a filter that is cleared gives it back.
-    const QModelIndex found = search(view, lookup.scope, lookup.text, lookup.contains,
-                                     QStringLiteral("it"), why);
-    if (found.isValid())
-        m_lookups[id].index = found;
-    return found;
+    const QList<QModelIndex> found =
+        search(view, lookup.scope, lookup.text, lookup.contains, qMax(lookup.nth + 1, 2),
+               QStringLiteral("it"), why);
+    const int place = qMax(lookup.nth, 0);
+    if (found.size() <= place || (lookup.nth < 0 && found.size() > 1)) {
+        if (!found.isEmpty()) {
+            *why = QStringLiteral("it was found by '%1', and the rows that read that are not the "
+                                  "same any more")
+                       .arg(lookup.text);
+        }
+        return {};
+    }
+    m_lookups[id].index = found.at(place);
+    return found.at(place);
 }
 
-QModelIndex ItemHandles::search(QAbstractItemView *view, const QString &scope,
-                                const QString &text, bool contains, const QString &within,
-                                QString *why)
+QList<QModelIndex> ItemHandles::search(QAbstractItemView *view, const QString &scope,
+                                       const QString &text, bool contains, int enough,
+                                       const QString &within, QString *why, QString *stopped)
 {
     QModelIndex parent = view->rootIndex();
     if (isItem(scope)) {
@@ -180,25 +198,30 @@ QModelIndex ItemHandles::search(QAbstractItemView *view, const QString &scope,
         if (!parent.isValid())
             return {};
     }
-    QString stopped;
-    const QModelIndex found = m_search.find(view, parent, scope, {text, contains}, &stopped);
-    if (!found.isValid()) {
+    QString shortOf;
+    const QList<QModelIndex> found =
+        m_search.find(view, parent, scope, {text, contains}, enough, &shortOf);
+    if (found.isEmpty()) {
         *why = (contains ? QStringLiteral("no item in %1 contains '%2'")
                          : QStringLiteral("no item in %1 reads '%2'"))
                    .arg(within, text);
-        if (!stopped.isEmpty())
-            *why += QStringLiteral("; ") + stopped;
+        if (!shortOf.isEmpty())
+            *why += QStringLiteral("; ") + shortOf;
     }
+    if (stopped)
+        *stopped = shortOf;
     return found;
 }
 
 void ItemHandles::forgetView(const QString &viewHandle)
 {
     for (auto it = m_lookups.begin(); it != m_lookups.end();) {
-        if (viewPart(it->scope) == viewHandle)
+        if (viewPart(it->scope) == viewHandle) {
+            m_asked.remove(questionOf(*it));
             it = m_lookups.erase(it);
-        else
+        } else {
             ++it;
+        }
     }
 }
 

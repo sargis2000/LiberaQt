@@ -24,8 +24,9 @@ for both. Counts are relationships, never exact numbers.
 from __future__ import annotations
 
 import pytest
+from qt_ui import refusal
 
-from liberaqt import LiberaQt, LiberaQtError
+from liberaqt import LiberaQt
 from liberaqt import selectors as sel
 from liberaqt.locator import Locator
 
@@ -128,14 +129,11 @@ def test_a_near_miss_is_listed_once(scene):
     A typo in the placeholder ranks the field that has one first; it took four of the five places,
     once per path to it.
     """
-    with pytest.raises(LiberaQtError) as excinfo:
-        scene.locator(f"TextField[placeholderText='{PLACEHOLDER}y']").resolve(timeout=0)
-    error = excinfo.value
-    while error.__cause__ is not None:
-        error = error.__cause__
-    texts = [miss.get("text") for miss in error.near_misses]
-    assert texts and texts[0] == PLACEHOLDER, f"the closest field is not ranked first: {texts}"
-    assert texts.count(PLACEHOLDER) == 1, f"the same field was listed more than once: {texts}"
+    field = scene.locator(f"TextField[placeholderText='{PLACEHOLDER}y']")
+    listed = [miss["placeholderText"]
+              for miss in refusal(lambda: field.resolve(timeout=0)).near_misses]
+    assert listed and listed[0] == PLACEHOLDER, f"the closest field is not first: {listed}"
+    assert listed.count(PLACEHOLDER) == 1, f"the same field was listed more than once: {listed}"
 
 
 # ------------------------------------------------------------------ the tree

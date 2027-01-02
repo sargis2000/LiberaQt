@@ -10,6 +10,8 @@ returned. The agent now says where such a tick box is, which only a live test ca
 (``tests/e2e/qt/test_check_live.py``); these pin what the client does with it.
 """
 
+import time
+
 import pytest
 
 from liberaqt.errors import NotActionableError, StaleObjectError, UnsupportedOperationError
@@ -176,7 +178,7 @@ def test_the_click_goes_where_the_tick_box_is():
 def test_without_one_the_agent_picks_the_point():
     session = Tickable()
     _box(session).check()
-    assert session.clicks[0]["pos"] is None
+    assert "pos" not in session.clicks[0]
 
 
 def test_something_with_no_state_is_refused_before_it_is_clicked():
@@ -205,3 +207,23 @@ def test_a_click_that_closes_the_dialog_is_not_a_failure():
     session = Tickable(closes=True)
     _box(session).check()
     assert len(session.clicks) == 1
+
+
+@pytest.mark.parametrize("wrong", ["no", 0, None])
+def test_the_state_wanted_is_true_or_false(wrong):
+    """``set_checked("no")`` ticked the box, since a text that is not empty is true."""
+    session = Tickable(checked=True)
+    with pytest.raises(TypeError, match=f"takes True or False, not {wrong!r}"):
+        _box(session).set_checked(wrong)
+    assert not session.calls
+
+
+def test_the_box_is_waited_for_as_long_as_was_asked():
+    """The timeout was for the click alone; to find the box took the session's."""
+    session = Tickable()
+    session.found = []
+    session.timeouts = TimeoutPolicy(30.0)
+    started = time.monotonic()
+    with pytest.raises(LiberaQtTimeoutError):
+        _box(session).check(timeout=0.1)
+    assert time.monotonic() - started < 5.0

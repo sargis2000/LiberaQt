@@ -23,7 +23,9 @@ import re
 import time
 
 import pytest
+from qt_ui import FILTER, refusal, show_dock
 
+from liberaqt import expect
 from liberaqt.errors import InvalidSelectorError, LiberaQtError
 
 # ------------------------------------------------------------------ the four rules
@@ -109,14 +111,47 @@ def test_negation_excludes_exactly_the_match(win):
 # ------------------------------------------------------------------ pseudo-classes
 
 
-def test_visible_narrows_to_what_is_on_screen(win):
-    """Assistant keeps hidden line edits around, which is what makes this assertable."""
-    total = win.locator("QLineEdit").count
-    shown = win.locator("QLineEdit:visible").count
-    assert 0 < shown < total, (
-        f"expected some but not all line edits visible; got {shown} of {total}"
-    )
-    assert all(loc.is_visible for loc in win.locator("QLineEdit:visible").all())
+def _handles(locator) -> set[str]:
+    return {found.resolve() for found in locator.all()}
+
+
+def test_visible_is_what_is_on_the_screen(win):
+    """A dock behind another one's tab counted as visible, and so did every field in it.
+
+    Qt says so of each, and has moved it to where no screen is.
+    """
+    field = win.locator("QDockWidget#IndexWindow QLineEdit")
+    every = _handles(win.locator("QLineEdit"))
+    for caption, there in (("Contents", False), ("Index", True)):
+        show_dock(win, caption)
+        assert field["visible"], "control: what Qt says of it, in front or not"
+        shown = _handles(win.locator("QLineEdit:visible"))
+        assert (field.is_visible, field.resolve() in shown) == (there, there)
+        assert win.locator("QDockWidget#IndexWindow").is_visible == there
+        (expect(field) if there else expect(field).not_).to_be_visible()
+
+        # Each way of asking for the opposite finds the rest, and nothing else.
+        assert _handles(win.locator(type="QLineEdit", visible=True)) == shown
+        assert _handles(win.locator(type="QLineEdit", visible=False)) == every - shown
+        assert _handles(win.locator("QLineEdit[visible!='true']")) == every - shown
+
+
+def test_what_has_no_size_is_not_visible(fields):
+    """A pane that is pushed shut is "visible" too, and what is in it, and a button of no size."""
+    side, inside, save = (fields.locator(name) for name in ("#side", "#inside", "#save"))
+    for shown in (side, inside, save):
+        expect(shown).to_be_visible()
+    fields.locator("QSplitterHandle").last.drag_to(fields.locator("#fruit"))
+    save["maximumSize"] = [0, 0]
+    expect(save).to_have_property("size", [0, 0])
+    assert side.geometry[2] == 0, f"control: it is not shut: {side.geometry}"
+
+    for hidden in (side, inside, save):
+        assert hidden["visible"], "control: what Qt says of it"
+        assert not hidden.is_visible
+        expect(hidden).to_be_hidden()
+    names = {found.object_name for found in fields.locator("QWidget:visible").all()}
+    assert "notes" in names and not names & {"side", "inside", "save"}
 
 
 def test_enabled_narrows_to_what_can_be_used(win):
@@ -214,8 +249,6 @@ def test_has_not_is_the_complement_of_has(win):
 
 def test_focused_finds_the_field_that_has_focus(win):
     """`:focused` read a property named "focused" that no Qt class has, so it matched nothing."""
-    from test_actions_live import FILTER, show_dock
-
     show_dock(win, "Bookmarks")
     win.locator(FILTER).click()
     focused = win.locator("QLineEdit:focused")
@@ -329,6 +362,15 @@ def test_chaining_off_first_searches_only_inside_that_object(win):
     )
 
 
+def test_every_step_further_down_stays_in_that_object(win, assistant):
+    """The second step below ``.first`` forgot it, and searched every window of the application."""
+    dock = win.locator("QDockWidget#IndexWindow").first
+    fields = dock.locator("QWidget").locator("QLineEdit")
+    assert _handles(fields) == _handles(dock.locator("QLineEdit"))
+    assert 0 < fields.count < win.locator("QLineEdit").count
+    assert _handles(dock.child("QWidget").locator("QLineEdit")) == _handles(fields)
+
+
 def test_a_scoped_chain_stays_lazy(win):
     """Building a chain must not talk to the agent; only resolving it does."""
     chain = win.locator("QDockWidget").first.locator("QPushButton").first
@@ -381,12 +423,7 @@ def test_a_missing_object_reports_what_was_really_there(win):
 
 
 def _near_misses(win, selector: str) -> list[dict]:
-    with pytest.raises(LiberaQtError) as excinfo:
-        win.locator(selector).resolve(timeout=0)
-    error = excinfo.value
-    while error.__cause__ is not None:
-        error = error.__cause__
-    return error.near_misses
+    return refusal(lambda: win.locator(selector).resolve(timeout=0)).near_misses
 
 
 def test_near_misses_put_the_closest_first(win):
@@ -417,6 +454,21 @@ def test_a_type_typo_leads_with_the_nearest_class(win):
     assert misses[0]["class"] == "QToolButton", misses
     assert misses[0]["text"] == "Zoom in", misses
     assert misses[0]["failed_predicates"] == ["type"], misses
+
+
+@pytest.mark.parametrize("selector, step, close, failed", [
+    # The field is there, further down. Nothing was said of that.
+    ("QDockWidget#IndexWindow > QLineEdit", "QLineEdit", "QLineEdit", [">"]),
+    ("QDockWidget#IndexWindow:nth(1)", None, "IndexWindow", [":nth"]),
+    # The last step was blamed, and near misses for it came from the whole window.
+    ("QDockWidget#IndexWindw QLineEdit", "#IndexWindw", "IndexWindow", ["objectName"]),
+])
+def test_a_miss_says_what_was_there_and_what_was_wrong(win, selector, step, close, failed):
+    why = refusal(lambda: win.locator(selector).resolve(timeout=0))
+    nearest = why.near_misses[0]
+    assert close in (nearest["class"], nearest["objectName"]), why.near_misses
+    assert nearest["failed_predicates"] == failed, why.near_misses
+    assert step is None or step in str(why).splitlines()[0], str(why)
 
 
 @pytest.mark.parametrize("selector", [

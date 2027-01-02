@@ -25,11 +25,12 @@ become enabled, then waits for the UI to settle afterwards.
 from __future__ import annotations
 
 import contextlib
+import os
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
-from . import selectors
+from . import _args, selectors
 from .application import Application
 from .desktop import Opened, OpenedUrl, Page, UrlCapture, fetch
 from .errors import (
@@ -38,9 +39,11 @@ from .errors import (
     ConnectionLostError,
     FetchError,
     IdleTimeoutError,
+    InvalidArgumentError,
     InvalidSelectorError,
     LaunchError,
     LiberaQtError,
+    LiberaQtTimeoutError,
     NotActionableError,
     ObjectNotFoundError,
     ProtocolError,
@@ -48,7 +51,6 @@ from .errors import (
     StaleObjectError,
     UnsupportedOperationError,
 )
-from .errors import TimeoutError as LiberaQtTimeoutError
 from .expect import expect
 from .locator import Locator
 from .protocol import PROTOCOL_VERSION
@@ -75,10 +77,10 @@ __version__ = _installed_version()
 __all__ = [
     "liberaqt", "LiberaQt", "Application", "Window", "Locator", "expect", "selectors",
     "ObjectMap", "LiberaQtError", "LaunchError", "AgentMismatchError", "ConnectionLostError",
-    "ProtocolError", "SelectorError", "InvalidSelectorError", "ObjectNotFoundError",
-    "AmbiguousSelectorError", "StaleObjectError", "NotActionableError", "LiberaQtTimeoutError",
-    "IdleTimeoutError", "FetchError", "OpenedUrl", "Opened", "Page", "UrlCapture", "fetch",
-    "UnsupportedOperationError", "PROTOCOL_VERSION", "__version__",
+    "ProtocolError", "InvalidArgumentError", "SelectorError", "InvalidSelectorError",
+    "ObjectNotFoundError", "AmbiguousSelectorError", "StaleObjectError", "NotActionableError",
+    "LiberaQtTimeoutError", "IdleTimeoutError", "FetchError", "OpenedUrl", "Opened", "Page",
+    "UrlCapture", "fetch", "UnsupportedOperationError", "PROTOCOL_VERSION", "__version__",
 ]
 
 
@@ -93,29 +95,30 @@ class LiberaQt:
         slowmo: Seconds to sleep before every command. Useful for watching a test run.
         trace: Whether to log every protocol message, for debugging the driver itself.
         input_mode: How input reaches the application; see
-            :meth:`~liberaqt.application.Application.set_input_mode`. ``None`` leaves the agent on
-            its own default, which is ``"native"``, and costs no round trip.
+            ``Application.set_input_mode()``. ``None`` leaves the agent on its own default, which is
+            ``"native"``, and costs no round trip.
     """
 
-    def __init__(self, default_timeout: float = 5.0, slowmo: float = 0.0, trace: bool = False,
+    def __init__(self, *, default_timeout: float = 5.0, slowmo: float = 0.0, trace: bool = False,
                  input_mode: str | None = None):
-        self.default_timeout = default_timeout
+        _args.mode(input_mode)
+        self.default_timeout: float = default_timeout
         self.slowmo = slowmo
         self.trace = trace
         self.input_mode = input_mode
         self._apps: list[Application] = []
 
     # ------------------------------------------------------------------ launching
-    def launch(self, executable: str, args: list[str] | None = None,
-               cwd: str | None = None, env: dict[str, str] | None = None,
-               qt: str | None = None, object_map: str | None = None,
-               timeout: float = 30.0, headless: bool = False,
-               record: bool = False) -> Application:
+    def launch(self, executable: str | os.PathLike[str],
+               args: Sequence[str | os.PathLike[str]] | None = None, *,
+               cwd: str | os.PathLike[str] | None = None, env: dict[str, str] | None = None,
+               qt: str | None = None, object_map: str | os.PathLike[str] | None = None,
+               timeout: float = 30.0, headless: bool = False) -> Application:
         """Start an application with the agent injected, and wait for it to call home.
 
         Args:
             executable: Path to the application binary, or a name on ``PATH``.
-            args: Arguments passed to the application itself.
+            args: Arguments passed to the application itself, as a list: ``["--lang", "en"]``.
             cwd: Working directory for the new process.
             env: Variables to set for the application, laid over the current environment, e.g.
                 ``{"QT_DEBUG_PLUGINS": "1"}``. The injection variables are added on top. Qt does
@@ -124,26 +127,29 @@ class LiberaQt:
             qt: Force a Qt version such as ``"6.7"`` instead of detecting it from the binary.
                 Needed when the file says nothing about Qt, as a script that starts the real
                 application does.
-            object_map: Path to a YAML object map, which makes :meth:`Window.obj` usable.
+            object_map: Path to a YAML object map, which makes ``Window.obj()`` usable.
             timeout: Seconds to wait for the agent in it to answer.
             headless: Run with the offscreen QPA platform. Linux only.
-            record: Start the agent in recorder mode, as ``liberaqt record`` does.
 
         Returns:
-            A connected :class:`~liberaqt.application.Application`.
+            A connected ``Application``.
 
         Raises:
             LaunchError: The executable is missing, exited early, or no agent reported from it.
             AgentMismatchError: No installed agent matches the application's Qt build.
             ConnectionLostError: The application was still too busy starting to answer.
             LiberaQtError: The object map cannot be read. Nothing has been started then.
+
+        Warns:
+            UserWarning: The agent came with another release than this client, as after an upgrade
+                of the package alone. ``liberaqt agents update`` fetches the one that belongs to it.
         """
         from .launcher import launch as _launch
 
         names = ObjectMap.load(object_map)
         deadline = time.monotonic() + timeout
         process = _launch(executable, args=args, cwd=cwd, env=env, qt=qt,
-                          timeout=timeout, headless=headless, record=record)
+                          timeout=timeout, headless=headless)
         transport = Transport(port=process.port, token=process.token, trace=self.trace)
         try:
             transport.connect(timeout=max(deadline - time.monotonic(), 10.0))
@@ -159,13 +165,15 @@ class LiberaQt:
         self._register(app)
         return app
 
-    def connect(self, port: int, token: str = "", object_map: str | None = None,
+    def connect(self, port: int, *, token: str = "",
+                object_map: str | os.PathLike[str] | None = None,
                 timeout: float = 10.0) -> Application:
         """Attach to an agent that is already listening.
 
-        For applications that embed the agent themselves rather than being launched by us; see
-        ``docs/INJECTION.md`` section 4. The process lifetime is not ours, so :meth:`close`
-        disconnects but never terminates it.
+        For an application that something else starts with the agent's variables set, such as a
+        debugger. ``docs/INJECTION.md`` lists them in section 1; give ``LIBERAQT_PORT`` a number
+        there, and use the same here. The process is not ours, so ``close()`` disconnects and never
+        ends it.
 
         Args:
             port: Loopback port the agent is listening on.
@@ -175,16 +183,24 @@ class LiberaQt:
                 busy, as many are while they start.
 
         Returns:
-            A connected :class:`~liberaqt.application.Application`.
+            A connected ``Application``.
 
         Raises:
             ConnectionLostError: Nothing is listening, nothing answered in time, or the token was
                 rejected.
             LiberaQtError: The object map cannot be read.
         """
+        return self._attach(port, token, object_map, timeout, confirm=True)
+
+    def _attach(self, port: int, token: str, object_map: str | os.PathLike[str] | None,
+                timeout: float, confirm: bool) -> Application:
+        """Connect to an agent, and with ``confirm`` make sure that it took the token."""
         names = ObjectMap.load(object_map)
+        deadline = time.monotonic() + timeout
         transport = Transport(port=port, token=token, trace=self.trace)
         transport.connect(timeout=timeout)
+        if confirm:
+            transport.confirm(max(deadline - time.monotonic(), 0.1))
         session = Session(transport, names, default_timeout=self.default_timeout,
                           slowmo=self.slowmo)
         app = Application(session)
@@ -246,15 +262,20 @@ class LiberaQt:
         self.close()
 
 
-def liberaqt(**kwargs: Any) -> LiberaQt:
-    """Construct a :class:`LiberaQt`.
+def liberaqt(*, default_timeout: float = 5.0, slowmo: float = 0.0, trace: bool = False,
+             input_mode: str | None = None) -> LiberaQt:
+    """Construct a ``LiberaQt``.
 
     A lowercase alias, purely so that ``with liberaqt() as qd:`` reads well at the top of a test.
 
     Args:
-        **kwargs: Passed straight to :class:`LiberaQt`.
+        default_timeout: As for ``LiberaQt``, like the rest.
+        slowmo: Seconds to sleep before every command.
+        trace: Whether to log every protocol message.
+        input_mode: How input reaches the application.
 
     Returns:
-        A new :class:`LiberaQt`.
+        A new ``LiberaQt``.
     """
-    return LiberaQt(**kwargs)
+    return LiberaQt(default_timeout=default_timeout, slowmo=slowmo, trace=trace,
+                    input_mode=input_mode)

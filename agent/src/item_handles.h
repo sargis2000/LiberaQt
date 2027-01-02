@@ -5,6 +5,7 @@
 #include "item_search.h"
 
 #include <QHash>
+#include <QList>
 #include <QPersistentModelIndex>
 #include <QString>
 
@@ -48,8 +49,9 @@ public:
     static QString at(const QString &scope, int row, int column = -1);
     // One cell of the row that the handle of a row, or of another cell of it, names.
     static QString cellOf(const QString &handle, int column);
-    // The row that was `found` beneath `scope` by what it says.
-    QString withText(const QString &scope, const QString &text, bool contains,
+    // The row that was `found` beneath `scope` by what it says: the only one that says so, or the
+    // one at place `nth` of several, counted from 0.
+    QString withText(const QString &scope, const QString &text, bool contains, int nth,
                      const QModelIndex &found);
 
     // The cell a handle names now; for a whole row, the cell it is reached through. An invalid
@@ -59,11 +61,13 @@ public:
     // Drops what is remembered about a view's rows, once the view itself has gone.
     void forgetView(const QString &viewHandle);
 
-    // The first cell that reads `text` in the view, or in the row that `scope` names. An invalid
-    // index when there is none, and `why` then says so of `within`, which is what the message
-    // calls the place that was searched.
-    QModelIndex search(QAbstractItemView *view, const QString &scope, const QString &text,
-                       bool contains, const QString &within, QString *why);
+    // The rows that read `text` in the view, or beneath the row that `scope` names: in each, the
+    // first cell that does. At most `enough` of them, unless that is 0. When there is none, `why`
+    // says so of `within`, which is what the message calls the place that was searched. When not
+    // all of it was, `stopped` says why, if it is given.
+    QList<QModelIndex> search(QAbstractItemView *view, const QString &scope, const QString &text,
+                              bool contains, int enough, const QString &within, QString *why,
+                              QString *stopped = nullptr);
 
     // What to say of a position that is not there. `rowsOf` is what the message calls `parent`.
     static QString outOfRange(const QAbstractItemModel *model, int row, int column,
@@ -75,13 +79,16 @@ private:
         QString scope;
         QString text;
         bool contains = false;
+        int nth = -1;           // its place among several, or -1 for the only one
         // Follows the row while rows are inserted, removed and sorted around it.
         QPersistentModelIndex index;
     };
 
     QModelIndex findLookup(QAbstractItemView *view, int id, QString *why);
+    static QString questionOf(const Lookup &lookup);
 
     QHash<int, Lookup> m_lookups;
+    QHash<QString, QList<int>> m_asked;     // the lookups that ask the same question
     int m_nextId = 1;
     ItemSearch m_search;
 };

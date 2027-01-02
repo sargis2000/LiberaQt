@@ -15,7 +15,7 @@ The agent's half -- evaluating ``has_not``, and ``:focused`` -- is pinned live i
 
 import pytest
 
-from liberaqt import StaleObjectError, UnsupportedOperationError
+from liberaqt import InvalidArgumentError, StaleObjectError, UnsupportedOperationError
 from liberaqt.locator import Locator
 from liberaqt.selectors import parse
 from liberaqt.waits import TimeoutPolicy
@@ -82,6 +82,15 @@ def test_has_not_nested_in_has_is_checked_too():
     outer = Locator(session, parse("QFrame"), "win").filter(has=inner)
     with pytest.raises(UnsupportedOperationError):
         _ = outer.count
+
+
+@pytest.mark.parametrize("condition", ["has", "has_not"])
+def test_a_second_condition_of_a_kind_is_refused(condition):
+    """A step has room for one of each, so the second replaced the first without a word."""
+    once = Locator(FindSession(), parse("QFrame"), "win").filter(**{condition: "QLabel"})
+    with pytest.raises(InvalidArgumentError, match=f"{condition}= already"):
+        once.filter(**{condition: "QPushButton"})
+    assert once.filter(has_text="a").filter(has_text="b").count == 2, "of texts there may be more"
 
 
 # ------------------------------------------------------------------ exists

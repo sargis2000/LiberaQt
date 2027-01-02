@@ -19,7 +19,7 @@ is what lets its own unit tests run on a machine with no Qt installed.
         .venv\Scripts\activate
         ```
 
-    === "Linux / macOS"
+    === "Linux"
 
         ```bash
         python3 -m venv .venv
@@ -31,18 +31,22 @@ is what lets its own unit tests run on a machine with no Qt installed.
 === "Use it in your own tests"
 
     ```bash
-    pip install "liberaqt[yaml]"
+    pip install "liberaqt[yaml]" pytest
     ```
+
+    pytest is a package of its own, and not needed for a script that only uses the library. Any
+    version from 7.0 on will do. `[yaml]` is for [object maps](../guide/object-maps.md).
 
     Pin the version wherever the project lists its test dependencies, so a later release cannot
     alter your test runs:
 
     ```text title="requirements-dev.txt"
-    liberaqt[yaml]==0.1.0.dev10
+    liberaqt[yaml]==0.1.0
+    pytest
     ```
 
-    Every release so far is a pre-release. pip and uv install one without being asked to for as
-    long as no final release exists.
+    That pins the agents as well: `liberaqt agents install` fetches the ones released with the
+    client. What changed between versions is in the [changelog](../CHANGELOG.md).
 
 === "Work on LiberaQT itself"
 
@@ -75,8 +79,8 @@ is what lets its own unit tests run on a machine with no Qt installed.
     PyYAML is compiled for each, and carry the folder in:
 
     ```bash
-    pip download "liberaqt[yaml]" -d wheels
-    pip install --no-index --find-links wheels "liberaqt[yaml]"
+    pip download "liberaqt[yaml]" pytest -d wheels
+    pip install --no-index --find-links wheels "liberaqt[yaml]" pytest
     ```
 
     The agent is one more file to carry, installed with `--from`: see
@@ -114,6 +118,9 @@ liberaqt doctor
 
 `doctor` prints the client version, your Python, the agent cache location, and every agent
 installed. With no agents yet it will say so — that is step 2.
+
+If the shell does not know `liberaqt`, pip has put it into a folder that is not on `PATH`, and said
+so. `python -m liberaqt` is the same command and needs no `PATH`.
 
 ## 2. An agent for your application's ABI
 
@@ -185,8 +192,8 @@ builds a tag from parts, but for *this machine's* architecture: on 64-bit Window
 load.
 
 !!! note "Where agents are downloaded from"
-    By default from the newest release on GitHub,
-    `https://github.com/sargis2000/LiberaQt/releases/latest/download/<tag>.zip`, which carries
+    By default from the client's own release on GitHub, for 0.1.0
+    `https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0/<tag>.zip`. A release carries
     Linux (gcc) and Windows (MSVC and MinGW) builds for Qt 5.15, 6.5 and 6.7, plus 32-bit
     Windows builds for Qt 5.15.
     For an internal mirror, point `LIBERAQT_AGENT_BASE_URL` at any location holding `<tag>.zip`
@@ -342,7 +349,7 @@ installed one with the same tag, and a debug agent is of no use to a release bui
 | Platform | Location |
 |----------|----------|
 | Windows | `%LOCALAPPDATA%\liberaqt\agents\` |
-| Linux, macOS | `$XDG_CACHE_HOME/liberaqt/agents/`, else `~/.cache/liberaqt/agents/` |
+| Linux | `$XDG_CACHE_HOME/liberaqt/agents/`, else `~/.cache/liberaqt/agents/` |
 
 `LIBERAQT_AGENT_PATH` overrides the cache with a directory of `<tag>/` install prefixes, which is
 useful in CI. It is searched first, and `liberaqt agents update` never writes into it.
@@ -364,8 +371,8 @@ for an application that was shipped without it. Each application loads the one i
 
 !!! danger "Agents are not versioned with the repository"
     They live in the cache, so pulling a new revision of the source does **not** update them.
-    After changing anything in `agent/`, rebuild every ABI you use. `liberaqt doctor` flags an
-    agent that predates the per-ABI plugin keys as `STALE`.
+    After changing anything in `agent/`, rebuild every ABI you use. `liberaqt agents list` says
+    which revision each one was built from.
 
 ## 4. Verify
 
@@ -374,7 +381,7 @@ liberaqt doctor "C:\Program Files\YourApp\yourapp.exe"
 ```
 
 ```title="Output"
-liberaqt 0.1.0.dev10  (protocol 1)
+liberaqt 0.1.0  (protocol 1)
 python   3.12.7  on windows-x86_64
 cache    C:\Users\you\AppData\Local\liberaqt
 agents installed:
@@ -389,3 +396,17 @@ OK
 
 You are ready for [your first test](first-test.md). On Linux, [Linux](../guide/linux.md) covers
 what differs there: displays, Wayland, start scripts and a distribution's own Qt.
+
+## Upgrading
+
+Both parts, one after the other:
+
+```bash
+pip install -U "liberaqt[yaml]"
+liberaqt agents update
+```
+
+The second command fetches the agents that belong to the client you have just installed. When it is
+left out, `liberaqt doctor` says so. An application that is running meanwhile keeps its agent until
+it is started again. The [changelog](../CHANGELOG.md) names what may need a change in your
+tests.

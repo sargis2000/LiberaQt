@@ -210,8 +210,8 @@ Libero's IP core configurator is a separate `coreconfig.exe`, invisible to Liber
 ## Other injection modes
 
 Fallbacks such as LD_PRELOAD, Windows DLL injection and opt-in embedding are described in
-`docs/INJECTION.md` but **not implemented**: `agent/preload/` and `agent/injector_win/` hold a
-README each and no source. Generic-plugin injection is the only mode that works today.
+`docs/INJECTION.md` but **not implemented**, and there is no source of any of them. Generic-plugin
+injection is the only mode that works today.
 
 ## Where it is tested
 

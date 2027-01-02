@@ -1,9 +1,10 @@
 # LiberaQT — Getting the agent into the process
 
-Four mechanisms, in order of preference. The launcher tries them in order and `liberaqt doctor`
-explains which one applies to a given app.
+There is one way in today: Qt's own generic plugins, which section 1 describes. `liberaqt doctor`
+says whether it works for an application. Sections 2 to 4 are three other ways, for the cases that
+this one cannot reach. **None of them is implemented**, and no part of them comes with a release.
 
-## 1. Qt generic plugin (primary, default)
+## 1. Qt generic plugin
 
 `QGuiApplication`'s constructor instantiates every plugin named in the `QT_QPA_GENERIC_PLUGINS`
 environment variable (or the `-plugin` command-line argument) through `QGenericPluginFactory`.
@@ -82,29 +83,29 @@ not load, or in an application that ended as it started:
 plugin does not inherit the application's `RUNPATH`, so for a library that the application has not
 loaded itself, such as QtWidgets in a program written in QML, the system would look elsewhere.
 
-For static Qt builds, plugin loading is unavailable — use mechanism 4.
+A static build of Qt cannot load plugins at all. Only section 4 would help there.
 
-## 2. LD_PRELOAD (Linux fallback)
+## 2. LD_PRELOAD on Linux (not implemented)
 
 `LD_PRELOAD=libliberaqt_preload.so` with a constructor that dlopens the agent and hooks
 `QCoreApplication` construction. Useful when the app clears `QT_QPA_GENERIC_PLUGINS`, uses a
 custom plugin loader, or bundles its own `qt.conf` that overrides `QT_PLUGIN_PATH`. Same ABI
 constraint applies.
 
-## 3. Runtime injection into a running process (attach mode)
+## 3. Injection into a running process (not implemented)
 
 * **Linux:** `ptrace`-based `dlopen` injection (GammaRay/`injector` style), or `gdb -p` with a
   `call dlopen(...)` one-liner where gdb is available. Requires `ptrace_scope` permission.
-* **Windows:** `CreateRemoteThread` + `LoadLibraryW` in the target. Requires matching bitness and
-  usually triggers EDR/AV heuristics — document this prominently, it is the #1 support question
-  for tools in this space.
+* **Windows:** `CreateRemoteThread` + `LoadLibraryW` in the target. Requires matching bitness, and
+  `SeDebugPrivilege` for a process of another user. Security software usually takes it for an
+  attack, so it would have to be allowed on each computer.
 
-Attach mode is inherently more fragile (windows already exist, some state is unobservable). It is
-a v0.3 feature, not v0.1, and the docs should steer people to launch mode.
+This is more fragile than a launch: the windows exist already, and some of the state cannot be
+observed any more.
 
-## 4. In-app opt-in (most robust, requires app cooperation)
+## 4. An agent linked into the application (not implemented)
 
-Ship a tiny header-only shim:
+The application would be built with the agent in it, and start it itself:
 
 ```cpp
 #include <liberaqt/embed.h>
@@ -115,22 +116,20 @@ int main(int argc, char** argv) {
 }
 ```
 
-Compiled into a test build of the app, this sidesteps every ABI and injection problem: the agent
-is just a linked library. Recommended for teams that control the app's build — which, for an
-in-house automation tool, is usually the case. Also the only option for statically-linked Qt.
+In a test build of the application, this avoids every question of ABI and injection, because the
+agent is one more library that it links. It needs control over how the application is built. It is
+also the only option for a statically linked Qt.
 
-## 4a. When none of this can work: statically-linked Qt
+### Why nothing else reaches a statically linked Qt
 
-Modes 1–3 all end with the agent running inside the process and calling into the host's Qt. A
-statically-linked Qt defeats that in two independent ways:
+Sections 1 to 3 all end with the agent running inside the process and calling into the
+application's Qt. A statically linked Qt defeats that in two independent ways:
 
 * There is no plugin loader to hook. `QT_QPA_GENERIC_PLUGINS` works by having Qt search for and
   load external plugin binaries at runtime; a static build resolves its plugins at link time.
 * An agent that brought its own Qt would put two independent copies of Qt in one process — two
   `QCoreApplication::instance()`, two type registries, two event dispatchers. That is undefined
   behaviour, not a workaround, so DLL injection does not rescue it either.
-
-Mode 4 is the only route, and it requires building the application yourself.
 
 `liberaqt doctor` detects this and says so, rather than reporting a missing agent. It reads the
 `QLibraryInfo::build()` stamp that Qt writes into whichever binary carries QtCore — the shared
@@ -148,17 +147,15 @@ applications almost always ship Qt as DLLs, because their own plugin architectur
 
 ## 5. Security posture
 
-The agent is a remote-code-execution surface by design (`object.invoke`, `quick.evaluate`).
-Mitigations, all on by default:
+The agent is a remote-code-execution surface by design (`object.invoke`). [Security](SECURITY.md)
+says what that means for whoever uses it. What it does about it, all on by default:
 
 * Bind `127.0.0.1` only, never `0.0.0.0`.
 * Require a per-launch token passed out-of-band via environment.
 * Refuse to start unless `LIBERAQT_TOKEN` is present — so a shipped binary that accidentally
   contains the plugin does nothing in production.
 * Single client connection; reject concurrent connects.
-* Loud `qWarning` on startup: the process is automatable.
-
-The README must state plainly that the agent should never be shipped in a production build.
+* A line in the application's log on startup: the process is automatable.
 
 ## 6. Startup handshake sequence
 
@@ -245,12 +242,12 @@ and simply has no agent: environment delivered with its token, plugin present on
 problem. Reordering the path does not fix it, it only moves the failure: with the 64-bit directory
 first, 32-bit Libero could no longer load *its* agent and never reported a port.
 
-So each build advertises a key of its own. **Pointer size alone is not enough**, which cost a
-second round of the same bug: a 64-bit MinGW plugin and a 64-bit MSVC plugin both claimed
-`liberaqt_64`, and installing one stopped an MSVC application finding the other. The key names Qt
-minor version, pointer size and compiler together -- `liberaqt_5_15_64_msvc`,
-`liberaqt_6_7_64_gnu` -- and is generated by `agent/CMakeLists.txt` into `liberaqt_plugin.json`,
-with `plugin_key_for()` in `agent_registry.py` deriving the same string from an install tag. The launcher names them all in
+So each build advertises a key of its own. **Pointer size alone is not enough**, which cost a second
+round of the same bug: a 64-bit MinGW plugin and a 64-bit MSVC plugin both claimed `liberaqt_64`,
+and installing one stopped an MSVC application finding the other. The key names Qt minor version,
+pointer size and compiler together -- `liberaqt_5_15_64_msvc`, `liberaqt_6_7_64_gnu` -- and is
+generated by `agent/CMakeLists.txt` into `liberaqt_plugin.json`, with `plugin_key_for()` in
+`agent_registry.py` deriving the same string from an install tag. The launcher names them all in
 `QT_QPA_GENERIC_PLUGINS`, so each process asks for the one it can load and is refused the others
 harmlessly. Where a process could load several, such as the 6.7 and the 6.5 agent, or both plugins
 of one, the first to start is the only one: it notes so in the process, and the others stay asleep.

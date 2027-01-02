@@ -298,6 +298,15 @@ def test_value_is_only_there_after_the_block():
         _ = expected.value
 
 
+@pytest.mark.parametrize("schemes, sent", [
+    ("https", ["https"]), (["http", "file"], ["http", "file"])])
+def test_one_scheme_may_be_given_as_a_text(schemes, sent):
+    """``schemes="https"`` was h, t, t, p and s, and no link has one of those: none was caught."""
+    session = FakeSession()
+    UrlCapture(session, schemes).start()
+    assert next(p for cmd, p in session.calls if cmd == "desktop.capture_urls")["schemes"] == sent
+
+
 def test_an_unknown_kind_is_refused():
     with pytest.raises(ValueError, match="url, process, window"):
         ExpectOpened(FakeApp(FakeSession()), kind="tab")
@@ -312,10 +321,11 @@ LINKS = [
 
 
 class LinkSession:
-    def __init__(self):
+    def __init__(self, *links):
         self.timeouts = TimeoutPolicy(0.3)
         self.slowmo = 0.0
         self.calls: list = []
+        self.links = list(links) or LINKS
 
     def call(self, cmd, params=None, timeout=None, selector=None):
         self.calls.append((cmd, dict(params or {})))
@@ -324,7 +334,7 @@ class LinkSession:
         if cmd == "widget.links":
             if (params or {}).get("reveal") == 1:
                 return {"links": [LINKS[0], {**LINKS[1], "y": 120, "visible": True}]}
-            return {"links": LINKS}
+            return {"links": self.links}
         return {}
 
     def wait_for_idle(self, **kw):
@@ -364,6 +374,23 @@ def test_click_link_wants_exactly_one_of_text_and_href():
         loc.click_link()
     with pytest.raises(ValueError):
         loc.click_link("Tutorials", href="https://b.example/")
+
+
+def test_links_that_read_the_same_are_one_only_if_they_lead_to_one_place():
+    """The first was followed, wherever it led: a page has many a "here" and "more"."""
+    first = {**LINKS[0], "text": "more"}
+    elsewhere, again = {**first, "href": "https://b.example/", "x": 80}, {**first, "x": 120}
+    session = LinkSession(first, elsewhere, again)
+    browser = Locator(session, parse("QTextBrowser"), "win")
+    with pytest.raises(LiberaQtTimeoutError, match="Give the href") as excinfo:
+        browser.click_link("more", timeout=0)
+    assert ("3 links read 'more', and lead to different places: 'https://a.example/', "
+            "'https://b.example/'") in str(excinfo.value)
+    browser.click_link(href="https://b.example/")
+
+    session.links = [first, again]
+    browser.click_link("more")
+    assert [p["pos"] for cmd, p in session.calls if cmd == "input.click"] == [[80, 12], [40, 12]]
 
 
 def test_the_package_exports_the_desktop_types():

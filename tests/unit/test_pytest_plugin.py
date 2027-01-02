@@ -78,6 +78,15 @@ def test_the_skip_names_the_file_it_looked_at(pytester):
     result.stdout.fnmatch_lines(["*no `executable` in *liberaqt.toml*"])
 
 
+def test_a_file_that_is_not_toml_is_named(pytester):
+    """It was the parser's own error: a line and a column, and not of which file."""
+    pytester.makefile(".toml", liberaqt="[liberaqt]\nexecutable = C:/app.exe\n")
+    pytester.makepyfile(REPORTS_TIMEOUT)
+    result = _run(pytester)
+    result.stdout.fnmatch_lines(["*liberaqt.toml cannot be read: *line 2*"])
+    result.assert_outcomes(errors=1)
+
+
 def test_the_skip_says_when_there_is_no_file_at_all(pytester):
     pytester.makepyfile("def test_x(app):\n    pass\n")
     result = _run(pytester, "-rs")
@@ -297,6 +306,131 @@ def test_an_xdist_worker_clears_nothing(tmp_path):
     session = SimpleNamespace(config=SimpleNamespace(rootdir=tmp_path, workerinput={}))
     pytest_plugin.pytest_sessionstart(session)
     assert (trace / "other_worker.png").exists()
+
+
+# ------------------------------------------------------------------ between two tests
+
+
+class SharedApp:
+    """An application that several tests use, as far as the plugin has to do with it between them.
+
+    Args:
+        held: What :meth:`Session.release_held` raises, or None.
+        gone: Whether the application has ended by itself.
+    """
+
+    def __init__(self, held=None, gone=False, closed=False):
+        self.released = 0
+        self._held, self._closed = held, closed
+        self._session = self
+        self.transport = SimpleNamespace(was_dropped=gone, lost_during="")
+
+    def release_held(self):
+        self.released += 1
+        if self._held:
+            raise self._held
+
+
+def _after(nodeid, *applications):
+    stash = {pytest_plugin._DRIVER: SimpleNamespace(_apps=list(applications))}
+    pytest_plugin.pytest_runtest_teardown(
+        SimpleNamespace(config=SimpleNamespace(stash=stash), nodeid=nodeid))
+
+
+def test_a_key_that_a_test_left_down_is_let_go_of_before_the_next_one():
+    """A failure between ``down("Shift")`` and ``up`` left it down for every later test."""
+    shared, closed = SharedApp(), SharedApp(closed=True)
+    _after("test_a.py::test_x", shared, closed)
+    assert (shared.released, closed.released) == (1, 0)
+
+
+def test_a_key_that_cannot_be_let_go_of_is_said_and_fails_nothing():
+    stuck = SharedApp(held=UnsupportedOperationError("the agent does not know how"))
+    with pytest.warns(UserWarning, match=r"still be held down after test_a\.py::test_x: the agent"):
+        _after("test_a.py::test_x", stuck)
+
+
+def test_the_test_in_which_an_application_went_is_noted_and_no_later_one():
+    lost, running = SharedApp(gone=True), SharedApp()
+    for nodeid in ("test_a.py::test_x", "test_a.py::test_y"):
+        _after(nodeid, lost, running)
+    assert lost.transport.lost_during == "test_a.py::test_x"
+    assert running.transport.lost_during == ""
+
+
+def test_a_run_without_an_application_has_nothing_to_do_between_tests():
+    pytest_plugin.pytest_runtest_teardown(
+        SimpleNamespace(config=SimpleNamespace(stash={}), nodeid="test_a.py::test_x"))
+
+
+#: Four tests that share one application, which answers every command and crashes at one.
+SHARING = """
+import json
+import socket
+import threading
+
+import pytest
+
+from liberaqt.errors import ConnectionLostError
+from liberaqt.keyboard import Keyboard
+from liberaqt.protocol import PROTOCOL_VERSION
+
+
+@pytest.fixture(scope="session")
+def shared(liberaqt):
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        connection, _ = server.accept()
+
+        def say(**message):
+            connection.sendall(json.dumps(message).encode() + b"\\n")
+
+        say(type="hello", protocol=PROTOCOL_VERSION, agent="test", qt="6.7.0", pid=1)
+        for line in connection.makefile():
+            message = json.loads(line)
+            if message.get("cmd") == "crash":
+                return connection.shutdown(socket.SHUT_RDWR)
+            if message.get("cmd", "").startswith("input."):
+                print("ASKED", message["cmd"], message["params"])
+            if "cmd" in message:
+                say(id=message["id"], ok=True, result={})
+
+    threading.Thread(target=serve, daemon=True).start()
+    return liberaqt.connect(server.getsockname()[1], token="tok", timeout=5)
+
+
+def test_holds_a_key(shared):
+    Keyboard(shared._session).down("Shift")
+    raise ValueError("before the key is let go of")
+
+
+def test_after_it(shared):
+    print("NEXT")
+
+
+def test_crashes_it(shared):
+    with pytest.raises(ConnectionLostError):
+        shared._session.call("crash")
+
+
+def test_after_that(shared):
+    shared.windows
+"""
+
+
+def test_tests_that_share_an_application_know_what_happened_before_them(pytester):
+    """The whole of it, in a real run: a key let go of, and a crash named where it is noticed."""
+    pytester.makepyfile(test_a=SHARING)
+    result = _run(pytester, "-W", "ignore")
+    result.assert_outcomes(passed=2, failed=2)
+    result.stdout.fnmatch_lines([
+        "*ASKED input.press *Shift*",
+        "*ASKED input.release {'all': True}*",
+        "*NEXT*",
+        "*the application is gone: it has crashed, or something ended it, during "
+        "test_a.py::test_crashes_it*",
+    ])
 
 
 # ------------------------------------------------------------------ what the trace contains

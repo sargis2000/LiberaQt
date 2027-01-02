@@ -2,6 +2,7 @@
 // Copyright 2026 Sargis Khachatryan
 #pragma once
 
+#include <QByteArray>
 #include <QList>
 #include <QRect>
 #include <QVariantList>
@@ -25,7 +26,25 @@ class ObjectRegistry;
 class WidgetBackend
 {
 public:
+    // Every window of the application, in the order in which they first came to be shown: the
+    // widget for one that a widget stands in, and the QWindow itself for any other, such as a Qt
+    // Quick window. After these come the widgets that never had a window.
+    static QList<QObject *> topLevels();
+
+    // The windows on screen, in that order.
     static QVariantList listWindows(ObjectRegistry &registry);
+
+    // Whether an object is shown, as far as its own window can tell: not hidden, and not cut down
+    // to nothing by what it is drawn in, as a dock behind another one's tab, a pane that is folded
+    // away and a widget without a size are. Qt's isVisible() is true for all of these. One that is
+    // only scrolled out of view is shown: it is where a user would look for it.
+    static bool isShown(const QObject *object);
+
+    // Whether an object shows something else in place of what is typed into it, as a password
+    // field does. What is in it must not get into a log.
+    static bool isSecret(const QObject *object);
+    // Whether reading one of its properties gives that away.
+    static bool isSecret(const QObject *object, const QByteArray &property);
     static QVariantMap describe(QObject *object, ObjectRegistry &registry);
     // `handle` is the one `root` came from: beneath a row there are only the widgets in it.
     static QVariantMap dumpTree(QObject *root, const QString &handle, ObjectRegistry &registry,
@@ -65,6 +84,10 @@ public:
     // Whether a modal window keeps input away from this one. A window that was opened from the
     // modal one is not behind it.
     static bool isBehindModal(const QWindow *window);
+    // Says which one does, or nothing. Qt drops input past it without a word.
+    static QString modalProblem(const QWindow *window);
+    // The same for a widget, which gets its input all the same while it is in an open popup.
+    static QString modalProblem(const QWidget *widget);
 
     // Centre of the object in window coordinates, adjusted if the centre is obscured.
     static bool interactionPoint(QObject *object, QPoint *out);
@@ -88,6 +111,11 @@ public:
     // Rows and cells are not QObjects, so they are named by handles that ObjectRegistry resolves
     // to their view (see ItemHandles). Every command takes one: clicking it clicks the item,
     // describing it describes the item, and one whose item has gone is `stale`.
+    //
+    // A text that several rows read is `ambiguous`, unless `nth` says which of them is meant,
+    // counted from 0 in the order the view shows them in, or from the end if it is negative. With
+    // `all`, itemRect() gives what it says of one item for each of them, up to `limit`, and their
+    // `total`, which may be 0.
     //
     // Input scrolls its item into view first, which opens the branches it is in. Looking an item
     // up and describing it do only if `reveal` says so.
@@ -148,6 +176,16 @@ public:
     static QList<QObject *> itemWidgets(QObject *object, const QString &handle,
                                         const ObjectRegistry &registry);
 
+    // The widget inside a row or a cell that its window gives the keys to: the editor that is open
+    // there, as a rule. Null when none of them has the focus.
+    static QWidget *itemEditor(QObject *object, const QString &handle,
+                               const ObjectRegistry &registry);
+
+    // The widget that keys meant for a row or a cell go to: its editor, or its view, which gives
+    // them to its current row or cell. So this throws `not_actionable` for one that is not that.
+    static QWidget *itemKeyWidget(QObject *object, const QString &handle,
+                                  const ObjectRegistry &registry);
+
     // Where to draw a highlight for a handle: the window to parent the overlay to, and the part
     // of the object that shows, in that window's coordinates. For a row or a cell that is the
     // item rather than the whole view.
@@ -177,8 +215,13 @@ public:
                                      QMenuBar **barOut);
 
     // The row a combo-box selection names, by "text" or "index"/"row", with the available
-    // entries in the error when it names none. A disabled one is refused.
+    // entries in the error when it names none. A disabled one is refused, and so is a text that
+    // several entries read.
     static int comboEntry(QComboBox *combo, const QVariantMap &params);
+
+    // Why a click on such a part would do nothing, or nothing: a spin box at the end of its range
+    // has the arrow that leads on switched off.
+    static QString partProblem(QWidget *widget, const QString &part);
 
     // A named clickable sub-part of a widget -- a spin box's "spin_up" / "spin_down" arrows, a
     // combo box's "combo_arrow" -- located through QStyle so the point is right for whatever

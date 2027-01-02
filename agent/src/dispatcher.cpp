@@ -122,6 +122,22 @@ QStringList menuPathOf(const QVariantMap &params)
     return path;
 }
 
+// What a command reads or calls by name. That is an object, so never a row or a cell, although
+// their handles resolve to one: their view. It answered for them, so that `enabled` of a row that
+// is switched off was true, and the slot `clear` of one row emptied the view.
+QObject *objectNamed(const ObjectRegistry &registry, const QVariantMap &params)
+{
+    const QString handle = params.value(QStringLiteral("handle")).toString();
+    QObject *object = registry.resolve(handle);
+    if (ItemHandles::isItem(handle)) {
+        throw CommandError(ErrorCode::Unsupported,
+                           QStringLiteral("a row or a cell is not an object, so it has no "
+                                          "properties, methods or signals; its view has them, and "
+                                          "is what parent() gives"));
+    }
+    return object;
+}
+
 // Where to right-click: `pos`, when the caller names a point inside the target -- a canvas that
 // paints its own contents has nothing in its object tree to aim at -- else the target's own
 // interaction point.
@@ -278,8 +294,10 @@ void Dispatcher::registerBuiltins()
         SelectorEngine engine(m_registry);
         if (ItemHandles::isItem(rootHandle))
             engine.searchItem(root, WidgetBackend::itemWidgets(root, rootHandle, m_registry));
+        int failedStep = -1;
         const auto matches = engine.find(selector, root,
-                                         params.value(QStringLiteral("limit")).toInt());
+                                         params.value(QStringLiteral("limit")).toInt(),
+                                         &failedStep);
 
         QVariantList handles;
         for (QObject *o : matches)
@@ -289,7 +307,9 @@ void Dispatcher::registerBuiltins()
         out.insert(QStringLiteral("handles"), handles);
         if (handles.isEmpty()) {
             // Near misses are what turn "not found" from a dead end into a diagnosis.
-            out.insert(QStringLiteral("near_misses"), engine.nearMisses(selector, root, 5));
+            out.insert(QStringLiteral("failed_step"), failedStep);
+            out.insert(QStringLiteral("near_misses"),
+                       engine.nearMisses(selector, failedStep, root, 5));
         }
         return out;
     });
@@ -316,16 +336,22 @@ void Dispatcher::registerBuiltins()
     // parent; with one it climbs until an ancestor matches, which is what makes it useful in
     // practice -- a view is rarely a direct child of the dock it lives in.
     registerCommand(QStringLiteral("object.ancestor"), [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
-        const QString className = QString::fromUtf8(object->metaObject()->className());
+        const QString handle = params.value(QStringLiteral("handle")).toString();
+        QObject *object = m_registry.resolve(handle);
+        // Above a row or a cell is the view it is in, which is what its handle resolves to.
+        QObject *parent = ItemHandles::isItem(handle) ? object : object->parent();
+        QString below = QString::fromUtf8(object->metaObject()->className());
+        if (ItemHandles::isItem(handle)) {
+            below.prepend(ItemHandles::isRow(handle) ? QStringLiteral("a row of ")
+                                                     : QStringLiteral("a cell of "));
+        }
         QVariantMap out;
 
         if (!params.contains(QStringLiteral("selector"))) {
-            QObject *parent = object->parent();
             if (!parent) {
                 throw CommandError(ErrorCode::NotFound,
                                    QStringLiteral("%1 has no parent; it is a root object")
-                                       .arg(className));
+                                       .arg(below));
             }
             out.insert(QStringLiteral("handle"), m_registry.handleFor(parent));
             return out;
@@ -335,7 +361,7 @@ void Dispatcher::registerBuiltins()
             params.value(QStringLiteral("selector")).toMap());
         SelectorEngine engine(m_registry);
         QStringList climbed;
-        for (QObject *ancestor = object->parent(); ancestor; ancestor = ancestor->parent()) {
+        for (QObject *ancestor = parent; ancestor; ancestor = ancestor->parent()) {
             if (engine.matchesSelector(ancestor, want)) {
                 out.insert(QStringLiteral("handle"), m_registry.handleFor(ancestor));
                 return out;
@@ -346,7 +372,7 @@ void Dispatcher::registerBuiltins()
         // what was actually there, which is usually enough to spot the selector's mistake.
         throw CommandError(ErrorCode::NotFound,
                            QStringLiteral("no ancestor of %1 matches '%2'; walked up through %3")
-                               .arg(className, want.source,
+                               .arg(below, want.source,
                                     climbed.isEmpty() ? QStringLiteral("nothing (no parent)")
                                                       : climbed.join(QStringLiteral(" -> "))));
     });
@@ -407,9 +433,11 @@ void Dispatcher::registerBuiltins()
     // ---- properties ------------------------------------------------------
     registerCommand(QStringLiteral("object.get_property"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         const QByteArray name = params.value(QStringLiteral("name")).toString().toUtf8();
         QVariantMap out;
+        if (WidgetBackend::isSecret(object, name))
+            out.insert(QStringLiteral("secret"), true);
         out.insert(QStringLiteral("value"), ValueCodec::encode(object->property(name.constData())));
         // Null is a value as well, so a name that means nothing here has to be told apart from it:
         // a misspelt one read as null, and an assertion that it was not `true` always passed.
@@ -421,7 +449,7 @@ void Dispatcher::registerBuiltins()
 
     registerCommand(QStringLiteral("object.set_property"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         const QString name = params.value(QStringLiteral("name")).toString();
         QVariant value = ValueCodec::decode(params.value(QStringLiteral("value")));
 
@@ -429,34 +457,46 @@ void Dispatcher::registerBuiltins()
         // QSize/QPoint/QRect properties -- which is how geometry is written (QWidget exposes
         // size and pos as properties whose setters are resize() and move()).
         const QMetaObject *mo = object->metaObject();
+        const QString cls = QString::fromUtf8(mo->className());
         const int index = mo->indexOfProperty(name.toUtf8().constData());
+        // setProperty() makes a new property of a name that it does not know.
+        if (index < 0 && !object->dynamicPropertyNames().contains(name.toUtf8())) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("%1 has no property '%2'").arg(cls, name));
+        }
+        if (index >= 0 && !mo->property(index).isWritable()) {
+            throw CommandError(ErrorCode::Unsupported,
+                               QStringLiteral("the property '%1' of %2 can only be read")
+                                   .arg(name, cls));
+        }
         if (index >= 0)
             value = ValueCodec::coerce(value, compat::propertyTypeId(mo->property(index)));
 
-        const bool ok = object->setProperty(name.toUtf8().constData(), value);
-        if (!ok)
+        if (!object->setProperty(name.toUtf8().constData(), value) && index >= 0) {
             throw CommandError(ErrorCode::Unsupported,
-                               QStringLiteral("no writable property '%1' on %2")
-                                   .arg(name, QString::fromUtf8(object->metaObject()->className())));
-        return QVariantMap{};
+                               QStringLiteral("the property '%1' of %2 is a %3, and cannot take "
+                                              "this value")
+                                   .arg(name, cls,
+                                        QString::fromUtf8(mo->property(index).typeName())));
+        }
+        QVariantMap out;
+        if (WidgetBackend::isSecret(object, name.toUtf8()))
+            out.insert(QStringLiteral("secret"), true);
+        return out;
     });
 
     registerCommand(QStringLiteral("object.invoke"), [this](const QVariantMap &params) -> QVariant {
         const QString handle = params.value(QStringLiteral("handle")).toString();
-        QObject *object = m_registry.resolve(handle);
         const QString method = params.value(QStringLiteral("method")).toString();
         if (method.isEmpty())
             throw CommandError(ErrorCode::InvalidParams, QStringLiteral("'method' is required"));
         const QVariantList args = params.value(QStringLiteral("args")).toList();
         // "__" names are operations Qt does not expose as slots; see WidgetBackend::synthetic.
         if (method.startsWith(QLatin1String("__")))
-            return WidgetBackend::synthetic(object, method, handle, m_registry);
-        return MetaInvoke::call(object, method, args,
+            return WidgetBackend::synthetic(m_registry.resolve(handle), method, handle, m_registry);
+        return MetaInvoke::call(objectNamed(m_registry, params), method, args,
                                 params.value(QStringLiteral("queued")).toBool());
     });
-
-    // TODO(m1): object.list_properties, quick.*, widget.*, record.*
-    // Each new command needs: PROTOCOL.md entry, handler here, Python method, and a test.
 
     // ---- synchronisation -------------------------------------------------
     // Asynchronous: the wait is driven by the event loop rather than pumping it, so the reply
@@ -488,7 +528,7 @@ void Dispatcher::registerBuiltins()
     // Asynchronous by necessity: the point is to let the application run until it emits.
     registerAsyncCommand(QStringLiteral("sync.wait_signal"),
                          [this](const QVariantMap &params, Resolver resolve, Rejecter reject) {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         const QString name = params.value(QStringLiteral("signal")).toString();
         const int timeoutMs = params.value(QStringLiteral("timeout_ms"), 5000).toInt();
 
@@ -653,19 +693,18 @@ void Dispatcher::registerBuiltins()
         QVariantMap out;
         QAction *leaf = chain.last();
         out.insert(QStringLiteral("enabled"), leaf->isEnabled());
+        out.insert(QStringLiteral("checkable"), leaf->isCheckable());
         out.insert(QStringLiteral("checked"), leaf->isChecked());
-        QString label = leaf->text();
-        out.insert(QStringLiteral("text"), label.remove(QLatin1Char('&')));
+        out.insert(QStringLiteral("text"), SelectorEngine::withoutMnemonics(leaf->text()));
         if (params.value(QStringLiteral("probe")).toBool()) {
             resolve(out);
             return;
         }
         for (QAction *action : chain) {
             if (!action->isEnabled()) {
-                QString name = action->text();
                 throw CommandError(ErrorCode::NotActionable,
                                    QStringLiteral("the menu entry '%1' is disabled")
-                                       .arg(name.remove(QLatin1Char('&'))));
+                                       .arg(SelectorEngine::withoutMnemonics(action->text())));
             }
         }
         // Queued for the same reason object.invoke offers it: a menu entry very often opens a
@@ -697,7 +736,9 @@ void Dispatcher::registerBuiltins()
     registerAsyncCommand(QStringLiteral("input.type_text"),
                          [this](const QVariantMap &params, Resolver resolve, Rejecter reject) {
         InputSynth::typeText(m_registry, params,
-                             [this, resolve] { answerWhenHandled(resolve, QVariantMap()); },
+                             [this, resolve](const QVariantMap &result) {
+                                 answerWhenHandled(resolve, result);
+                             },
                              reject);
     });
     registerInputCommand(QStringLiteral("input.press"), [this](const QVariantMap &params) {
@@ -729,7 +770,7 @@ void Dispatcher::registerBuiltins()
     // for what keeps it from being reckless, and for what it still cannot protect you from.
     registerCommand(QStringLiteral("object.call_native"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         return MetaInvoke::callNative(object,
                                       params.value(QStringLiteral("module")).toString(),
                                       params.value(QStringLiteral("symbol")).toString(),
@@ -739,14 +780,14 @@ void Dispatcher::registerBuiltins()
 
     registerCommand(QStringLiteral("object.accessible"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         return WidgetBackend::accessibleTree(
             object, params.value(QStringLiteral("depth"), -1).toInt());
     });
 
     registerCommand(QStringLiteral("object.list_methods"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         QVariantMap out;
         out.insert(QStringLiteral("methods"), MetaInvoke::listMethods(object));
         return out;
@@ -754,7 +795,7 @@ void Dispatcher::registerBuiltins()
 
     registerCommand(QStringLiteral("object.list_properties"),
                     [this](const QVariantMap &params) -> QVariant {
-        QObject *object = m_registry.resolve(params.value(QStringLiteral("handle")).toString());
+        QObject *object = objectNamed(m_registry, params);
         QVariantMap out;
         out.insert(QStringLiteral("properties"), WidgetBackend::listProperties(object));
         return out;

@@ -1,10 +1,17 @@
 name: CI
 
+# Actions that others wrote are named by commit, not by tag: a tag can be moved, and these run with
+# the right to write to a release, or have a hand in the agents that users download.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ["v*"]
   pull_request:
+
+# What a job may do with this repository's token, unless it says more itself: the tests and the
+# builds run packages and tools from elsewhere, and reading is all they need.
+permissions:
+  contents: read
 
 jobs:
   client:
@@ -12,20 +19,29 @@ jobs:
     # Pinned, not ubuntu-latest: when latest moved to Ubuntu 26.04, setup-python had no build of
     # the oldest Python here, that leg could not start, and the release that needs every job never
     # published.
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     strategy:
       # One Python's failure used to cancel the others, so a break on the oldest hid whether
       # the newer ones passed at all. Each version reports for itself.
       fail-fast: false
       matrix:
+        os: [ubuntu-22.04]
         python: ["3.11", "3.12", "3.14"]
+        # Windows has rules of its own for paths, processes and files that are in use, and some
+        # tests are about those and skip on Linux.
+        include:
+          - { os: windows-2022, python: "3.12" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
-      - run: ruff check src tests
+      - run: ruff check .github src tests
+      # The package says that it is typed (src/liberaqt/py.typed), so its types have to be right.
+      - run: mypy
       # tests/unit, not tests/: the live suites under tests/e2e drive real applications and are
       # opted into by path. Naming the unit tree keeps CI from even importing them, so a broken
       # import over there cannot redden a run that never intended to execute it.
@@ -38,11 +54,18 @@ jobs:
     name: Package for PyPI
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install build twine
+      # A final version has to be described before anything goes out, and the pages have to name it:
+      # PyPI takes each version once, and the GitHub page of the release shows these notes.
+      - name: Check what the release will say
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python .github/scripts/release_notes.py "$GITHUB_REF_NAME"
       - run: python -m build
       - run: twine check --strict dist/*
       - run: python .github/scripts/check_dist.py
@@ -51,7 +74,8 @@ jobs:
 
   # Builds the agent on every ABI we can reach from a runner, and packages each as the
   # <tag>.zip + <tag>.zip.sha256 pair that `liberaqt agents install` expects. On a version tag
-  # the publish job below attaches them to the release, which is what DEFAULT_BASE_URL points at.
+  # the publish job below attaches them to the release, which is where a client of that version
+  # looks for them.
   #
   # Every leg then proves the agent *works*: .github/scripts/agent_smoke.py launches the Qt
   # Assistant shipped in the same kit, with the agent just installed, and checks it attached under
@@ -92,21 +116,22 @@ jobs:
           - { os: windows-2022, qt: "6.7.2",  arch: "win64_msvc2019_64", tag: "qt6.7-windows-x86_64-msvc2019", publish: true }
           - { os: windows-2022, qt: "6.7.2",  arch: "win64_mingw",       tag: "qt6.7-windows-x86_64-mingw",     publish: true, mingw: "tools_mingw90,qt.tools.win64_mingw900" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # `git describe` stamps the revision into the manifest; a shallow clone has no tags.
           fetch-depth: 0
+          persist-credentials: false
 
       # Every Python step below names this interpreter explicitly instead of trusting PATH.
       # Qt's MinGW 8.1 toolchain ships its own python.exe -- Python 2.7, for gdb -- and
       # install-qt-action puts the toolchain's bin first on PATH, so on the Qt 5.15 MinGW legs a
       # bare `python` ran Python 2.7 and died on the first f-string, before it could say why.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: py
         with:
           python-version: "3.12"
 
-      - uses: jurplel/install-qt-action@v4
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06  # v4.5.0
         with:
           version: ${{ matrix.qt }}
           arch: ${{ matrix.arch }}
@@ -184,15 +209,18 @@ jobs:
           env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH QT_ROOT_DIR=/usr/lib/qt5 \
             "$PY" .github/scripts/agent_smoke.py "${{ matrix.tag }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.publish
         with:
           name: agent-${{ matrix.tag }}
           path: dist/${{ matrix.tag }}.zip*
 
-  # Attaches every archive to the GitHub release, which is where DEFAULT_BASE_URL in
-  # agent_install.py points. `releases/latest/download/<tag>.zip` is a GitHub alias for the most
-  # recent release, so `liberaqt agents install` needs no version in its URL.
+  # Attaches every archive to the tag's GitHub release, where the client of the same version looks
+  # for its agents (default_base_url in agent_install.py).
+  #
+  # A tag with a hyphen (v0.2.0-dev.1, v0.2.0-rc.1) is a development version. GitHub marks it so,
+  # and `releases/latest`, which is where clients up to 0.1.0.dev10 look, stays at the last final
+  # one: whoever did not ask for a development version does not get its agents.
   publish:
     name: Publish agents to the release
     needs: [client, packaging, agent]
@@ -201,14 +229,22 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: agent-*
           path: dist
           merge-multiple: true
       - run: ls -l dist
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@v7
         with:
+          path: source
+          persist-credentials: false
+      - run: cd source && python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > ../notes.md
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
+        with:
+          body_path: notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
           files: |
             dist/*.zip
             dist/*.zip.sha256
@@ -229,10 +265,12 @@ jobs:
 
   # Publishes the documentation of the release just made. It starts docs.yml on main rather than
   # deploying from here, because GitHub Pages refuses a deployment from a tag. Last on purpose: a
-  # problem with the site must not hold back the agents.
+  # problem with the site must not hold back the agents. Not for a development version: the site
+  # describes what `pip install liberaqt` installs, which is the last final one.
   docs:
     name: Start the documentation site update
     needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

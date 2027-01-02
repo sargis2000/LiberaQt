@@ -76,21 +76,36 @@ class SelectorEngine
 public:
     explicit SelectorEngine(ObjectRegistry &registry);
 
-    QList<QObject *> find(const Selector &selector, QObject *root, int limit = 0);
+    // `failedStep`, if given, is told the first step that nothing satisfied.
+    QList<QObject *> find(const Selector &selector, QObject *root, int limit = 0,
+                          int *failedStep = nullptr);
 
     // Makes a search rooted at `view` one beneath a row of it: `widgets`, those shown in the row,
     // take the place of the view's children. A row's handle resolves to its view, so without this
     // `row.locator("QPushButton")` found the buttons of every row.
     void searchItem(QObject *view, const QList<QObject *> &widgets);
 
-    // Objects that matched some but not all predicates. Attached to `not_found` errors so a
-    // failure explains itself: "found 3 QPushButton, none with text 'OK'; closest was 'Ok'".
-    // Closest first: fewest failed predicates, then the nearest values, then tree order.
-    QVariantList nearMisses(const Selector &selector, QObject *root, int limit);
+    // Objects that matched some but not all predicates of a step. Attached to `not_found` errors so
+    // a failure explains itself: "found 3 QPushButton, none with text 'OK'; closest was 'Ok'".
+    // Closest first: fewest failed predicates, then the nearest values, then tree order. The step
+    // is the one that find() names: what comes after it was never looked for.
+    QVariantList nearMisses(const Selector &selector, int step, QObject *root, int limit);
 
-    // Normalised display text: text / title / windowTitle / plainText / currentText,
-    // whichever the class provides, with '&' mnemonics stripped and whitespace collapsed.
+    // What an object shows as its text. For a field, that is what is in it, character for
+    // character. For anything else it is its caption as it is drawn: text / title / windowTitle,
+    // whichever the class provides, with white space collapsed.
+    //
+    // What a field shows while it is empty is not its text, but its placeholderText: taken for
+    // text, it made a field that nobody had filled read as if somebody had.
     static QString displayText(const QObject *object);
+
+    // Whether an object's text is what a user enters or picks there, rather than a caption. Asked
+    // by inheritance, so an application's own subclass of a line edit counts as one.
+    static bool isField(const QObject *object);
+
+    // A caption as Qt draws it: an '&' marks the character after it and is not shown itself, so
+    // "&Open" is "Open", and "Save && Exit" is "Save & Exit".
+    static QString withoutMnemonics(const QString &caption);
 
     // How something that can be ticked stands, nothing for something that cannot. What `:checked`
     // matches and what object.info reports are this one answer.

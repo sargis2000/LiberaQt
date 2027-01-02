@@ -62,9 +62,6 @@ says which one an application is on: `xcb` is X11. One thing differs on Wayland,
 application: **a window knows neither its place on the screen nor that it is minimized**, because
 Wayland tells it neither.
 
-Menus and combo boxes need an agent newer than 0.1.0-dev.9 there. With an older one they may not
-open, and from Qt 6.9 on a submenu ends the application. `liberaqt agents update` replaces it.
-
 Two more things differ between desktops, on X11 as well, because Qt takes them from the desktop:
 
 - **The file dialog is GTK's on GNOME**, and on the other desktops built with GTK, such as XFCE,
@@ -96,8 +93,15 @@ pytest tests/ui --liberaqt-headless        # none at all: Qt's offscreen platfor
 
 **Prefer `xvfb-run`** when the application came to you as it is shipped. It is a real X server, so
 the application runs as it does on a desktop, and it needs nothing that an application might lack.
-No window manager runs on it. The tests of LiberaQT itself do without one; if yours need a window
-to be maximized or given a frame, start one first (`openbox &`).
+No window manager runs on it. The tests of LiberaQT itself do without one, but two things need one:
+without it a window is not maximized or given a frame, and no window becomes the active one by
+itself, neither at the start nor when a dialog closes. Clicks and keys work all the same, because
+every action makes its window the active one first; only `expect(win).to_be_active()` may wait in
+vain. If your tests need a window manager, start one with them:
+
+```bash
+xvfb-run -a sh -c 'openbox & pytest tests/ui'
+```
 
 **`--liberaqt-headless`** needs no X server, and is what to use where you cannot install one. The
 application must have Qt's `offscreen` platform plugin, though, and one that is shipped to
@@ -173,9 +177,10 @@ lq.launch("./your-app", env={"LD_LIBRARY_PATH": "/opt/Qt/6.7.3/gcc_64/lib"})
 LiberaQT's live suites, which drive Qt's own Assistant, Designer, Linguist and QML programs, pass
 on Linux with Qt 5.15 and with every minor version from 6.5 to 6.13 from Qt's installer, and with
 the Qt 5.15 and 6.4 of Ubuntu 24.04. They ran on X11 with and without a window manager, on the
-offscreen platform, and on Wayland itself. Under the Wayland compositors of GNOME 46 and KDE Plasma
-5.27 they ran both ways, on X11 and on Wayland itself, and on GNOME also with the theme, the input
-method and the accessibility service that Ubuntu starts.
+offscreen platform, and on Wayland itself. Under the Wayland compositors of KDE Plasma 5.27 and of
+GNOME 40, 46 and 50, which are those of RHEL 9, Ubuntu 24.04 and Ubuntu 26.04, they ran both ways, on
+X11 and on Wayland itself, and on GNOME 46 also with the theme, the input method and the
+accessibility service that Ubuntu starts.
 
 The Assistants that the distributions package, for Qt 5 and for Qt 6, were driven as well, each in
 a container of its distribution: Ubuntu 26.04 and 26.10, Debian 13, Fedora 43 and 45, Rocky Linux 9

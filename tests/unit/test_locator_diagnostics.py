@@ -16,6 +16,7 @@ from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.locator import Locator
 from liberaqt.selectors import parse
 from liberaqt.waits import TimeoutPolicy
+from liberaqt.window import Window
 
 
 class RecordingSession:
@@ -48,6 +49,60 @@ def _resolve_once(session):
     with pytest.raises(LiberaQtTimeoutError) as exc:
         Locator(session, parse("QPushButton"), None).resolve(timeout=0)
     return exc.value.__cause__
+
+
+class NothingFound(RecordingSession):
+    """Finds nothing, and says which step of the selector nothing satisfied."""
+
+    def __init__(self, failed_step, near_misses=()):
+        super().__init__([])
+        self._answer = {"handles": [], "failed_step": failed_step, "near_misses": near_misses}
+
+    def call(self, cmd, params=None, timeout=None, selector=None):
+        assert cmd == "object.find"
+        return self._answer
+
+
+@pytest.mark.parametrize("failed, part", [
+    (0, "QDialog[text='Preferences']"), (1, "QGroupBox#fonts"), (2, "QPushButton:enabled")])
+def test_the_part_of_a_selector_that_failed_is_named(failed, part):
+    """The near misses were those of the last step: buttons, for a dialog that was not open."""
+    selector = "QDialog[text='Preferences'] > QGroupBox#fonts QPushButton:enabled"
+    session = NothingFound(failed, [{"class": "QDialog", "text": "Find"}])
+    with pytest.raises(LiberaQtTimeoutError) as excinfo:
+        Locator(session, parse(selector), "w1").resolve(timeout=0)
+    message = str(excinfo.value.__cause__)
+    assert f"no object matched selector: {selector}\n  nothing matched its part {part}\n" in message
+    assert "'text': 'Find'" in message
+
+
+def test_a_selector_of_one_part_needs_no_such_line():
+    with pytest.raises(LiberaQtTimeoutError) as excinfo:
+        Locator(NothingFound(0), parse("QPushButton#ko"), "w1").resolve(timeout=0)
+    assert "its part" not in str(excinfo.value)
+
+
+def test_a_message_says_in_what_was_searched():
+    """``no object matched selector: QPushButton`` left out in which window, row or match."""
+    session = NothingFound(0)
+    window = Window(session, "w1", {"title": "Find and Replace"})
+    found = Locator(session, parse("QGroupBox"), None).nth(2)
+    for scope, where in ((window, "window 'Find and Replace'"), (found, "QGroupBox:nth(2)")):
+        assert repr(scope.locator("QPushButton#ko")) == f"<Locator QPushButton#ko in {where}>"
+    with pytest.raises(LiberaQtTimeoutError, match="QPushButton#ko in window 'Find and Replace'"):
+        window.locator("QPushButton#ko").resolve(timeout=0)
+    assert repr(Window(session, "w1")) == "<Window 'w1'>"
+
+
+def test_the_text_of_a_password_field_is_not_among_what_tells_objects_apart():
+    session = RecordingSession(["o1", "o2"])
+    session.call = lambda cmd, params=None, timeout=None, selector=None: (
+        {"handles": ["o1", "o2"]} if cmd == "object.find"
+        else {"class": "QLineEdit", "text": "hunter2", "secret": params["handle"] == "o1",
+              "field": True})
+    message = str(_resolve_once(session))
+    assert message.count("hunter2") == 1, message
+    assert "{'handle': 'o1', 'class': 'QLineEdit'}" in message
 
 
 def test_ambiguous_selector_describes_each_candidate_singly():

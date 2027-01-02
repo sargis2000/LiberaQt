@@ -45,6 +45,13 @@ ACTIONS = {
 }
 #: Calls that build a locator and do nothing else.
 LOCATING = {"locator", "obj"}
+#: Calls that give another locator when they are made on one.
+NARROWING = {"locator", "obj", "nth", "filter", "child", "row", "cell", "item"}
+#: Signals that an action sends before it returns.
+AT_ONCE = {
+    "clicked", "pressed", "released", "toggled", "triggered", "activated", "textEdited",
+    "textChanged", "currentChanged", "currentIndexChanged", "valueChanged",
+}
 #: State reads that an ``assert`` takes once, mapped to the retrying assertion for it.
 STATE = {
     "text": "expect(loc).to_have_text(...)",
@@ -146,7 +153,8 @@ class _Checker(ast.NodeVisitor):
         self.time_modules: set[str] = set()     # names bound to the time module
         self.driver_names: set[str] = set()     # LiberaQt / liberaqt imported from liberaqt
         self.liberaqt_modules: set[str] = set()  # names bound to the liberaqt package
-        self.locator_names: list[set[str]] = [set()]  # per function scope
+        self.locator_names: list[set[str]] = [set()]  # per function: locators, and what is read
+        self.bound: list[set[str]] = [set()]          # per function: certainly a locator now
         self.timeout_managed: list[bool] = [False]    # per function: set_default_timeout()
         self.raises_depth = 0                         # inside a pytest.raises block
         self.timeout_depth = 0                        # inside a `with ....timeout(...)` block
@@ -193,15 +201,76 @@ class _Checker(ast.NodeVisitor):
 
     def _visit_function(self, node: ast.AST) -> None:
         self.locator_names.append(set())
+        self.bound.append(set())
         self.timeout_managed.append(any(
             isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
             and n.func.attr == "set_default_timeout" for n in ast.walk(node)))
         self.generic_visit(node)
         self.timeout_managed.pop()
+        self.bound.pop()
         self.locator_names.pop()
 
     visit_FunctionDef = _visit_function
     visit_AsyncFunctionDef = _visit_function
+
+    def generic_visit(self, node: ast.AST) -> None:
+        """Look at the statements of a block in pairs, then at each by itself."""
+        for block in (getattr(node, "body", None), getattr(node, "orelse", None),
+                      getattr(node, "finalbody", None)):
+            if isinstance(block, list):
+                for before, statement in zip(block, block[1:]):
+                    self.late_wait(before, statement)
+        super().generic_visit(node)
+
+    def late_wait(self, before: ast.stmt, statement: ast.stmt) -> None:
+        """Find a wait for a signal that the action before it has sent already."""
+        action, wait = (s.value if isinstance(s, ast.Expr) else None for s in (before, statement))
+        if not (isinstance(action, ast.Call) and isinstance(action.func, ast.Attribute)
+                and action.func.attr in ACTIONS
+                and isinstance(wait, ast.Call) and isinstance(wait.func, ast.Attribute)
+                and wait.func.attr == "wait_for_signal"):
+            return
+        same = ast.dump(action.func.value) == ast.dump(wait.func.value)
+        if same or any(_is_str(arg, name) for arg in wait.args[:1] for name in AT_ONCE):
+            self.add(wait, "LQ015", "warning",
+                     f"`wait_for_signal` listens from now on, and what `.{action.func.attr}()` "
+                     "does at once is over when it returns, its signals included. Assert on what "
+                     "it did with `expect(...)`.")
+
+    def is_locator(self, node: ast.AST) -> bool:
+        """Whether an expression certainly is a locator, and not something read from one."""
+        if isinstance(node, ast.Name):
+            return node.id in self.bound[-1]
+        if isinstance(node, ast.Attribute):
+            return node.attr in {"first", "last"} and self.locatorish(node.value)
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and (node.func.attr in LOCATING | {"wait_for_window"}
+                     or node.func.attr in NARROWING and self.locatorish(node.func.value)))
+
+    def bind(self, target: ast.expr, is_locator: bool) -> None:
+        """Remember whether a name stands for a locator from here on."""
+        if isinstance(target, ast.Name):
+            (self.bound[-1].add if is_locator else self.bound[-1].discard)(target.id)
+
+    def condition(self, test: ast.expr) -> None:
+        """Find a locator that is asked for yes or no."""
+        parts = test.values if isinstance(test, ast.BoolOp) else [test]
+        for part in parts:
+            if isinstance(part, ast.UnaryOp) and isinstance(part.op, ast.Not):
+                part = part.operand
+            if self.is_locator(part):
+                self.add(part, "LQ014", "error",
+                         "a locator is there whether or not its object is, so asking it for yes "
+                         "or no raises TypeError. Use `expect(loc).to_exist()`, or `loc.exists` "
+                         "in a condition.")
+
+    def visit_If(self, node: ast.If) -> None:
+        self.condition(node.test)
+        self.generic_visit(node)
+
+    def visit_While(self, node: ast.While) -> None:
+        self.condition(node.test)
+        self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if any(isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets):
@@ -214,6 +283,8 @@ class _Checker(ast.NodeVisitor):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     self.locator_names[-1].add(target.id)
+        for target in node.targets:
+            self.bind(target, self.is_locator(node.value))
         self.generic_visit(node)
 
     def visit_For(self, node: ast.For) -> None:
@@ -221,6 +292,9 @@ class _Checker(ast.NodeVisitor):
         over_windows = isinstance(node.iter, ast.Attribute) and node.iter.attr == "windows"
         if (_calls(chain, {"all"}) or over_windows) and isinstance(node.target, ast.Name):
             self.locator_names[-1].add(node.target.id)
+        self.bind(node.target, over_windows or (
+            isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Attribute)
+            and node.iter.func.attr == "all" and self.locatorish(node.iter.func.value)))
         self.generic_visit(node)
 
     # ------------------------------------------------------------------ statements
@@ -264,7 +338,16 @@ class _Checker(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assert(self, node: ast.Assert) -> None:
+        self.condition(node.test)
         for sub in ast.walk(node.test):
+            if (isinstance(sub, ast.Compare) and isinstance(sub.ops[0], (ast.In, ast.NotIn))
+                    and isinstance(sub.comparators[0], ast.Attribute)
+                    and sub.comparators[0].attr == "windows"):
+                self.add(node, "LQ007", "warning",
+                         "`assert` reads `app.windows` once and races the application. Use "
+                         "`expect(dlg).to_be_hidden()` or `.to_be_visible()`, which retries until "
+                         "it holds or times out.")
+                break
             if isinstance(sub, ast.Attribute) and sub.attr in STATE and \
                     self.locatorish(sub.value):
                 self.add(node, "LQ007", "warning",
@@ -317,8 +400,7 @@ class _Checker(ast.NodeVisitor):
             self.add(node, "LQ006", "warning",
                      "`sleep` makes a test slow when the application is fast and flaky when "
                      "it is slow. Wait for the specific thing: `expect(...)`, "
-                     "`app.wait_for_window(...)`, `view.row(..., timeout=...)` or "
-                     "`liberaqt.waits.wait_until(...)`.")
+                     "`app.wait_for_window(...)` or `liberaqt.waits.wait_until(...)`.")
         if self.is_test_module and (
                 (isinstance(func, ast.Name) and func.id in self.driver_names) or (
                 isinstance(func, ast.Attribute) and func.attr in {"LiberaQt", "liberaqt"}

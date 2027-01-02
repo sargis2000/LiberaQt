@@ -23,9 +23,13 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from .protocol import Cmd
 from .selectors import parse
+
+if TYPE_CHECKING:
+    from .session import Session
 
 #: Longer strings make unwieldy selectors and are usually dynamic anyway. A longer caption is
 #: offered by its start instead, ``[text^='...']``.
@@ -80,7 +84,7 @@ INPUT_CLASSES = frozenset({
 DESCRIPTIVE_KEYS = ("placeholderText", "accessibleName", "toolTip")
 
 
-def resolver_for(session, root_handle: str) -> Callable[[str], list]:
+def resolver_for(session: Session, root_handle: str) -> Callable[[str], list[str]]:
     """A resolver backed by a live agent, scoped to ``root_handle``.
 
     Answers come from the same engine the tests will use, which is the point: uniqueness cannot
@@ -93,7 +97,7 @@ def resolver_for(session, root_handle: str) -> Callable[[str], list]:
     Returns:
         A callable mapping a selector string to the handles it matches.
     """
-    def resolve(selector: str) -> list:
+    def resolve(selector: str) -> list[str]:
         result = session.call(
             Cmd.FIND,
             {"selector": parse(selector).to_json(), "root": root_handle, "limit": 0},
@@ -103,7 +107,7 @@ def resolver_for(session, root_handle: str) -> Callable[[str], list]:
     return resolve
 
 
-def walk(node: dict | None, depth: int = 0) -> Iterator[tuple[int, dict]]:
+def walk(node: dict[str, Any] | None, depth: int = 0) -> Iterator[tuple[int, dict[str, Any]]]:
     """Depth-first walk of an ``object.tree`` dump, mirroring the engine's own ordering.
 
     Args:
@@ -132,7 +136,7 @@ def quote(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def is_internal(node: dict) -> bool:
+def is_internal(node: dict[str, Any]) -> bool:
     """Whether a node is one of Qt's own internal parts.
 
     Args:
@@ -146,13 +150,13 @@ def is_internal(node: dict) -> bool:
             or node.get("class") in QT_PRIVATE_CLASSES)
 
 
-def _hides_contents(node: dict) -> bool:
+def _hides_contents(node: dict[str, Any]) -> bool:
     """Whether everything inside an internal node is Qt's own too."""
     return (node.get("objectName") in INTERNAL_CONTAINERS
             or node.get("class") in QT_PRIVATE_CLASSES)
 
 
-def is_input(node: dict) -> bool:
+def is_input(node: dict[str, Any]) -> bool:
     """Whether a node's text is a value the user enters or picks, rather than a caption.
 
     Args:
@@ -210,7 +214,7 @@ def _may_change(value: str) -> bool:
     return any(ch.isdigit() for ch in value)
 
 
-def _tiers(node: dict) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def _tiers(node: dict[str, Any]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """``(what identifies it, selector)`` pairs that last, then those that may change."""
     cls = node.get("class") or "*"
     name = (node.get("objectName") or "").strip()
@@ -241,18 +245,18 @@ def _tiers(node: dict) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     return stable, volatile
 
 
-def candidates(node: dict) -> list[str]:
+def candidates(node: dict[str, Any]) -> list[str]:
     """Selectors for this object, in the order they are tried.
 
     Mirrors the recorder's ranking in docs/ARCHITECTURE.md section 6: an objectName is stable
     across redesigns, visible text survives layout changes but not translation, and a bare type
     is a coin flip. An input's text is never used, because it is whatever was last typed into it:
-    a test that finds a field by its text cannot find it again after filling it. A placeholder,
-    an accessible name and a tool tip come after the caption, then the start of a caption too
-    long to quote whole; text on several lines is not used at all. A caption with a digit in it
-    comes after the bare type, because it is usually a count or a version the application
-    changes as it runs. Position is deliberately absent -- it is only ever a fallback, and
-    :func:`suggest` adds it once everything better has been ruled out.
+    a test that finds a field by its text cannot find it again after filling it. A placeholder, an
+    accessible name and a tool tip come after the caption, then the start of a caption too long to
+    quote whole; text on several lines is not used at all. A caption with a digit in it comes after
+    the bare type, because it is usually a count or a version the application changes as it runs.
+    Position is deliberately absent -- it is only ever a fallback, and ``suggest()`` adds it once
+    everything better has been ruled out.
 
     Args:
         node: A node from an ``object.tree`` dump.
@@ -268,7 +272,7 @@ def candidates(node: dict) -> list[str]:
 class Suggestion:
     """A selector for one object, and how well it pins it down."""
 
-    node: dict
+    node: dict[str, Any]
     depth: int
     selector: str
     matches: int
@@ -310,11 +314,11 @@ class Suggestion:
         return f"{verdict}, hidden" if self.hidden else verdict
 
 
-def _only(handles: list, handle: str | None) -> bool:
+def _only(handles: list[str], handle: str | None) -> bool:
     return len(handles) == 1 and handles[0] == handle
 
 
-def suggest(node: dict, depth: int, resolve: Callable[[str], list[str]],
+def suggest(node: dict[str, Any], depth: int, resolve: Callable[[str], list[str]],
             anchor: str = "") -> Suggestion:
     """Pick the best selector for ``node``.
 
@@ -334,9 +338,9 @@ def suggest(node: dict, depth: int, resolve: Callable[[str], list[str]],
         The best candidate and how it fared: unique, positional, or ambiguous.
     """
     handle = node.get("handle")
-    answers: dict[str, list] = {}
+    answers: dict[str, list[str]] = {}
 
-    def ask(selector: str) -> list:
+    def ask(selector: str) -> list[str]:
         if selector not in answers:
             answers[selector] = resolve(selector)
         return answers[selector]
@@ -368,11 +372,11 @@ def suggest(node: dict, depth: int, resolve: Callable[[str], list[str]],
     return Suggestion(node, depth, bare, len(handles), positional=True, by="position")
 
 
-class Inspection(list):
+class Inspection(list[Suggestion]):
     """The suggestions for one tree, in tree order, and what was left out of them.
 
-    A list of :class:`Suggestion`, so it filters and indexes like one. ``print()`` it, or look at
-    it in a REPL, for the table ``liberaqt inspect`` shows.
+    A list of ``Suggestion``, so it filters and indexes like one. ``print()`` it, or look at it in a
+    REPL, for the table ``liberaqt inspect`` shows.
 
     Args:
         suggestions: The suggestions, in tree order.
@@ -382,10 +386,10 @@ class Inspection(list):
     """
 
     def __init__(self, suggestions: Iterable[Suggestion] = (), internal: int = 0,
-                 skipped: Iterable[dict] = ()):
+                 skipped: Iterable[dict[str, Any]] = ()):
         super().__init__(suggestions)
         self.internal = internal
-        self.skipped = list(skipped)
+        self.skipped: list[dict[str, Any]] = list(skipped)
 
     def table(self) -> str:
         """The table of selectors, text and status.
@@ -410,7 +414,7 @@ class Inspection(list):
         return str(self)
 
 
-def suggest_all(tree: dict | None, resolve: Callable[[str], list[str]],
+def suggest_all(tree: dict[str, Any] | None, resolve: Callable[[str], list[str]],
                 include_internal: bool = False, skip_root: bool = True,
                 skip: Collection[str] = ()) -> Inspection:
     """Suggest a selector for every object in the tree.
@@ -434,16 +438,16 @@ def suggest_all(tree: dict | None, resolve: Callable[[str], list[str]],
     Returns:
         One suggestion per object shown, in tree order, and a count of what was left out.
     """
-    answers: dict[str, list] = {}
+    answers: dict[str, list[str]] = {}
 
-    def cached(selector: str) -> list:
+    def cached(selector: str) -> list[str]:
         if selector not in answers:
             answers[selector] = resolve(selector)
         return answers[selector]
 
     result = Inspection()
 
-    def visit(node: dict, depth: int, anchor: str) -> None:
+    def visit(node: dict[str, Any], depth: int, anchor: str) -> None:
         if depth and node.get("handle") in skip:
             result.skipped.append(node)
             return
@@ -468,8 +472,8 @@ def suggest_all(tree: dict | None, resolve: Callable[[str], list[str]],
     return result
 
 
-def inspect_tree(session, root_handle: str, depth: int = -1, include_internal: bool = False,
-                 skip: Collection[str] | None = None) -> Inspection:
+def inspect_tree(session: Session, root_handle: str, depth: int = -1,
+                 include_internal: bool = False, skip: Collection[str] | None = None) -> Inspection:
     """Suggest a selector for everything beneath one object, each checked against the agent.
 
     Args:
@@ -498,7 +502,7 @@ def format_table(suggestions: list[Suggestion], width: int | None = None) -> str
     Args:
         suggestions: What to show, in the order given.
         width: Column width for the selector, before the text and status columns. By default it
-            fits the longest selector, up to :data:`MAX_WIDTH`.
+            fits the longest selector, up to ``MAX_WIDTH``.
 
     Returns:
         The table, or a line saying nothing was found.
@@ -521,7 +525,7 @@ def summarize(suggestions: list[Suggestion]) -> str:
     """A count, plus advice only where advice would actually help.
 
     Args:
-        suggestions: What was inspected; an :class:`Inspection` also says what it left out.
+        suggestions: What was inspected; an ``Inspection`` also says what it left out.
 
     Returns:
         One or more lines of text.
@@ -634,7 +638,7 @@ def object_map(sections: Iterable[tuple[str, list[Suggestion]]], source: str = "
         source: What was inspected, for the header comment.
 
     Returns:
-        YAML text that :meth:`liberaqt.session.ObjectMap.load` reads.
+        YAML text that ``ObjectMap.load()`` reads.
     """
     lines = [
         f"# Written by `liberaqt inspect`{f' from {source}' if source else ''}. Every entry",

@@ -8,7 +8,8 @@ for the UI to settle. You never add a sleep.
 ```python
 loc.click()
 loc.click(button="right")
-loc.click(modifiers=["ctrl", "shift"])
+loc.click(modifiers=["Ctrl", "Shift"])
+loc.click(position=(5, 5))          # counted from the object's own top left corner
 loc.double_click()
 loc.hover()
 loc.wheel(dy=-3)                    # notches; positive scrolls down, positive dx right
@@ -16,7 +17,14 @@ loc.drag_to(other)
 ```
 
 Two calls of `click()` are two clicks, however quickly they follow each other. Ask for a double
-click by its name.
+click by its name. A point beside the object is refused, and so is a button or a modifier key that
+does not exist.
+
+The pointer is the test's own: your mouse does not move, and you can use it while a test runs, as
+long as you do not click or type in the application yourself. Keep it off the application's windows
+when `hover()` is to bring up a tooltip, which opens only once nothing has moved there for a while.
+Another program that comes to the front closes open menus and some editors in a cell, as it does for
+everybody.
 
 For a gesture no locator call describes, `win.mouse` works in the window's coordinates, and
 its button stays down between calls, as a real one does. They are counted in Qt's own pixels, as
@@ -72,20 +80,27 @@ loc.press("Ctrl+A")
 loc.press("Ctrl+K, Ctrl+C")         # one chord after the other
 ```
 
+The object is given the focus first, so no click is needed. `win.keyboard` has the same two calls, for
+whatever has the focus in that window.
+
 Both `Locator.type` and `Keyboard.type` accept **embedded key chords** through one shared
 splitter, so the same string means the same thing whichever you hand it to:
 
 ```python
 loc.type("abc<Ctrl+A>xyz")          # types abc, selects all, types xyz
+loc.type("bob<Tab>secret<Return>")  # goes on in the next field, as a person's typing does
 ```
+
+A `<` that does not begin such a key is typed as it stands, as in `"a < b"`. For a text that comes
+from elsewhere and may have a `<b>` in it, `type(text, chords=False)` types all of it as it stands.
 
 `press` names a key, and enters what the key would: `press("d")` a `d`, `press("Shift+D")` a `D`,
 `press("Space")` a space. `press("D")` is the same key as `press("d")`. Shift with a digit or a
 sign enters nothing, because each keyboard layout has another character there; `type("%")` enters
 the character itself.
 
-A modifier can also be held across calls, and every key and click until it is released
-carries it:
+A modifier can also be held across calls, and every `press()` and click until it is released
+carries it. `type()` still enters the characters that it is given:
 
 ```python
 win.keyboard.down("Shift")
@@ -93,15 +108,16 @@ win.keyboard.press("Left", count=3)    # selects three characters
 win.keyboard.up("Shift")
 ```
 
-A key goes by the name Qt has for it: `Return`, `Escape`, `PageUp` or `PgUp`, `F5`. A name Qt does
-not know -- `press("Ener")` -- raises rather than pressing nothing. If a test dies with a key or
-button still down, the agent lets go when the test's connection closes.
+A key goes by the name Qt has for it: `Return`, `Escape`, `PageUp` or `PgUp`, `F5`, or by its
+character in any alphabet. A name Qt does not know -- `press("Ener")` -- raises rather than pressing
+nothing. If a test dies with a key or button still down, the agent lets go when the test's
+connection closes, and the pytest plugin does after each test.
 
-A text may close the window it is typed at, half way through. Typed with a delay, or in synthetic
-mode, it stops there: the call raises `StaleObjectError`, which says how much was typed.
+A text may close the window it is typed at, as `Return` does in a dialog. What is left of the text
+then is typed nowhere: the call raises `StaleObjectError`, which says how much was typed.
 
-Ordinary text containing `<` types literally — only sequences that look like key chords are
-treated as keys.
+Keys and clicks for a window behind a modal dialog are refused, and the error names the dialog. A
+person could not use that window either.
 
 ## Widget conveniences
 
@@ -123,7 +139,11 @@ win.menu("File > Export > PDF...").trigger()
 
     Qt closes every open menu and combo box list when another program comes to the front. If that
     happens in the middle of a menu path, it is clicked open again from the start, up to three
-    times. A menu or a list that is open already, from a click of your own, is closed first.
+    times. A menu or a list that is open already, from an earlier click, is closed first.
+
+Several entries can read the same, and then none of them is simply taken: the error says which there
+are. Choose one by its place, counted from 0: `select_tab(index=2)`, `select_option(index=0)`, and
+in a menu path `"Edit > Paste [3]"`, where the number is the entry's place in `entries()`.
 
 `check()` and `uncheck()` click only when the state is not there yet, and then see that it followed.
 They fail when the click changed nothing -- a radio button goes off only when another in its group
@@ -132,7 +152,9 @@ goes on -- and when there is no such state at all, as for an ordinary button.
 A box with three states shows a dash for the third one. That is neither checked nor unchecked:
 `is_partially_checked` reads it, and `check()` clicks on until the box is ticked.
 
-A row, a cell or a combo box's entry that is switched off cannot be chosen by a user, and is refused.
+What a user cannot do is refused: choosing a row, a cell or an entry that is switched off, selecting
+in a list that lets nothing be selected, and clicking the arrow of a spin box that is at its limit or
+shows no arrows. A date field with a calendar has a button for that instead; `press("Up")` steps it.
 
 To find out what there is to choose from, list it:
 
@@ -272,12 +294,17 @@ is not current, for instance.
 ### The deliberate exception
 
 ```python
-loc.fill("some value")              # writes the property, for cheap setup
+loc.fill("some value")              # writes the text, for cheap setup
 ```
 
-`fill` writes the property directly rather than typing -- `input.set_text` on the wire. It
-**refuses a read-only widget**, because succeeding where a user could not type is a false
-pass.
+`fill` writes the text directly rather than typing it, so what the application does at each
+keystroke does not happen. Use `type` where the typing is what you test. The field need not show: it
+may be on a page of the form that is not in front.
+
+**What a user could never have entered is refused**, because writing it would be a false pass: a text
+for a field that is read-only or disabled, one that is longer than the field takes, or one that its
+validator or its input mask rejects. So is a text for something that is no field, such as a button.
+A spin box or a date field takes the text that it would show: `fill("12 %")`.
 
 ## Reading state
 
@@ -287,11 +314,34 @@ loc.value                           # a slider or spin box -- None for a text fi
 loc.is_visible
 loc.is_enabled
 loc.is_checked                      # and loc.is_partially_checked, for a third state
-loc.count
+loc.exists                          # whether it is there now
+loc.count                           # how many there are now
 loc.geometry                        # (x, y, width, height), relative to the parent
+loc["placeholderText"]              # any property, by its name
 loc.properties()                    # every Q_PROPERTY
 loc.methods()                       # everything the meta-object can call
 ```
+
+These read once. `exists` and `count` answer at once, and the others wait for the object to be there,
+but not for what it says: in a test, `expect(loc).to_have_text("Ready")` waits for that too.
+`if loc:` raises, since a locator is there whether or not the object is; ask `loc.exists`.
+
+`text` is what the object reads on screen. A field's is exactly what is in it, and empty when
+nothing is: the grey hint in an empty field is `loc["placeholderText"]`. A caption is without the
+`&` that marks its shortcut, and a rich text without its markup.
+
+### What shows, and what does not
+
+`is_visible`, `:visible` in a selector and `expect(loc).to_be_visible()` agree on this:
+
+| It shows | It does not |
+|---|---|
+| on the page in front | on a page behind another tab, or in a dock behind another one |
+| scrolled out of view, in a list or a scroll area | in a pane that is pushed shut, or without any size |
+| covered by something else, or behind another window | in a window that has closed |
+| a row that is only scrolled away | a row that the view hides, one in a closed branch, a cell in a hidden column |
+
+`loc["visible"]` is Qt's own property, which is true of a dock behind another one as well.
 
 ## Item views, tables and trees
 
@@ -305,8 +355,19 @@ table.cell(row=2, column=1).text
 table.row(has_text="Widget A").context_menu("Delete")
 ```
 
-An action on a row or a cell scrolls it into view first, and opens the branch of a tree that it is
-in, so you do not need `scroll_into_view()`. Looking one up, and reading it, leaves the view as it is.
+What you get is a locator like any other: it looks for its row each time it is used, and waits for
+it. An action on a row or a cell scrolls it into view first, and opens the branch of a tree that it
+is in, so you do not need `scroll_into_view()`. Reading one leaves the view as it is.
+
+`row()` takes a part of what the row reads, and `item()` all of it. When several rows match, an
+action fails and says which they are, as with several objects. Choose one, or ask for all:
+
+```python
+table.item("Widget A").click()                        # not "Widget A, large"
+table.row(has_text="Widget").first.click()            # the first of several
+table.row(has_text="Widget").count                    # how many
+[row.cell("Price").text for row in table.row(has_text="Widget").all()]
+```
 
 A column goes by its number or by its caption. Where a view has two of one caption, the second is
 `"Name [2]"`; `headers()` lists what each is called.
@@ -335,14 +396,19 @@ expect(row).to_be_hidden()                # gone, not just moved
 ```
 
 An action on a row that is gone waits for it to come back, as for any other object, and then fails
-with `StaleObjectError` as the reason.
+with `ObjectNotFoundError` as the reason.
 
 A row is all of its columns: `.geometry`, `.screenshot()` and `.highlight()` take in every one that
 shows, and a `cell()` is one of them. A click on a row lands on the cell whose text matched, or on
 the first one, and `click(position=(x, y))` is counted from the row's own corner.
 
-Keys are different: they go to the view, which gives them to its *current* row. Click a row before
-you press a key meant for it.
+Keys go to the view, which gives them to its *current* row. A key for any other row is refused, so
+click the row first:
+
+```python
+row.click()
+row.press("Delete")
+```
 
 Chained off a row, the same calls work **beneath that row** -- the way down a tree:
 
@@ -353,9 +419,6 @@ category.to_records()                     # that row's children, not the whole t
 category.row(index=0).text                # its first child
 category.cell(2, "Version").text          # its third child's Version column
 ```
-
-A row is one object: `.first`, `.last` and `.count` answer about that row, never about every row
-the view's selector could match.
 
 A search for a text looks through the rows that the view has open first, and then in its closed
 branches. Many trees load a branch only when somebody asks, and one can have the whole disk beneath

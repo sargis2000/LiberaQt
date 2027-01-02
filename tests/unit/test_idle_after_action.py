@@ -75,6 +75,21 @@ class TimesOut:
         raise AgentTimeoutError("[timeout] UI did not become idle within 500 ms")
 
 
+def test_the_idle_wait_asks_only_for_what_an_agent_looks_at():
+    """Animations and network traffic were asked for as well, and no agent has ever seen either."""
+    sent = []
+
+    class Transport:
+        def call(self, cmd, params=None, timeout=None, selector=None):
+            sent.append((cmd, params))
+
+    session = Session(Transport(), default_timeout=0.5)
+    session.wait_for_idle()
+    session.wait_for_idle(timeout=30, quiet_ms=200)
+    assert sent == [("sync.wait_idle", {"quiet_ms": 50, "timeout_ms": 500}),
+                    ("sync.wait_idle", {"quiet_ms": 200, "timeout_ms": 30_000})]
+
+
 def test_the_session_reports_an_idle_wait_that_ran_out_as_such():
     session = Session(TimesOut(), default_timeout=0.5)
     with pytest.raises(IdleTimeoutError, match="did not become idle"):

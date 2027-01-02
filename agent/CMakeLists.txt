@@ -233,8 +233,9 @@ configure_file(src/liberaqt_agent.json.in
                "${CMAKE_CURRENT_BINARY_DIR}/liberaqt-agent.json" @ONLY)
 message(STATUS "liberaqt agent: revision ${LIBERAQT_REVISION}, sources ${LIBERAQT_SOURCE_HASH}")
 
-# Optional: the header-only embed shim for apps that link the agent themselves.
-install(FILES src/embed.h DESTINATION include/liberaqt)
+# What an agent has to bring along, for whoever passes it on: the licence it is under, the notice,
+# which says that it uses Qt and how, and the licence of that Qt.
+install(FILES ../LICENSE ../NOTICE licenses/LGPL-3.0.txt licenses/GPL-3.0.txt DESTINATION licenses)
 
 # The manifest goes at the prefix root, where agent_registry.py looks for it.
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/liberaqt-agent.json" DESTINATION .)

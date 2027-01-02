@@ -5,28 +5,27 @@ application, an agent that matches the application, and somewhere for the applic
 to exist. On a laptop all four are usually there already. A CI runner has none of them until a
 step provides them, and when one is missing the result is often a run that looks like it passed.
 
-## 1. Install the package and an agent from the same release
+## 1. Install the package and the agent
 
-Pin both to one release, so the client and the agent it talks to come from the same code. The
-package and the release tag spell the same version differently: `0.1.0.dev10` is `v0.1.0-dev.10`.
+Pin the package, so that a run changes only when you want it to:
 
 ```bash
-pip install "liberaqt[yaml]==0.1.0.dev10"
-liberaqt agents install "path/to/your-app" \
-    --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.10
+pip install "liberaqt[yaml]==0.1.0" pytest
+liberaqt agents install "path/to/your-app"
 ```
 
 Given the application, `agents install` reads its Qt version, compiler and architecture from the
-binary, so the job does not have to know which of the published agents it needs. Without
-`--base-url` the newest release is used, which is convenient on a desk and means a CI run can
-change from one day to the next. To keep agents inside your network, host the archives yourself
-and set `LIBERAQT_AGENT_BASE_URL` ([Command line](cli.md#agents)).
+binary, so the job does not have to know which of the published agents it needs. It fetches the
+one that was released with the pinned package, so the pin covers both. To keep agents inside your
+network, host the archives yourself and set `LIBERAQT_AGENT_BASE_URL`
+([Command line](cli.md#agents)).
 
 Agents install into a per-user cache. Point `LIBERAQT_CACHE` at a directory in the workspace to
-make that directory cacheable between runs, and run `liberaqt agents update --check` in a job
-that should notice a newer agent: it downloads nothing and exits 1 when something is behind. A
-runner provisioned with agents already can use `LIBERAQT_AGENT_PATH` instead, which is searched
-first and never written to ([Where agents live](../getting-started/install.md#3-where-agents-live)).
+make that directory cacheable between runs, and have the job run `liberaqt agents update` after
+restoring it: that costs next to nothing when the agent is the right one already, and replaces it
+after you have moved the pin. A runner provisioned with agents already can use
+`LIBERAQT_AGENT_PATH` instead, which is searched first and never written to
+([Where agents live](../getting-started/install.md#3-where-agents-live)).
 
 ## 2. Check that the application can be driven
 
@@ -96,10 +95,10 @@ summary of a run that skipped more than you expected.
 
 When a test fails, the plugin writes a screenshot and the last protocol messages to
 `liberaqt-trace/` under the pytest rootdir ([Failure diagnostics](pytest.md#failure-diagnostics)).
-Upload that folder as an artifact. The authentication token is redacted from it, so it is safe
-to keep. Every window is grabbed by itself, so an application that is not in the foreground still
-gets its pictures; a window that cannot be grabbed (a Qt Quick window, for one, when the agent
-was built without Qt Quick or is 0.1.0-dev.6 or older) is named in a
+Upload that folder as an artifact. The authentication token and the passwords typed into password
+fields are left out of it. The pictures and the rest of the text are in it, so whoever may download
+the artifact sees what the application showed. Every window is grabbed by itself, so an application
+that is not in the foreground still gets its pictures; a window that cannot be grabbed is named in a
 `liberaqt: no screenshot of window N ...` warning, and the protocol log is still there.
 
 CI machines are slower than desks. Raise the action timeout from the command line, which wins
@@ -129,14 +128,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2022]
+        os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     env:
       LIBERAQT_CACHE: ${{ github.workspace }}/.liberaqt-cache
       APP: ${{ matrix.os == 'windows-2022' && 'build/app/myapp.exe' || 'build/app/myapp' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -146,9 +145,8 @@ jobs:
       - name: Install LiberaQT and the agent the application needs
         shell: bash
         run: |
-          pip install "liberaqt[yaml]==0.1.0.dev10"
-          liberaqt agents install "$APP" \
-            --base-url https://github.com/sargis2000/LiberaQt/releases/download/v0.1.0-dev.10
+          pip install "liberaqt[yaml]==0.1.0" pytest
+          liberaqt agents install "$APP"
           liberaqt doctor "$APP"
 
       - name: Libraries Qt's offscreen platform loads
@@ -164,7 +162,7 @@ jobs:
           HEADLESS=$([ "$RUNNER_OS" = Linux ] && echo --liberaqt-headless || echo --no-liberaqt-headless)
           pytest tests/ui -rs "$HEADLESS" --liberaqt-exe="$APP" --liberaqt-timeout 15
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: liberaqt-trace-${{ matrix.os }}
@@ -175,9 +173,3 @@ The agent brings no Qt of its own: it uses the application's QtCore, QtGui and Q
 Quick only where the application has it. An application with widgets always brings all of that. A
 program written purely in QML may be shipped without QtWidgets: `liberaqt doctor` and the
 `LaunchError` both name the library that is missing.
-
-!!! note "Agents from 0.1.0-dev.8 or older need more"
-    They need QtNetwork as well, and those with QML support need Qt Quick, in every application.
-    Qt drops an agent whose libraries are missing without an error, so an application shipped with
-    only the modules it uses itself could not be driven, and nothing said why.
-    `liberaqt agents update` replaces them.

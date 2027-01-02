@@ -20,6 +20,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from qt_ui import show_dock
 
 from liberaqt import LiberaQtError, UnsupportedOperationError, expect
 
@@ -142,6 +143,22 @@ def test_only_what_is_ticked_is_found_as_checked(form):
     assert found() == {"tristate"}
 
 
+def test_what_has_no_tick_box_is_not_found_as_unticked(form):
+    """``checked=False`` found every plain button and every title, as Qt says of each of them."""
+    box = form.locator("#tristate")
+
+    def found() -> set[str]:
+        assert form.locator(type="QWidget", checked=False).count == \
+            form.locator("QWidget[checked='false']").count
+        return {thing.object_name for thing in form.locator("QWidget[checked='false']").all()}
+
+    assert found() == {"tristate"}
+    box.click()
+    assert found() == set(), "a dash is neither ticked nor not"
+    box.click()
+    assert found() == set()
+
+
 @pytest.mark.parametrize("name", ["plain", "group"])
 def test_what_cannot_be_ticked_is_refused(form, name):
     """A plain button was clicked for ``check()``, whatever that set off."""
@@ -172,8 +189,6 @@ def folder(win):
 
     A double click opens or closes it and a click does neither, whatever the platform.
     """
-    from test_actions_live import show_dock
-
     show_dock(win, "Contents")
     tree = win.locator("QHelpContentWidget")
     first, second = tree.row(index=0), tree.row(index=1)

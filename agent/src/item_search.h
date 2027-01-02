@@ -4,6 +4,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QList>
 #include <QModelIndex>
 #include <QString>
 
@@ -12,19 +13,20 @@ class QAbstractItemView;
 
 namespace liberaqt {
 
-// Looks through an item view for the first cell that reads a text.
+// Looks through an item view for the rows that read a text.
 //
 // A view shows one branch of its model, and of that only what it can open: a list and a table show
 // no row's children, and Qt's own file dialog is a tree that opens none. Only there is it worth
-// looking. What the view has open comes first, top to bottom, as a user would look; then what is in
-// its closed branches.
+// looking. What the view has open comes first, top to bottom, as a user would look, and only when
+// that has none, what is in its closed branches.
 //
 // A lazy model loads rows only once something asks for them, and real applications are full of
 // such models: an SQL table, a file tree, a design hierarchy. So where nothing was found, the view
 // loads the rest of the rows that it shows, and after them its closed branches, the nearest first,
 // but no more than MaxBranches of these for one lookup. Beneath a file tree is all of the disk:
 // looking there for a file that did not exist used to load every folder, so that the application
-// grew from 70 to 416 MB and answered nothing else meanwhile.
+// grew from 70 to 416 MB and answered nothing else meanwhile. What is loaded that way is gone
+// through only until there is one.
 class ItemSearch
 {
 public:
@@ -48,12 +50,14 @@ public:
         bool readBy(const QModelIndex &cell) const;
     };
 
-    // The first cell beneath `parent` -- the view's root, or a row in it -- that reads what is
-    // wanted, or an invalid index. `scope` is the handle that `parent` was given by: together with
-    // what is wanted, it tells a lookup that is repeated from a new one. When there was more to
-    // look at, `stopped` says how far the search went, and what to do about it.
-    QModelIndex find(QAbstractItemView *view, const QModelIndex &parent, const QString &scope,
-                     const Wanted &wanted, QString *stopped);
+    // The rows beneath `parent` -- the view's root, or a row in it -- that read what is wanted: the
+    // first cell of each that does. No more than `enough` of them, unless that is 0. `scope` is the
+    // handle that `parent` was given by: together with what is wanted, it tells a lookup that is
+    // repeated from a new one. When there was more to look at, `stopped` says how far the search
+    // went, and what to do about it.
+    QList<QModelIndex> find(QAbstractItemView *view, const QModelIndex &parent,
+                            const QString &scope, const Wanted &wanted, int enough,
+                            QString *stopped);
 
     // Loads the rows beneath `parent` until there is one at `row`, or no more to load.
     static void loadUpTo(QAbstractItemModel *model, const QModelIndex &parent, int row);

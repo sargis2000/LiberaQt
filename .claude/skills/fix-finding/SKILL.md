@@ -88,7 +88,7 @@ lacks its plugin key as `STALE`.
 Rerun the step 1 script, unchanged, and record the new output. Then run the suites:
 
 ```bash
-python -m ruff check src tests
+python -m ruff check .github src tests && python -m mypy
 python -m pytest tests/unit -q
 python -m pytest tests/e2e/qt -q --liberaqt-qt-bin "C:/Qt/6.7.3/mingw_64/bin"
 python -m pytest tests/e2e/qt -q --liberaqt-qt-bin "C:/Qt/6.5.3/mingw_64/bin"   # for agent changes
@@ -106,7 +106,8 @@ A fixed bug that is still documented as broken will be routed around for months.
 - **The topic skill for the area** (`qml-support`, `pytest-internals`, `agent-loading`,
   `agent-release`, `docs-site`), which holds the detail and history CLAUDE.md only summarises.
   Keep each fact in one place: if CLAUDE.md and a skill both said it, fix both.
-- **`docs/`**: the guide page, `troubleshooting.md`, `ACTIONS.md` or `SELECTORS.md`.
+- **`docs/`**: the guide page, `troubleshooting.md`, `ACTIONS.md` or `SELECTORS.md`. What a user of the
+  last release will notice goes into `docs/CHANGELOG.md`, under the version not released yet.
 - **`.claude/agents/qt-automation-tester.md`**: delete the item from "Open defects", and add a
   bullet to [references/fixed-findings.md](references/fixed-findings.md), the list the QA agent
   checks its findings against, saying what a user saw before the fix.

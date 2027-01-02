@@ -9,7 +9,12 @@ the client puts on the wire and what it hands back; what the agent reads is pinn
 
 import pytest
 
-from liberaqt.errors import NotActionableError, ObjectNotFoundError
+from liberaqt.errors import (
+    AmbiguousSelectorError,
+    InvalidArgumentError,
+    NotActionableError,
+    ObjectNotFoundError,
+)
 from liberaqt.expect import expect
 from liberaqt.locator import Locator
 from liberaqt.selectors import parse
@@ -17,8 +22,8 @@ from liberaqt.waits import TimeoutPolicy
 from liberaqt.window import MenuAction
 
 ENTRIES = [
-    {"text": "Zoom in", "enabled": True, "checked": False, "submenu": False},
-    {"text": "Toolbars", "enabled": True, "checked": False, "submenu": True},
+    {"text": "Zoom in", "enabled": True, "checkable": False, "checked": False, "submenu": False},
+    {"text": "Toolbars", "enabled": True, "checkable": False, "checked": False, "submenu": True},
 ]
 
 
@@ -151,13 +156,14 @@ def test_a_menu_behind_a_dialog_is_an_error_not_a_disabled_entry():
 # ------------------------------------------------------------------ assertions about an entry
 
 
-UNDO = {"text": "Undo", "enabled": False, "checked": False, "submenu": False}
-TOOLBAR = {"text": "Toolbar", "enabled": True, "checked": True, "submenu": False}
+UNDO = {"text": "Undo", "enabled": False, "checkable": False, "checked": False, "submenu": False}
+TOOLBAR = {"text": "Toolbar", "enabled": True, "checkable": True, "checked": True,
+           "submenu": False}
 
 
 @pytest.mark.parametrize("path, holds, fails", [
     ("Edit > Undo", ["to_be_disabled", "to_be_visible", "to_exist"],
-     ["to_be_enabled", "to_be_hidden", "to_be_checked"]),
+     ["to_be_enabled", "to_be_hidden"]),
     ("View > Toolbar", ["to_be_enabled", "to_be_checked", "to_exist"],
      ["to_be_disabled", "to_be_hidden", "to_be_partially_checked"]),
 ])
@@ -172,6 +178,16 @@ def test_an_entry_can_be_asserted_about(path, holds, fails):
         getattr(expect(entry).not_, name)(timeout=0)
         with pytest.raises(AssertionError, match=f"expected <MenuAction {path!r}> to"):
             getattr(expect(entry), name)(timeout=0)
+
+
+def test_an_entry_that_cannot_be_ticked_is_neither_ticked_nor_not():
+    """``to_be_checked(False)`` passed on "File > Open", which says nothing about any state."""
+    entry = MenuAction(RecordingSession([UNDO, TOOLBAR]), "w1", "Edit > Undo")
+    for sense in (expect(entry), expect(entry).not_):
+        for checked in (True, False):
+            with pytest.raises(AssertionError, match="cannot be checked or unchecked"):
+                sense.to_be_checked(checked, timeout=0)
+    assert entry.is_checked is False, "there is no tick beside it"
 
 
 def test_an_entry_that_is_not_there_only_passes_as_absent():
@@ -204,3 +220,70 @@ def test_an_entry_beneath_a_disabled_menu_passes_as_disabled():
     expect(entry).to_be_disabled(timeout=0)
     with pytest.raises(AssertionError, match="Recent is disabled"):
         expect(entry).to_be_checked(timeout=0)
+
+
+# ------------------------------------------------------------------ entries that read the same
+
+
+def _paste(enabled):
+    return {**UNDO, "text": "Paste", "enabled": enabled}
+
+
+def test_one_of_several_entries_that_read_the_same_has_to_be_named():
+    """The first was read, whichever was meant, and nothing said that there are others."""
+    session = RecordingSession([_paste(False), UNDO, _paste(True)])
+    with pytest.raises(AmbiguousSelectorError) as excinfo:
+        MenuAction(session, "w1", "Edit > Paste").is_enabled    # noqa: B018
+    message = str(excinfo.value)
+    assert "2 menu entries under Edit read 'Paste'" in message
+    assert "'Paste [0]', 'Paste [2]'" in message
+    assert ".first" not in message, "an entry has no such thing"
+    assert MenuAction(session, "w1", "Edit > Paste [0]").is_enabled is False
+    assert MenuAction(session, "w1", "Edit > Paste [2]").is_enabled is True
+    with pytest.raises(AssertionError, match="2 menu entries under Edit read 'Paste'"):
+        expect(MenuAction(session, "w1", "Edit > Paste")).to_exist(timeout=0)
+
+
+def test_the_place_of_an_entry_counts_the_ones_that_entries_lists():
+    entry = MenuAction(RecordingSession([_paste(False), UNDO, _paste(True)]), "w1", "Edit")
+    for at, caption in enumerate(entry.entries()):
+        MenuAction(entry._session, "w1", f"Edit > {caption} [{at}]").is_enabled  # noqa: B018
+    for wrong in ("Paste [1]", "Paste [3]", "Undo [0]"):
+        with pytest.raises(ObjectNotFoundError, match="there is: Paste, Undo, Paste"):
+            MenuAction(entry._session, "w1", f"Edit > {wrong}").is_enabled  # noqa: B018
+
+
+def test_an_entry_whose_caption_ends_like_a_place_is_that_entry():
+    """Window menus list "notes.txt [2]", and that is a caption before it is a place."""
+    session = RecordingSession([_paste(False), _paste(False), {**UNDO, "text": "Paste [1]",
+                                                               "enabled": True}])
+    assert MenuAction(session, "w1", "Edit > Paste [1]").is_enabled is True
+
+
+# ------------------------------------------------------------------ choosing, by one thing
+
+
+@pytest.mark.parametrize("choose", [
+    lambda thing, **which: thing.select_option(**which),
+    lambda thing, **which: thing.select_tab(**which),
+    lambda thing, **which: thing.select_item(**{"row" if name == "index" else name: value
+                                                for name, value in which.items()}),
+], ids=["select_option", "select_tab", "select_item"])
+def test_what_to_choose_is_given_once(choose):
+    """``select_option()`` chose the first, and ``select_tab("A", index=2)`` one of the two."""
+    session = RecordingSession()
+    thing = Locator(session, parse("QWidget"), "win")
+    for which in ({}, {"text": "A", "index": 2}):
+        with pytest.raises(InvalidArgumentError, match="takes one of .* and only one"):
+            choose(thing, **which)
+    with pytest.raises(InvalidArgumentError, match="counted from 0"):
+        choose(thing, index=-1)
+    for which in ({"text": 9}, {"index": "2"}, {"index": True}):
+        with pytest.raises(TypeError):
+            choose(thing, **which)
+    assert not session.calls
+    choose(thing, text="")                          # an entry may well read nothing
+    choose(thing, index=0)
+    sent = [params for cmd, params in session.calls if cmd.startswith("widget.")]
+    assert [next(value for name, value in params.items() if name != "handle")
+            for params in sent] == ["", 0]

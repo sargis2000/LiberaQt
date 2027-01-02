@@ -81,6 +81,42 @@ def test_from_kwargs():
     assert node["steps"][0]["attrs"] == [{"key": "text", "op": "=", "value": "OK"}]
 
 
+@pytest.mark.parametrize("keyword, expected", [
+    ({"visible": True}, {"states": ["visible"]}),
+    ({"focused": True}, {"states": ["focused"]}),
+    # Each of these was dropped, or compared with "True" and "False", which Qt never says.
+    ({"enabled": False}, {"attrs": [{"key": "enabled", "op": "=", "value": "false"}]}),
+    ({"checkable": True}, {"attrs": [{"key": "checkable", "op": "=", "value": "true"}]}),
+    ({"maximum": 9}, {"attrs": [{"key": "maximum", "op": "=", "value": "9"}]}),
+    # And these were states that no object is in.
+    ({"first": True}, {"index": 0}),
+    ({"last": True}, {"index": -1}),
+    ({"index": 2}, {"index": 2}),
+])
+def test_a_keyword_means_what_it_says(keyword, expected):
+    """``locator(type="QPushButton", enabled=False)`` found the buttons that are enabled too."""
+    assert S.from_kwargs(type="QWidget", **keyword).to_json()["steps"] == [
+        {"type": "QWidget", **expected}]
+    assert S.coerce({"type": "QWidget", **keyword}).to_json() == S.from_kwargs(
+        type="QWidget", **keyword).to_json()
+
+
+@pytest.mark.parametrize("keyword", [
+    {"text": None}, {"visible": None}, {"focused": False}, {"first": False}, {"last": False}])
+def test_a_keyword_that_says_nothing_is_refused(keyword):
+    """``text=None`` looked for the text "None", which is what a variable that is not set gives."""
+    with pytest.raises(InvalidSelectorError, match="says nothing to look for"):
+        S.from_kwargs(type="QWidget", **keyword)
+
+
+def test_a_selector_made_of_keywords_reads_like_one_that_was_written():
+    """What an error says of it can be pasted into ``locator()``, and means the same."""
+    made = S.from_kwargs(type="QPushButton", objectName="ok", text="It's on", enabled=False,
+                         visible=True, index=1)
+    assert str(made) == """QPushButton#ok[text="It's on"][enabled='false']:visible:nth(1)"""
+    assert S.parse(str(made)).to_json() == made.to_json()
+
+
 def test_coerce_accepts_every_form():
     assert S.coerce("QLabel").to_json() == S.coerce({"type": "QLabel"}).to_json()
     assert S.coerce(type="QLabel").to_json() == S.coerce("QLabel").to_json()
@@ -104,6 +140,19 @@ def test_invalid_selectors_raise_with_position(bad):
     with pytest.raises(InvalidSelectorError) as excinfo:
         S.parse(bad)
     assert "offset" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("name, selector", [
+    ("error-message", "QLabel#error-message"),
+    ("page/2", "QLabel#page/2:visible"),
+    ("2nd", "#2nd"),
+])
+def test_a_name_that_cannot_follow_a_hash_is_shown_how_to_be_written(name, selector):
+    """``#error-message`` failed as "expected a combinator", which names no way to write it."""
+    with pytest.raises(InvalidSelectorError) as excinfo:
+        S.parse(selector)
+    assert f"[objectName='{name}']" in str(excinfo.value)
+    assert isinstance(excinfo.value, ValueError)
 
 
 def test_namespaced_type_name():

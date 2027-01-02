@@ -85,6 +85,32 @@ def test_calling_the_windows_property_is_an_error():
     assert codes(HEADER + "def test_x(app):\n    assert app.windows\n") == []
 
 
+@pytest.mark.parametrize("line", [
+    "assert win.locator('QLabel#error')",
+    "assert not win.locator('QLabel#error')",
+    "assert win.obj('error').first and app.pid",
+    "if win.locator('QTreeView').item('Milk'): pass",
+    "label = win.locator('QLabel#error')\n    while label: pass",
+    "for dlg in app.windows:\n        if dlg: pass",
+])
+def test_a_locator_asked_for_yes_or_no_is_an_error(line):
+    assert "LQ014" in codes(HEADER + f"def test_x(app, win):\n    {line}\n")
+
+
+@pytest.mark.parametrize("line", [
+    "if win.locator('QLabel#error').exists: pass",
+    "if win.locator('QLabel').count > 1: pass",
+    "if dlg is not None: dlg.close()",
+    "row = table_data.row(0)\n    if row: pass",
+    "names = [b.text for b in win.locator('QPushButton').all()]\n    if names: pass",
+    "buttons = win.locator('QPushButton').all()\n    assert buttons",
+    "for dlg in app.windows:\n        title = dlg.title\n        if title: pass",
+    "found = win.locator('QLabel#error')\n    found = found.exists\n    if found: pass",
+])
+def test_a_question_about_the_object_is_fine(line):
+    assert "LQ014" not in codes(HEADER + f"def test_x(app, win, dlg=None):\n    {line}\n")
+
+
 @pytest.mark.parametrize("source", [
     'pytest_args = ["--liberaqt-exe", "C:/app.exe"]\n',
     'cmd = "pytest --liberaqt-exe C:/app.exe"\n',
@@ -128,6 +154,7 @@ def test_an_unrelated_sleep_method_is_not_flagged():
     "assert win.locator('QPushButton#ok').is_enabled",
     "assert win.title == 'Main'",
     "assert win.locator('QListView').row(index=0).text == 'a'",
+    "assert dlg not in app.windows",
 ])
 def test_an_assert_on_one_read_is_a_warning(line):
     assert codes(HEADER + f"def test_x(win):\n    {line}\n") == ["LQ007"]
@@ -149,6 +176,21 @@ def test_names_do_not_leak_between_functions():
 def test_asserting_on_other_objects_is_fine():
     assert codes(HEADER + "def test_x(app):\n    page = app.logs\n    assert page.title\n"
                  "    assert len(app.windows) == 1\n") == []
+
+
+@pytest.mark.parametrize("lines", [
+    "win.locator('#go').click()\n    win.locator('#go').wait_for_signal('finished')",
+    "go.click()\n    worker.wait_for_signal('clicked', timeout=5)",
+    "with lq.timeout(3):\n        go.press('Return')\n        go.wait_for_signal('pressed')",
+])
+def test_a_wait_for_what_the_action_did_at_once_is_a_warning(lines):
+    assert codes(HEADER + f"def test_x(win, go, worker, lq):\n    {lines}\n") == ["LQ015"]
+
+
+def test_a_wait_for_a_job_that_the_action_began_is_fine():
+    assert codes(HEADER + "def test_x(go, worker):\n"
+                 "    go.click()\n"
+                 "    worker.wait_for_signal('finished', timeout=60)\n") == []
 
 
 def test_an_expected_failure_without_timeout_zero_is_a_warning():

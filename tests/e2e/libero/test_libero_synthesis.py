@@ -241,7 +241,7 @@ def test_libero_synthesises_a_project():
         #
         # `Window` is a `Locator`, so the popup window drives directly as one. Reaching it via a
         # locator instead does not work: a window is never inside its own subtree, and the only
-        # other visible QListView in this dialog is its sidebar ("My Computer", "khach").
+        # other visible QListView in this dialog is its sidebar ("My Computer", the user's own).
         popup = next((w for w in app.windows if w.title == ""), None)
         if popup is not None:
             popup.select_item(text=hdl_file.name)

@@ -12,11 +12,10 @@ What it does have is a command language, reachable through one exported method::
 
     const char *NlvQWidget::commandLine(bool *ok, const char *command)
 
-That is not a slot, so :meth:`~liberaqt.locator.Locator.invoke` cannot reach it; this module
-goes through :meth:`~liberaqt.locator.Locator.call_native` instead, with the caveats documented
-there. Everything here is NLview's, not any particular vendor's -- ``NlvQWidget`` is NLview's own
-Qt binding class and ``nlvqtb.dll`` its own library, so a canvas in any host is found the same
-way and answers the same commands.
+That is not a slot, so ``Locator.invoke()`` cannot reach it; this module goes through
+``Locator.call_native()`` instead, with the caveats documented there. Everything here is NLview's,
+not any particular vendor's -- ``NlvQWidget`` is NLview's own Qt binding class and ``nlvqtb.dll``
+its own library, so a canvas in any host is found the same way and answers the same commands.
 
 Example:
     Instances and their positions, then where one sits on screen::
@@ -120,9 +119,9 @@ class NlviewObject:
 
     def __init__(self, entry: dict[str, Any]):
         words = entry.get("words") or []
-        self.kind = words[0] if words else ""
-        self.name = words[1] if len(words) > 1 else ""
-        self.full_name = words[2] if len(words) > 2 else ""
+        self.kind: str = words[0] if words else ""
+        self.name: str = words[1] if len(words) > 1 else ""
+        self.full_name: str = words[2] if len(words) > 2 else ""
         self.options: list[tuple[str, list[str]]] = entry.get("options") or []
 
     def option(self, name: str) -> list[str] | None:
@@ -179,7 +178,7 @@ class NlviewCanvas:
 
     Args:
         locator: A locator for the canvas widget. Must resolve to something deriving from
-            ``NlvQWidget``, which :meth:`find` guarantees.
+            ``NlvQWidget``, which ``find()`` guarantees.
         module: Library exporting the command entry point.
         symbol: Exported name of ``NlvQWidget::commandLine``.
     """
@@ -263,19 +262,19 @@ class NlviewCanvas:
         parts = self.command("pagesize").split()
         return (int(parts[0]), int(parts[1])) if len(parts) >= 2 else (0, 0)
 
-    def search(self, kind: str = "inst", pattern: str = "*",
+    def search(self, kind: str = "inst", pattern: str = "*", *,
                positions: bool = True, long: bool = False) -> list[NlviewObject]:
         """Find objects of a kind on the current page.
 
         Args:
             kind: ``inst``, ``pin``, ``net`` or ``port``.
             pattern: Glob to match names against.
-            positions: Ask for ``-x``/``-y``, which is what makes :attr:`NlviewObject.x` useful.
+            positions: Ask for ``-x``/``-y``, which is what makes ``NlviewObject.x`` useful.
             long: Ask for the long form, which is what carries ``-pinAttr`` and therefore
-                :attr:`NlviewObject.pins`.
+                ``NlviewObject.pins``.
 
         Returns:
-            One :class:`NlviewObject` per match, empty when nothing matched.
+            One ``NlviewObject`` per match, empty when nothing matched.
         """
         # Independent flags, and both are usually wanted: `-pos` carries -x/-y, `-long` carries
         # the -pinAttr runs the pin names come from. Asking for only one silently drops the
@@ -289,7 +288,7 @@ class NlviewCanvas:
             self.command(f"search{flags} {kind} {pattern}")
         )]
 
-    def instances(self, pattern: str = "*", long: bool = True) -> list[NlviewObject]:
+    def instances(self, pattern: str = "*", *, long: bool = True) -> list[NlviewObject]:
         """Instances on the current page.
 
         Long form by default, because the pin names come with it.
@@ -299,7 +298,7 @@ class NlviewCanvas:
             long: Whether to ask for the long form.
 
         Returns:
-            One :class:`NlviewObject` per instance.
+            One ``NlviewObject`` per instance.
         """
         return self.search("inst", pattern, long=long)
 
@@ -308,8 +307,8 @@ class NlviewCanvas:
     def to_screen(self, x: int, y: int) -> tuple[int, int]:
         """Convert a schematic position to a screen position.
 
-        The bridge between NLview's world and anything that clicks: schematic coordinates come
-        back from :meth:`search`, and screen coordinates are what the mouse understands.
+        The bridge between NLview's world and anything that clicks: schematic coordinates come back
+        from ``search()``, and screen coordinates are what the mouse understands.
 
         Args:
             x: Schematic x.

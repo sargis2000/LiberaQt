@@ -90,9 +90,8 @@ expect(win.locator("FindWidget")).to_be_visible()
   choosing anything. `win.menu("")` lists the menu bar.
 - Entries a menu builds as it opens (recent files) are reachable, because the native walk really
   opens each level.
-- Keys go to the **window**, and Qt hands them to its focus widget. A window shortcut needs no
-  click first. A field shortcut needs the field clicked first, because nothing has focus while the
-  application is in the background.
+- Keys go to the **window**, and Qt hands them to its focus widget. That does for a shortcut of the
+  window. One of a field goes to the field, which is given the focus first: `field.press("Ctrl+A")`.
 
 ## Combo boxes, tabs and docks
 
@@ -107,8 +106,10 @@ dlg.locator("QTabWidget").select_tab(text="Advanced")
 
 - `select_option` in native mode clicks, as a user does. `mode="synthetic"` writes the index:
   `currentIndexChanged` fires but `activated` does not.
+- An entry or a caption that stands there twice is refused. `select_option(index=2)` and
+  `select_tab(index=0)` choose by place, counted from 0.
 - Tabified docks share a `QTabBar` that Qt creates, and a main window often has several such
-  bars. Pick the visible one, or the one whose `tabs()` contain the caption you want:
+  bars. Pick the one whose `tabs()` contain the caption you want:
 
 ```python
 bar = next(b for b in win.locator("QTabBar").all() if "Index" in b.tabs())
@@ -132,18 +133,23 @@ expect(dlg.locator("QSpinBox#interval")).to_have_value(8)
   `check()` clicks past it, and `expect(box).to_be_partially_checked()` is for the dash itself.
 - A radio button cannot be *un*checked, in either mode, because a user cannot do that either:
   `uncheck()` raises. Check another one in its group.
+- `spin()` raises at the limit of the box, where the arrow does nothing, and for a box that shows no
+  arrows. A date field with a calendar is one: step it with `press("Up")` and `press("Down")`, or
+  write the date with `fill("2027-03-04")`, in the format that the field shows.
 - `to_have_value` is for sliders and spin boxes. A text field's content is `to_have_text`.
 - To put a slider somewhere as test *setup*, write the property: `loc["value"] = 30`. That is not
   input, so do not use it for the behaviour under test.
 
 ## Tables, trees and lists
 
-A cell has no object of its own, so these address one by position or text. They retry, and an action
-scrolls the view to its row first:
+A cell has no object of its own, so these address one by position or text. What they give is a
+locator: it looks for its row whenever it is used, waits for it, and an action scrolls the view to
+it first:
 
 ```python
 table = win.locator("QTableView#results")
-row = table.row(has_text="Widget A", timeout=30)   # waits for a model filled by a worker thread
+row = table.row(has_text="Widget A")
+expect(row, timeout=30).to_exist()                 # a model that a worker thread fills
 expect(row.cell("Status")).to_have_text("Done")    # a cell of that very row
 expect(table.cell(0, "Status")).to_have_text("Done")   # of row 0, by index
 table.click_header("Status")                       # sorts, in many views
@@ -155,7 +161,9 @@ children = tree.item("Settings").to_records()      # that item's children, as di
 ```
 
 - `row(has_text=...)` means *containing*. `item(text)` is exact. Use `item()` whenever one
-  label is a substring of another ("Synthesize" and "Verify Pre-Synthesized Design").
+  label is a substring of another ("Synthesize" and "Verify Pre-Synthesized Design"). When several rows
+  match, an action raises `AmbiguousSelectorError` and lists them; `.first` or `.nth(i)` chooses one,
+  and `.all()` and `.count` are for all of them.
 - A column is a 0-based number or a header text. `headers()` lists the header texts, where a second
   column of the same caption is `"Name [2]"`, and `to_records(max_rows=...)` reads rows as dicts keyed
   by them.
@@ -174,10 +182,7 @@ children = tree.item("Settings").to_records()      # that item's children, as di
   row.context_menu("Delete")
   expect(row).to_be_hidden()
   ```
-
-  With an agent from 0.1.0-dev.8 or older, locate the row again before each use instead
-  (`limitations.md`).
-- Keys go to the view's *current* row, whichever row you aim them at. Click the row first:
+- Keys go to the view's *current* row, and a key for any other one is refused. Click the row first:
   `row.click()`, then `row.press("Delete")`.
 - To edit a cell in place, double-click it and type into the **editor**, not into the view:
 
@@ -209,10 +214,14 @@ because they depend on the wizard style.
 
 ## Text fields
 
-- `type()` sends key events: validators run and `textEdited` fires. Use it for the input the
-  test is about. `fill()` writes the property, for setup. `clear()` empties the field.
-- `type("abc<Ctrl+A>xyz")` embeds chords. Text that must stay literal, `<b>` included, belongs
-  in `fill()`.
+- `type()` sends key events: a character that the validator rejects does not get in, and
+  `textEdited` fires. Use it for the input the test is about. `fill()` writes the text at once, for
+  setup, and refuses one that the validator rejects or that is too long. `clear()` empties the field.
+- An empty field reads `""`. The grey hint in it is `loc["placeholderText"]`.
+- `type("abc<Ctrl+A>xyz")` embeds chords, and `type("bob<Tab>secret<Return>")` fills two fields and
+  sends the form. For a text with a `<b>` in it that must stay literal, use `type(text, chords=False)`.
+- When a key in the text closes the window, as that `<Return>` does, let it be the last: what comes
+  after it is typed nowhere, and the call raises `StaleObjectError`.
 - A field with a completer opens a popup that grabs the mouse. Press Escape before clicking
   anything else, or the click is swallowed.
 
@@ -230,6 +239,9 @@ The first window to appear on hover can be a `QRollEffect` (Qt's animation), not
 match class *and* text. Toolbars are often duplicated, with one hidden, so add `:visible` to the
 button.
 
+A tip opens only once nothing has moved over the application for a while, and that includes the real
+mouse. On a machine that somebody uses, keep it off the application's windows.
+
 ## Long-running operations
 
 ```python
@@ -243,7 +255,7 @@ expect(win.locator("QLabel#status"), timeout=300).to_have_text("Build finished")
   wait and catch it:
 
 ```python
-from liberaqt.errors import IdleTimeoutError
+from liberaqt import IdleTimeoutError
 
 with liberaqt.timeout(3):          # `liberaqt` is the pytest fixture, a LiberaQt
     try:
@@ -331,8 +343,6 @@ win.keyboard.up("Ctrl")
   `win.mouse.down()`, `todo.hover()`, `done.hover()`, and then `win.mouse.up()` to drop or
   `win.keyboard.press("Escape")` to call it off. Move at least twice before letting go: Qt 5 picks a
   row up on the second move. For the same reason `steps=1` drags nothing there.
-- With LiberaQT 0.1.0.dev9 or older, this stops the application on Windows until somebody moves the
-  mouse: update it (`limitations.md`).
 
 ## Closing the application
 

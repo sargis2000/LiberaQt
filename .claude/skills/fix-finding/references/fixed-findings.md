@@ -205,3 +205,48 @@ per fix, in the group of the run that found it, saying what the user saw (not ho
 - A child that starts slowly, as Assistant does the first time Linguist opens its manual, could not be
   attached to: `attach_child()` gave it 10 seconds to answer whatever `timeout=` said, and the error
   advised `launch(timeout=...)`.
+- Found while 0.1.0 was prepared: on Windows, `agents install` and `agents update` with the old agent
+  still loaded by a running program ended in `PermissionError: [WinError 5]` and left half of the old
+  agent and nothing of the new one. `agents remove` deleted a build that `LIBERAQT_AGENT_PATH` names,
+  the user's own folder. A client that was pinned to a version still downloaded the newest release's
+  agents, whichever that was.
+- From a tester's run against v0.1.0-dev.10 (2026-12-31), what passed without being so:
+  `assert dlg not in app.windows` with the dialog open and `assert win.locator("#nope")`, since neither
+  windows nor locators could be compared and every locator was true; `to_be_visible()` on a dock
+  behind another tab, on all that is in it, in a pane of no width and on a 0x0 button;
+  `to_have_text("Search")` on an empty field with that hint, which never read `""`, and
+  `to_have_text("Tom Jerry")` on one that held `Tom & Jerry`; a caption `Terms & Conditions` with the
+  `&` that Qt swallows, while `[text='Press & go']` found nothing for the correct `Press && go`;
+  `to_have_value(None)` and `to_have_text(None)`, and `to_be_checked(False)` on a menu entry that
+  cannot be ticked.
+- The same run, what acted on something else than was asked: `field.type("bob<Tab>secret")` typed all of
+  it into the first field; `click(button="midle")`, a misspelt modifier and `count=0` were a plain left
+  click; `app.window()` and the `win` fixture gave either of two windows that open together; of two menu
+  entries, tabs, options or rows with one name the first was taken, which edited the wrong phrase book
+  in Linguist; `win.close()` behind a modal dialog ended the application.
+- The same run, what did nothing and reported success: `fill()` of a combo box that is not editable, and
+  half of a text that was too long, while `fill()` of a button changed its caption and `fill(None)`
+  emptied a field; keys and clicks in a window behind a modal dialog, typing into a read-only field,
+  `press("я")` and every other character past Latin-1, a click outside the window, `spin(1)` at the
+  maximum and `app.on("window.openned", ...)`.
+- The same run, the rest: a typed password was in the failure trace that `guide/ci.md` tells people to
+  upload; `app.wait_for_window()` gave a window that was open already; `spin["valeu"] = 5` raised and
+  created that property, and reading it gave `None`; `select_tab()` without arguments took the first
+  tab, `launch(args="-quiet")` passed six letters, `set_checked("no")` ticked the box; a key that a
+  failed test held down spoiled the next test with `app_session`; `row()` looked its row up at once, so
+  that there is none could not be asserted; no near misses when an earlier step of a selector was
+  the wrong one; `#error-message` was "expected a combinator".
+- Found while those were fixed: a search below a narrowed locator left it from the second step on, so
+  `win.locator("X").first.locator("Y").locator("Z")` found every Z of the window. Keys for one row went
+  to the current one and moved, opened or deleted that. Typing at full speed went on after a `<Return>`
+  had closed the window, into the one behind it.
+- Found on the desktop of RHEL 9: with Qt 5.15 no submenu opened while the mouse was moving, and with
+  Qt 6 now and then while it moved over the menu bar. The walk ended in `a menu did not appear after
+  being clicked (stage 2)`.
+- Found with that: on Linux, two threads that sent long texts at once mixed them up, and the agent
+  closed the connection.
+- Found by the first run of `test_fields_live.py` with Qt 6.13 on Windows: `spin()` clicked into the gap
+  between the two arrows, changed nothing and reported success, every time. It did the same at a spin
+  box that shows no arrows, and at a date field with a calendar it opened that.
+- Found on trying what `connect()` promises: a wrong token was refused by the agent, and `connect()`
+  returned an application whose first use said "it has crashed, or something ended it".

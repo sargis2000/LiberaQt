@@ -30,10 +30,12 @@ output.
 | LQ003 | error | `win.menu("File > Save")` with no `.trigger()`: nothing is clicked |
 | LQ004 | error | a locator built and never used: it finds and checks nothing |
 | LQ005 | error | `app.windows()`: it is a property |
+| LQ014 | error | `assert win.locator(...)`, `if loc:`: a locator is no yes or no, and raises `TypeError` |
 | LQ006 | warning | `time.sleep` |
-| LQ007 | warning | `assert loc.text == ...` and other single reads of `text`, `is_visible`, `is_enabled`, `is_checked`, `value`, `count`, `title`, `is_active` |
+| LQ007 | warning | `assert loc.text == ...` and other single reads of `text`, `is_visible`, `is_enabled`, `is_checked`, `value`, `count`, `title`, `is_active`, and of `dlg in app.windows` |
 | LQ008 | warning | `LiberaQt()` built inside a test module or conftest, so its applications get no failure diagnostics and ignore the plugin's options |
 | LQ011 | warning | an action expected to fail with no `timeout=0`, so the test waits out the whole timeout |
+| LQ015 | warning | `loc.click()` and then `loc.wait_for_signal("clicked")`: the signal has come and gone |
 | LQ012 | warning | `[qmlId=...]`, `[role=...]`, `[path=...]` in a selector or map: not Qt properties, they match nothing |
 | LQ013 | error | `--liberaqt-exe PATH` as two arguments, in config, CI or code |
 | LQ009 | note | `mode="synthetic"` or `set_input_mode("synthetic")` with no comment saying why |
@@ -69,14 +71,16 @@ that needs it for its main action no longer proves a user can do it.
 
 **Is every wait waiting for the right thing?** `app.wait_for_idle()` returns when the event
 queue is empty, which says nothing about a worker thread, a model filled later, or an animation.
-A model filled in the background needs `view.row(..., timeout=)` or `expect(...)`. A file written
-by the application needs `wait_until(...)`. An action followed by a read of geometry needs the
-end state asserted first, because animations are not waited for.
+A model filled in the background needs `expect(...)` on the row that the test is about, with a
+`timeout=` long enough for it. A file written by the application needs `wait_until(...)`. An action
+followed by a read of geometry needs the end state asserted first, because animations are not waited
+for. `wait_for_signal()` hears nothing that was sent before it was called.
 
 **Will the selectors survive?** Rank each one: `objectName` is stable; visible text breaks on
 translation or rewording; structure breaks on layout; position breaks on anything. List the
 fragile ones with the `objectName` the application's developers could add. `.first` and `.nth()`
-used to silence an `AmbiguousSelectorError` hide a selector that matches more than intended.
+used to silence an `AmbiguousSelectorError` hide a selector, or a text of a row, that matches more
+than intended.
 
 **Do tests that share an application leave it as they found it?** With `app_session` or a
 module-scoped fixture, every test inherits the previous test's dialogs, selections, typed text
@@ -89,11 +93,10 @@ application, licence or file is an error, and `xfail` does not cover it. It must
 `pytest.skip(reason)`. The opposite matters in CI: a whole suite of skips exits 0. Check that CI
 passes `--liberaqt-exe=...` explicitly and prints skips with `-rs`.
 
-**Is a known limitation encoded as a pass?** Mouse input at a QML item, `evaluate()`,
-`app.screenshot()` of an application in the background, and, with an agent from 0.1.0-dev.6 or
-older, typing at a QML item or a count of Qt Quick Controls items: in 0.1.x these raise or give the
-wrong answer (see the `write-tests` skill's `references/limitations.md`). A test that asserts the
-broken behaviour as expected should say so in its name or a comment.
+**Is a known limitation encoded as a pass?** In 0.1.x, mouse input at a QML item and
+`app.screenshot()` of an application in the background raise (see the `write-tests` skill's
+`references/limitations.md`). A test that asserts such behaviour as expected should say so in its
+name or a comment.
 
 **Is the test readable as a scenario?** The name says what the user sees. Repeated selectors
 belong in an object map or a page object (`write-tests` → `references/suite-design.md`).

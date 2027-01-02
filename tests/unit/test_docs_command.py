@@ -314,21 +314,8 @@ def test_docs_serve_is_a_verb():
     assert _docs_args("serve").action == "serve"
 
 
-def test_bare_docs_still_serves():
-    """No verb means serve; the default is left unset so an explicit `serve` can be told apart."""
-    args = _docs_args()
-    assert args.action is None and not args.build
-
-
-def test_serve_and_build_together_are_refused(capsys):
-    """`serve --build` used to build and exit 0, silently ignoring the explicit serve."""
-    assert cli.main(["docs", "serve", "--build"]) == 2
-    assert "opposite" in capsys.readouterr().out
-
-
-def test_the_build_flag_still_works():
-    """The older spelling stays, because it is in the published CLI guide."""
-    assert _docs_args("--build").build is True
+def test_bare_docs_serves():
+    assert _docs_args().action == "serve"
 
 
 def test_an_unknown_verb_is_rejected_with_the_choices(capsys):

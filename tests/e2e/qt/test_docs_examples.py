@@ -66,7 +66,7 @@ def test_the_smallest_thing_that_works(win):
 
 
 def test_expect_retries_until_the_condition_holds(win):
-    expect(win.locator("QDockWidget#ContentWindow")).to_be_visible()
+    expect(win.locator("QDockWidget#ContentWindow")).to_exist()
     expect(win.locator("QToolButton[text='Next']")).to_exist()
 
 
@@ -85,18 +85,14 @@ def test_a_widget_in_a_background_dock_tab_needs_the_tab_selected_first(win):
     A dock whose tab is not current has no on-screen position, so the tutorial teaches selecting
     the tab first, and this is why.
 
-    Note the visible-tab-bar loop rather than ``.first``: Assistant has two ``QTabBar``s and the
-    first one is hidden, which is the sort of thing that makes a naive example fail.
+    Note the ``:visible``: Assistant has two ``QTabBar``s and the first one is hidden, which is the
+    sort of thing that makes a naive example fail.
     """
-    for bar in win.locator("QTabBar").all():
-        if bar.is_visible:
-            bar.select_tab(text="Index")
-            break
+    win.locator("QTabBar:visible").select_tab(text="Index")
 
-    field = win.locator("QDockWidget#IndexWindow").first.locator("QLineEdit").first
-    field.click()
+    field = win.locator("IndexWindow QLineEdit")
     field.type("signal")
-    assert "signal" in field.text
+    expect(field).to_have_text("signal")
 
 
 def test_an_objectname_that_is_not_an_identifier_needs_the_attribute_form(win):

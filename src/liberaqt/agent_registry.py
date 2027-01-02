@@ -21,6 +21,7 @@ import sysconfig
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .errors import AgentMismatchError
 
@@ -138,7 +139,7 @@ class AgentBuild:
         return plugin_key_for(self.qt, self.platform_tag, self.compiler)
 
     @property
-    def manifest(self) -> dict:
+    def manifest(self) -> dict[str, Any]:
         """What this install records about itself, empty when it predates manifests.
 
         Returns:
@@ -242,9 +243,9 @@ def compiler_family(compiler: str, platform_tag: str) -> str:
 def abi_key_for(platform_tag: str) -> str:
     """Deprecated: the pointer-size-only key.
 
-    Superseded by :func:`plugin_key_for`, which also separates Qt versions and compilers. Two
-    builds of the same bitness but different toolchains collided under this scheme, which stopped
-    an MSVC application finding its agent once a MinGW one was installed beside it.
+    Superseded by ``plugin_key_for()``, which also separates Qt versions and compilers. Two builds
+    of the same bitness but different toolchains collided under this scheme, which stopped an MSVC
+    application finding its agent once a MinGW one was installed beside it.
 
     Args:
         platform_tag: A tag such as ``"windows-x86_64"``.
@@ -274,7 +275,7 @@ def loads_into(agent_qt: str, app_qt: str) -> bool:
 
     Qt refuses a plugin built against a newer version of itself or another major one, and says
     nothing. An older one of the same major release is let in, but it only works as long as the
-    private function the agent links has kept its name: see :data:`PRIVATE_API_CHANGES`.
+    private function the agent links has kept its name: see ``PRIVATE_API_CHANGES``.
 
     Args:
         agent_qt: Qt minor version the agent was built against.
@@ -396,7 +397,7 @@ def _dll_folders(executable: Path, arch: str | None,
 
     Args:
         executable: The program, whose own folder comes first.
-        arch: What it is built for, as :func:`_pe_machine` says.
+        arch: What it is built for, as ``_pe_machine()`` says.
         env: Its environment, for ``PATH``.
 
     Returns:
@@ -626,9 +627,9 @@ def _pe_machine(data: bytes) -> str | None:
 def target_platform_tag(executable: str) -> str:
     """Platform tag an agent must carry to be loadable into this executable.
 
-    Deliberately not :func:`current_platform_tag`: a 32-bit application runs perfectly well on a
-    64-bit host, and pointing its user at an x86_64 agent produces a plugin that silently refuses
-    to load. Falls back to the host tag when the target cannot be read.
+    Deliberately not ``current_platform_tag()``: a 32-bit application runs perfectly well on a
+    64-bit host, and pointing its user at an x86_64 agent produces a plugin that silently refuses to
+    load. Falls back to the host tag when the target cannot be read.
 
     Args:
         executable: Path to the application binary.
@@ -682,7 +683,7 @@ def _pe_imported_dlls(data: bytes | mmap.mmap) -> list[str]:
         cursor = to_offset(import_rva)
         if not cursor:
             return []
-        names = []
+        names: list[str] = []
         while len(names) < 512:
             name_rva = struct.unpack_from("<I", data, cursor + 12)[0]
             if name_rva == 0:
@@ -895,10 +896,10 @@ def build_for(tag: str, root: Path) -> AgentBuild:
 def installed() -> list[AgentBuild]:
     """Find every usable agent on the search path.
 
-    Directories whose plugin binary is missing are skipped, so a half-finished install is
-    invisible rather than a confusing failure at launch time. A tag can appear more than once
-    when ``LIBERAQT_AGENT_PATH`` shadows the cache; the first occurrence is the one a launch
-    uses, and :func:`effective` returns only those.
+    Directories whose plugin binary is missing are skipped, so a half-finished install is invisible
+    rather than a confusing failure at launch time. A tag can appear more than once when
+    ``LIBERAQT_AGENT_PATH`` shadows the cache; the first occurrence is the one a launch uses, and
+    ``effective()`` returns only those.
 
     Returns:
         The agent builds found, in search-path order. In one directory they are sorted by their
@@ -987,7 +988,7 @@ def _newest_supported_for(qt: str) -> str | None:
         qt: The application's Qt minor version.
 
     Returns:
-        A member of :data:`SUPPORTED_QT`, or None when none of them would load.
+        A member of ``SUPPORTED_QT``, or None when none of them would load.
     """
     fits = [v for v in SUPPORTED_QT if loads_into(v, qt)]
     return max(fits, key=version_key) if fits else None
@@ -998,7 +999,7 @@ def _why_not(agent_qt: str, app_qt: str) -> str:
 
     Args:
         agent_qt: Qt minor version the agent was built against.
-        app_qt: Qt minor version of the application, which :func:`loads_into` refused.
+        app_qt: Qt minor version of the application, which ``loads_into()`` refused.
 
     Returns:
         A clause that starts with a capital and has no full stop.
@@ -1026,16 +1027,16 @@ def _c_library_of(build: AgentBuild) -> str:
 def install_tag_for(executable: str, qt: str | None = None, compiler: str | None = None) -> str:
     """The agent tag to install for an application, read from the application itself.
 
-    ``agents install`` used to build its tag from the *host* and two defaults, Qt 6.7 and gcc, so
-    on Windows it could only fail, and for 32-bit Libero on 64-bit Windows it named the wrong
-    architecture whatever flags were given. This reads the version, architecture and compiler
-    from the binary -- what ``doctor`` and :func:`resolve` read -- so the tag installed is the one
-    a launch will look for.
+    ``agents install`` used to build its tag from the *host* and two defaults, Qt 6.7 and gcc, so on
+    Windows it could only fail, and for 32-bit Libero on 64-bit Windows it named the wrong
+    architecture whatever flags were given. This reads the version, architecture and compiler from
+    the binary -- what ``doctor`` and ``resolve()`` read -- so the tag installed is the one a launch
+    will look for.
 
     Args:
         executable: Path to the application under test.
         qt: A Qt minor version to use instead of the detected one. An agent for it has to be one
-            that loads into the application: see :func:`loads_into`.
+            that loads into the application: see ``loads_into()``.
         compiler: The toolchain, for a binary that does not say. One from another family than
             the binary reports is refused, since its agent could never load.
 
@@ -1072,8 +1073,8 @@ def install_tag_for(executable: str, qt: str | None = None, compiler: str | None
                      f"nothing to say why. Leave --qt out.")
         wanted = qt
     elif app_qt:
-        wanted = _newest_supported_for(app_qt)
-        if wanted is None:
+        wanted = _newest_supported_for(app_qt) or ""
+        if not wanted:
             raise AgentMismatchError(
                 f"no published agent can load into Qt {app_qt}",
                 hint=f"Agents are published for Qt {', '.join(SUPPORTED_QT)}, and one loads only "
@@ -1258,7 +1259,7 @@ def resolve(executable: str, qt: str | None = None,
         AgentMismatchError: Nothing installed matches, with the tag to build and how to build it.
     """
     report = inspect_binary(executable, env)
-    wanted_qt = qt or report.qt_version
+    wanted_qt = qt or report.qt_version or ""
     tag = target_platform_tag(executable)
     every = effective()
     candidates = every
@@ -1311,7 +1312,7 @@ def resolve(executable: str, qt: str | None = None,
             f"no liberaqt agent for a debug build of Qt {wanted_qt or 'unknown'} on {tag} "
             f"(installed: {have})",
             hint=f"{report.reason[0].upper()}{report.reason[1:]}.",
-            data={"detected_qt": wanted_qt, "platform": tag, "installed": []},
+            data={"detected_qt": wanted_qt or None, "platform": tag, "installed": []},
         )
     # Right in everything but the Qt version, and closest first: worth saying why it was not used.
     other_qt = sorted((c for c in candidates if wanted_qt and c.platform_tag == tag
@@ -1361,6 +1362,6 @@ def resolve(executable: str, qt: str | None = None,
                f"C library of this system is {c_library}.\n" if not_here else "")
             + get
         ),
-        data={"detected_qt": wanted_qt, "platform": tag,
+        data={"detected_qt": wanted_qt or None, "platform": tag,
               "installed": [str(c) for c in candidates]},
     )

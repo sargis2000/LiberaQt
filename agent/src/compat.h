@@ -195,7 +195,9 @@ inline constexpr bool keysCarryPairs()
 
 // ---- mouse events --------------------------------------------------------------------------
 
-inline QPoint globalPosition(const QMouseEvent *event)
+// Of a QMouseEvent, or of the QEnterEvent that a window is sent.
+template <typename PointerEvent>
+inline QPoint globalPosition(const PointerEvent *event)
 {
 #if LIBERAQT_QT6
     return event->globalPosition().toPoint();

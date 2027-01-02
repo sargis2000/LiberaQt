@@ -240,7 +240,7 @@ def find_kit(qt: str | None = None, compiler: str | None = None, arch: str | Non
         compiler: Compiler to require, e.g. ``"mingw"``.
         arch: Architecture to require, e.g. ``"x86"``.
         tag: A full agent tag, which fixes all three at once.
-        roots: Passed to :func:`discover_kits`.
+        roots: Passed to ``discover_kits()``.
 
     Returns:
         The one matching kit.
@@ -506,7 +506,7 @@ def plan_commands(plan: BuildPlan) -> list[str]:
     not one command.
 
     Args:
-        plan: From :func:`plan_build`.
+        plan: From ``plan_build()``.
 
     Returns:
         One line per command, ``vcvarsall`` included, without the script's error handling.
@@ -521,7 +521,7 @@ def run_plan(plan: BuildPlan, echo: bool = True) -> Path:
     """Execute a build plan and verify what it installed.
 
     Args:
-        plan: From :func:`plan_build`.
+        plan: From ``plan_build()``.
         echo: Whether to print each command before running it.
 
     Returns:

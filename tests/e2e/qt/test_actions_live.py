@@ -19,47 +19,19 @@ import io
 import time
 
 import pytest
+from qt_ui import FILTER, refusal, show_dock
 
 from liberaqt import (
     LiberaQtError,
     LiberaQtTimeoutError,
     NotActionableError,
+    ObjectNotFoundError,
     StaleObjectError,
     UnsupportedOperationError,
     expect,
 )
 from liberaqt.protocol import Cmd
 from liberaqt.waits import wait_until
-
-#: The Bookmarks dock's filter box: visible, enabled, empty, and wired to nothing destructive.
-#: The ideal scratchpad for text input -- once its dock is actually in front, see `bookmarks`.
-FILTER = "QLineEdit#lineEdit"
-
-
-def show_dock(win, caption: str) -> None:
-    """Bring a tabified dock to the front, by clicking its tab as a user would.
-
-    Assistant tabifies its docks, and Qt parks the inactive pages at negative coordinates -- so
-    a widget in a background dock is `isVisible()` while sitting somewhere no click could ever
-    reach. Native actionability refuses it with "outside its window's on-screen area", which is
-    correct, and is the single most likely reason a dock-hosted widget looks unclickable.
-
-    Called per test rather than once per session on purpose: only one dock can be in front at a
-    time, so a test that needs Contents undoes what a test needing Bookmarks just did. Making it
-    explicit at the point of use is what stops the two quietly fighting over the tab bar.
-
-    Selecting the tab is itself a real click on the tab rectangle, so this doubles as the
-    tabified-dock case of `select_tab`.
-    """
-    for bar in win.locator("QTabBar").all():
-        if not bar.is_visible:
-            continue
-        try:
-            bar.select_tab(text=caption)
-            return
-        except Exception:  # noqa: BLE001 - try the next bar; the skip below is the report
-            continue
-    pytest.skip(f"no visible tab bar carries a {caption!r} tab in this Assistant layout")
 
 
 @pytest.fixture
@@ -582,13 +554,8 @@ def _marker(locator) -> list[int]:
 
 
 def _why_not_marked(locator) -> LiberaQtError:
-    """What `highlight()` says about an object it refuses: the error the timeout wraps."""
-    with pytest.raises(LiberaQtTimeoutError) as excinfo:
-        locator.highlight(duration=0.3, timeout=0)
-    error = excinfo.value
-    while error.__cause__ is not None:
-        error = error.__cause__
-    return error
+    """What `highlight()` says about an object it refuses."""
+    return refusal(lambda: locator.highlight(duration=0.3, timeout=0))
 
 
 def test_the_marker_is_the_size_of_the_object(bookmarks):
@@ -744,17 +711,18 @@ def test_a_row_that_is_gone_is_not_marked(win):
     show_dock(win, "Index")
     dock = win.locator("QDockWidget#IndexWindow")
     view, field = dock.locator("QHelpIndexWidget"), dock.locator("QLineEdit")
-    row = view.row(index=8)
-    row.highlight(duration=0.3)
+    looked_for = view.row(index=8)
+    looked_for.highlight(duration=0.3)
+    [found] = looked_for.all()
     try:
         field.fill("no keyword in the index is spelled like this")
         wait_until(lambda: not view.to_records(max_rows=9), timeout=10.0,
                    description="the index to be filtered")
-        why = _why_not_marked(row)
+        for row, error in ((looked_for, ObjectNotFoundError), (found, StaleObjectError)):
+            why = _why_not_marked(row)
+            assert isinstance(why, error) and "the view has 0" in str(why), repr(why)
     finally:
         field.fill("")
-    assert isinstance(why, StaleObjectError)
-    assert "no longer in the view" in str(why)
 
 
 def test_the_marker_is_actually_drawn(win):
@@ -842,11 +810,17 @@ def test_typing_at_a_closed_window_raises_and_types_nowhere(closed_about, bookma
     expect(bookmarks).to_have_text("")
 
 
-def test_typing_ends_with_the_window_it_is_meant_for(about, bookmarks):
-    """The Return closes the box. What came after it went to the window behind, or nowhere."""
+@pytest.mark.parametrize("mode", ["native", "synthetic"])
+@pytest.mark.parametrize("text, delay, said", [
+    ("\nabc", 0.1, "when 1 of the 4 characters had been typed"),
+    ("\nabc", 0, "when 1 of the 4 characters had been typed"),
+    ("<Escape>abc", 0, "so the rest was not typed"),
+], ids=["slowly", "at once", "a named key"])
+def test_typing_ends_with_the_window_it_is_meant_for(bookmarks, about, text, delay, said, mode):
+    """The first key closes the box. What came after it went to the window behind, or nowhere."""
     bookmarks.fill("")
     bookmarks.click(mode="synthetic")
-    with pytest.raises(StaleObjectError, match="when 1 of the 4 characters had been typed"):
-        about.keyboard.type("\nabc", delay=0.1)
+    with pytest.raises(StaleObjectError, match=said):
+        about.keyboard.type(text, delay=delay, mode=mode)
     assert not about.exists
     expect(bookmarks).to_have_text("")

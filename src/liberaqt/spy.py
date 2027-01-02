@@ -1,31 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Sargis Khachatryan
-"""Recorder client: drive the agent's event filter and collect semantic actions.
+"""Groundwork for a recorder: turn what a person does in an application into a test.
 
-**The agent half of this does not exist yet.** ``record.start`` and ``record.stop`` are not
-registered by ``agent/src/dispatcher.cpp``, so every method here raises
-:class:`~liberaqt.errors.UnsupportedOperationError` against a current agent. Ask
-``Application.supports(Cmd.RECORD_START)`` rather than assuming. What is written is this client,
-:mod:`liberaqt.codegen`, the ``liberaqt record`` command and the agent's ``Recorder`` event
-filter; what is missing is the wiring between them -- see the recorder notes in CLAUDE.md.
+**Nothing uses this yet, and it is no part of the public API.** No agent registers ``record.start``
+or ``record.stop``, so ``Recorder.start()`` always raises ``UnsupportedOperationError``. Written are
+this client, ``liberaqt.codegen`` and the agent's ``Recorder`` event filter; docs/ROADMAP.md lists
+what is missing before a command can offer it.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .protocol import Cmd, Event
+
+if TYPE_CHECKING:
+    from .application import Application
 
 
 class Recorder:
     """Collects semantic actions streamed by the agent's event filter.
 
-    Backs ``liberaqt record``. The intent is that the agent watches real interaction and reports
-    what a user did (clicked this button, committed this text) rather than raw events, and this
-    turns the stream into a runnable test.
+    The intent is that the agent watches real interaction and reports what a user did (clicked
+    this button, committed this text) rather than raw events, and this turns the stream into a
+    runnable test.
 
-    Not usable yet: the agent registers neither ``record.start`` nor ``record.stop``, so
-    :meth:`start` raises :class:`~liberaqt.errors.UnsupportedOperationError`.
+    Not usable yet: the agent registers neither ``record.start`` nor ``record.stop``, so ``start()``
+    raises ``UnsupportedOperationError``.
 
     Args:
         app: The application to record.
@@ -34,7 +35,7 @@ class Recorder:
         actions: Actions received so far, in order.
     """
 
-    def __init__(self, app):
+    def __init__(self, app: Application):
         self._app = app
         self._session = app._session
         self.actions: list[dict[str, Any]] = []
@@ -62,7 +63,7 @@ class Recorder:
         self._session.call(Cmd.RECORD_STOP, {})
         return self.actions
 
-    def _on_action(self, data: dict) -> None:
+    def _on_action(self, data: dict[str, Any]) -> None:
         self.actions.append(data)
         target = data.get("selector", "?")
         print(f"  recorded: {data.get('action')} on {target}")

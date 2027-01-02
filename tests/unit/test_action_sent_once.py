@@ -9,6 +9,8 @@ Measured on Qt Designer (5.15.0) while this was live, with a session timeout of 
 then held 9000 characters. The text had arrived twice.
 """
 
+import time
+
 import pytest
 
 from liberaqt.errors import LiberaQtError, NotActionableError, StaleObjectError
@@ -64,6 +66,25 @@ def test_an_action_without_an_answer_is_not_sent_again():
     assert "input.type_text on QLineEdit#name was sent" in message
     assert "may still be" in message, "the caller has to know that it may have happened"
     assert "GUI thread is probably blocked" in message
+
+
+@pytest.mark.parametrize("use", [
+    lambda there, missing: there.drag_to(missing, timeout=0.1),
+    lambda there, missing: missing.wait_for_signal("finished", timeout=0.1),
+], ids=["what to drop on", "what emits a signal"])
+def test_what_an_action_needs_is_waited_for_as_long_as_the_action_says(use):
+    """The lookup of either had no time limit but the session's, whatever ``timeout=`` said."""
+    app = Application()
+    app.timeouts = TimeoutPolicy(30)
+    find = app.call
+    app.call = lambda cmd, params=None, timeout=None, selector=None: (
+        {"handles": []} if cmd == "object.find" and "gone" in str(params) else
+        find(cmd, params, timeout, selector))
+    begun = time.monotonic()
+    with pytest.raises(LiberaQtTimeoutError, match="gone"):
+        use(app.field, Locator(app, parse("QLabel#gone"), "win"))
+    assert time.monotonic() - begun < 5
+    assert not app.sent("input.drag") and not app.sent("sync.wait_signal")
 
 
 def test_an_action_that_ended_in_an_error_of_its_own_is_not_sent_again():

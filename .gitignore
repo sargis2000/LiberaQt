@@ -24,6 +24,9 @@ liberaqt-trace/
 # MkDocs build output
 site/
 
+# One person's editor settings; .vscode/launch.json, which makes debugging a test work, is shared.
+.vscode/settings.json
+
 # Claude Code per-developer overrides; .claude/settings.json is the shared one.
 .claude/settings.local.json
 

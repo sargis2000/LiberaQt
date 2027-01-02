@@ -41,9 +41,10 @@ The client replies:
 {"type":"auth","token":"<LIBERAQT_TOKEN>","protocol":1}
 ```
 
-Wrong token or unsupported protocol -> agent sends `{"type":"error",...}` and closes. The token is
-generated per-launch by the client and passed via environment; it prevents another local process
-from driving the AUT.
+Wrong token or unsupported protocol -> agent sends `{"type":"error",...}` and closes. It says
+nothing about a right one, so a client that was given its token by hand asks `session.ping` next.
+The token is generated per-launch by the client and passed via environment; it prevents another
+local process from driving the AUT.
 
 ## 1. Message shapes
 
@@ -114,8 +115,8 @@ Nothing else may block.
 | Code | Meaning |
 | --- | --- |
 | `not_found` | Selector matched zero objects. |
-| `ambiguous` | Selector matched more than one and no index was given. |
-| `stale` | Handle refers to a destroyed object, or to a row or cell its view no longer has. With `data.typed`, a window closed while a text was being typed at it, and that many characters had been typed. |
+| `ambiguous` | Several rows, tabs, options or menu entries read what was asked for, and the command takes one. `data.total` says how many there are, where that is known. |
+| `stale` | Handle refers to a destroyed object, or to a row or cell its view no longer has. With `data.typed`, a window closed while a text was being typed at it, and that many characters of this command had been typed. |
 | `not_actionable` | Object exists but is hidden/disabled/zero-sized/obscured, or behind a modal dialog. With `data.disabled`, a menu entry of that name on the way is disabled. |
 | `unsupported` | Command not valid for this object type or Qt version. |
 | `invalid_params` | Malformed request. With `data.selector`, that part of the selector is what is malformed: a `~=` whose value is no regular expression. |
@@ -126,11 +127,18 @@ Nothing else may block.
 those cases the message is the whole diagnosis and lists what *was* there. Clients must not discard
 it in favour of a selector-shaped message of their own.
 
-Errors always carry `data.context` with the selector and, for `not_found`, `data.near_misses`:
-a short list of candidates that matched some but not all predicates, closest first -- fewest
-failed predicates, then the nearest values -- each naming the predicates it failed (`objectName`
-for a `#name`, `type` when no object has the type at all, `:visible` for a state). This is what
-makes failures debuggable without re-running under a spy.
+A selector that finds nothing is not an error on the wire. `object.find` answers with no handles and
+says what came close, which is what makes a failure debuggable without re-running under a spy:
+
+* `failed_step` is the first step of the selector that nothing matched, counted from 0.
+* `near_misses` lists up to five objects that match the steps before it and come closest to that one:
+  fewest failed predicates first, then the nearest values. Each has `class`, `objectName` and `text`,
+  what every attribute that failed reads instead, under the attribute's name, and
+  `failed_predicates`. Those are the attributes, `objectName` for a `#name`, `type` when no object has
+  the type at all, `:visible` and its like for a state, `:has`, `has_not`, `:parent`, `>` for an
+  object that is there but further down, and `:nth` for one of too few.
+
+A text in them is cut after 100 characters, and that of a password field is left out.
 
 ## 3. Command surface (v1)
 
@@ -145,8 +153,7 @@ makes failures debuggable without re-running under a spy.
 
 `accepted` lists the keys that were actually **applied**, not the ones that were sent: unknown keys
 are ignored rather than rejected, so a newer client can talk to an older agent, and comparing the
-two is how it finds out. Only `input_mode` is honoured so far — `idle_poll_ms`, `animation_wait`
-and `network_wait` are accepted by older clients and silently dropped. An unparseable value is an
+two is how it finds out. `input_mode` is the only one there is. An unparseable value is an
 `invalid_params` error rather than a silent fallback, because the alternative is a suite that
 believes it is testing one thing and is testing another.
 
@@ -154,12 +161,42 @@ believes it is testing one thing and is testing another.
 
 | Command | Params | Result |
 | --- | --- | --- |
-| `object.find` | `{"selector": <SelectorNode>, "root": handle?, "limit": int}` | `{"handles": [...]}` |
+| `object.find` | `{"selector": <selector>, "root": handle?, "limit": int}` | `{"handles": [...]}`, and with none, `failed_step` and `near_misses` (§2); a `limit` of 0 is none |
 | `object.tree` | `{"root": handle?, "depth": int, "visual_only": bool}` | nested node dump |
-| `object.info` | `{"handle", "reveal"?, "require_actionable"?, "mode"?, "pos"?, "part"?}` | class, objectName, geometry, visible, enabled, key props; for what can be ticked, `checked`, `partially_checked` when it shows the dash of a third state, and `check_point`, where a click ticks it |
+| `object.info` | `{"handle", "reveal"?, "require_actionable"?, "mode"?, "pos"?, "part"?}` | class, objectName, text, geometry, visible, enabled, key props; see below |
 | `object.exists` | `{"handle"}` | `{"exists": bool}` — a question with a false answer, never an error |
-| `object.ancestor` | `{"handle", "selector": <SelectorNode>?}` | `{"handle"}` — the object above this one |
-| `window.list` | – | `[{handle, title, geometry, active, type: "widget"\|"quick"}]` |
+| `object.ancestor` | `{"handle", "selector": <selector>?}` | `{"handle"}` — the object above this one |
+| `window.list` | – | `[{handle, title, geometry, active, type: "widget"\|"quick"}]`, the oldest window first |
+
+#### A selector
+
+A selector is its steps, the outermost first, and the text it was written as, for the messages.
+`QDialog#settings > QPushButton[text*='App']:visible:nth(1)` is sent as
+
+```json
+{"steps": [{"type": "QDialog", "objectName": "settings"},
+           {"type": "QPushButton", "attrs": [{"key": "text", "op": "*=", "value": "App"}],
+            "states": ["visible"], "index": 1, "direct_child": true}],
+ "source": "QDialog#settings > QPushButton[text*='App']:visible:nth(1)"}
+```
+
+A step may also have `exact_type` for `Type!`, and `has`, `has_not` and `parent`, each a selector of
+its own. Only what is set is sent. An `index` counts from the end when it is negative.
+
+#### What `object.info` says
+
+`text` is what the object says, as a `[text=...]` selector reads it, and `visible` whether it shows,
+as `:visible` does. Beside those and the fields named above there are, where they apply:
+
+| Field | Of | Meaning |
+| --- | --- | --- |
+| `field` | something a text is entered in | white space in its `text` was entered too, so it counts |
+| `secret` | a password field | its `text` is not to be printed or logged |
+| `title`, `active`, `window_type` | a window | its title, whether it is the active one, and `widget` or `quick` |
+| `checked` | what can be ticked | whether it is, as a user sees it |
+| `partially_checked` | what shows the dash of a third state | `true`; `checked` is `false` then |
+| `check_point` | a row or a cell with a tick box | where to click to tick it, counted from the corner of the row or cell |
+| `row`, `column` | a row or a cell | its place in its view |
 
 #### What a tree node carries
 
@@ -209,16 +246,20 @@ unaffected.
 | Command | Params | Result |
 | --- | --- | --- |
 | `object.get_property` | `{"handle", "name"}` | `{"value": <JSON>, "exists": bool}` — `exists` is false when the object has neither a declared nor a dynamic property of that name, and `value` is null then |
-| `object.set_property` | `{"handle", "name", "value"}` | ok |
+| `object.set_property` | `{"handle", "name", "value"}` | `{}`; a name the object does not have, a property that can only be read and a value of the wrong type are `unsupported` |
 | `object.list_properties` | `{"handle"}` | `{"properties": [{name, type, writable, readable, declared_in, value}]}` |
 | `object.accessible` | `{"handle", "depth": int}` | `{accessibility_active, supported, root: {name, role, rect, child_count, actions, children}}` |
 | `object.list_methods` | `{"handle"}` | `{"methods": [{name, signature, kind, callable, return_type, parameters, declared_in}]}` |
 | `object.invoke` | `{"handle", "method", "args": [], "queued"?}` | `{"value": ...}` (Q_INVOKABLE / slots only) |
-| `quick.evaluate` | `{"handle", "expression"}` | `{"value": ...}` (QML/JS in the item's context) |
 
 `declared_in` names the class that introduced each property, which is what makes the list usable:
 a custom `QTextBrowser` subclass inherits some eighty properties, and the handful it declared
 itself are the interesting ones.
+
+**`"secret": true`** in an answer, or in an entry of `properties`, says that this is about the text of
+a password field. `input.type_text` and `input.set_text` answer with it too when that is where the
+text went. The client leaves such a text out of its record of the messages, in the request and in
+the answer, because that record is written to a file when a test fails.
 
 #### Reading a widget that paints itself
 
@@ -297,22 +338,30 @@ prefix and handled before meta-object lookup:
 | Synthetic method | Effect |
 | --- | --- |
 | `__activate` | `raise()` + `activateWindow()` (or `QWindow::requestActivate`) |
+| `__close` | `close()` on a window, as its close button does, from the event loop, so the answer does not wait for what the application asks then. `not_actionable` behind a modal dialog, which is named |
 | `__scroll_into_view` | `ensureWidgetVisible` on every `QScrollArea` ancestor, innermost first; returns `{"scrolled": bool}`. Item cells never need it — cell interactions scroll their own view. |
 
 ### Input
 
 | Command | Params |
 | --- | --- |
-| `input.click` | `{"handle", "button", "modifiers", "pos"?, "part"?, "count": 1\|2}` |
-| `input.press` / `input.release` | `{"handle", "key"}` for a keyboard chord, or `{"handle", "button", "pos"?}` for a mouse button |
+| `input.click` | `{"handle", "button", "modifiers", "pos"?, "part"?, "count"}` — `count` clicks in a row; 2 is a double click |
+| `input.press` / `input.release` | `{"handle", "key"}` for a keyboard chord, or `{"handle", "button", "pos"?}` for a mouse button; `input.release` also `{"all": true}` |
 | `input.hover` | `{"handle", "pos"?}` |
 | `input.drag` | `{"handle", "to_handle"\|"to_pos", "from_pos"?, "steps"}` |
 | `input.wheel` | `{"handle", "dx", "dy", "modifiers"}` — one step is a wheel notch; positive `dy` scrolls down |
-| `input.key` | `{"handle"?, "key", "modifiers", "count"}` — `key` is a chord, or several with commas between them, pressed one after the other: `"Ctrl+K, Ctrl+C"` |
-| `input.type_text` | `{"handle"?, "text", "delay_ms"}` — the delay is between two characters |
+| `input.key` | `{"handle"?, "key", "modifiers", "count", "follow"?}` — `key` is a chord, or several with commas between them, pressed one after the other: `"Ctrl+K, Ctrl+C"` |
+| `input.type_text` | `{"handle"?, "text", "delay_ms", "follow"?}` — the delay is between two characters |
 | `input.set_text` | `{"handle", "text"}` (fast path: clear + set + commit signals) |
 
-Every command above also accepts `"mode"`, overriding the session default for one call.
+Every command above also accepts `"mode"`, overriding the session default for one call. A mode, a
+button, a modifier or a key that there is not, and a `count` below 1, are `invalid_params`. They used
+to be taken for the default, so a misspelt `"right"` clicked with the left button.
+
+**`"follow": true`** says that these keys go on with what the command before them began, as the rest
+of a text does after a Tab in it. They go where the focus is by now, and not to `handle`. When the
+window that the first of them was aimed at has closed in between, the answer is `stale`, with
+`data.typed` 0: the rest of what was meant for a dialog is not typed into the window behind it.
 
 #### Delivery modes
 
@@ -335,7 +384,8 @@ Consequences worth knowing:
   `keyPressEvent` override switch on `key()`. A character beyond U+FFFF, such as an emoji, is one
   key. Qt 5 takes no such key, so there it is committed the way an input method does it.
 * Keys at a window that is not on screen are `not_actionable`: a closed dialog may still exist, and
-  used to take them.
+  used to take them. So are keys at a window behind a modal dialog, which Qt drops without a word,
+  unless a popup is open to take them.
 * `input.key` and `input.press` send the character a key enters along with it, where that is the
   same on every keyboard layout: not for Shift with a digit or a sign, nor with Ctrl, Alt or Meta.
 * No `MouseButtonDblClick` is ever sent: `"count": 2` queues two press/release pairs and lets Qt
@@ -359,13 +409,17 @@ until its release, as Qt's own grab would have it.
 `session.set_options({"input_mode": ...})` sets the session default.
 
 `input.set_text` is in neither mode: it writes the `text` / `plainText` / `currentText` property
-directly. It is the one deliberately non-user-input command, for setting up state cheaply — but it
-refuses a read-only widget, because writing where a user could not type is a false pass.
+directly, and that of a spin box or a date through the field inside it. It is the one deliberately
+non-user-input command, for setting up state cheaply — but what a user could not have entered is
+`not_actionable`, because writing it is a false pass: a text for a field that is read-only or
+disabled, one that is longer than the field takes, one that its validator or input mask rejects, and
+any for something that is no field. That the field shows is not asked.
 
 `input.press` and `input.release` carry both halves of the API deliberately: `Keyboard.down/up`
 sends `key`, `Mouse.down/up` sends `button`, and to the caller they are one idea — hold something
 down. The agent picks by which parameter is present. Only one chord can be held, so `input.press`
-of a sequence is `invalid_params`.
+of a sequence is `invalid_params`. What was pressed can be released also when the window it was
+pressed in has closed, and `{"all": true}` releases whatever is held, for which it takes no handle.
 
 `input.drag` likewise accepts a target object (`Locator.drag_to`) or raw coordinates
 (`Mouse.drag`). Between two items of one view, both have to show at once, since the view is not
@@ -393,7 +447,8 @@ centre is that of the part of the cell that shows. `part` aims at a named
 sub-part instead — `"spin_up"` / `"spin_down"` for a spin box's arrows, `"combo_arrow"` for a combo
 box's — located through the widget's `QStyle`, so the point is right for whatever style the
 application uses. An explicit `pos` wins over both, and is counted from the top left corner of
-whatever the handle names: a row's own for a row, never its view's.
+whatever the handle names: a row's own for a row, never its view's. A click, a press, a drag that
+begins and a turn of the wheel at a point outside of it are `not_actionable`, in either mode.
 
 On the synthetic path `input.wheel` and mouse events are redirected to a scroll area's viewport,
 because `QAbstractScrollArea` ignores events sent to the frame, and mouse events at a window to the
@@ -409,22 +464,23 @@ only — another application's window in front never counts, since an AUT is rou
 terminal without being any less drivable. Synthetic delivery skips these checks deliberately.
 
 > Not yet true: obscured-centre *adjustment*. A partially covered target whose centre is under
-> the covering widget is refused rather than clicked on an uncovered part (`TODO(m1)`).
+> the covering widget is refused rather than clicked on an uncovered part.
 
 ### Widgets and models
 
 | Command | Params | Result |
 | --- | --- | --- |
-| `widget.item_rect` | `{"handle", "text"\|"row", "column"?, "match"?, "reveal"?}` | `{"handle", "row", "column", "text", "rect"}` |
+| `widget.item_rect` | `{"handle", "text"\|"row", "column"?, "match"?, "nth"?, "reveal"?}` | `{"handle", "row", "column", "text", "rect"}` |
+| `widget.item_rect` | the same with `"all": true` and `"limit"?` | `{"items": [...], "total": int}`, each item as above |
 | `widget.header_rect` | `{"handle", "column"}` | `{"handle", "column", "text", "rect"}` — the header's own handle, and where in it the column's caption is: an `input.click` there is a click on the caption |
 | `widget.model_data` | `{"handle", "max_rows"?}` | `{"rows": [...], "headers": [...]}` |
 | `widget.select_item` | `{"handle", "text"\|"row"\|"index", "column"?, "mode"?}` | `{"row", "column", "text"}` (`{"index", "text"}` for a combo box) |
-| `widget.menu_trigger` | `{"window", "path", "probe"?, "mode"?}` | `{"enabled", "checked", "text", "clicked"\|"queued"}` |
+| `widget.menu_trigger` | `{"window", "path", "probe"?, "mode"?}` | `{"enabled", "checkable", "checked", "text", "clicked"\|"queued"}` |
 | `widget.tab_select` | `{"handle", "text"\|"index", "mode"?}` | `{"index"}` |
 | `widget.context_menu` | `{"handle", "path", "pos"?}` | `{"enabled", "checked", "text", "clicked"}` |
 | `widget.entries` | `{"handle", "kind": "options"\|"tabs"}` | `{"entries": [{"text", "enabled", "current", "visible"?}]}` |
-| `widget.menu_entries` | `{"window", "path", "mode"?}` | `{"entries": [{"text", "enabled", "checked", "submenu"}]}` |
-| `widget.context_menu_entries` | `{"handle", "path"?, "pos"?}` | `{"entries": [{"text", "enabled", "checked", "submenu"}]}` |
+| `widget.menu_entries` | `{"window", "path", "mode"?}` | `{"entries": [{"text", "enabled", "checkable", "checked", "submenu"}]}` |
+| `widget.context_menu_entries` | `{"handle", "path"?, "pos"?}` | `{"entries": [{"text", "enabled", "checkable", "checked", "submenu"}]}` |
 | `widget.links` | `{"handle", "reveal"?}` | `{"links": [{"href", "text", "x", "y", "visible"}]}` |
 
 `column` accepts an index or a header caption, since a caller thinks in terms of "the Part Number
@@ -433,12 +489,24 @@ year. A column without one is called by its number, and where several have the s
 later ones get their number too: `Name`, `Name [2]`. The keys of `rows` are these names, and
 `headers` lists them in the order of the columns.
 
-**A `text` lookup** takes the first cell that reads the text, or that contains it with
-`"match": "contains"`. It looks through what the view has open first, top to bottom, and then
-beneath the rows that are closed, nearest first. A lazily populated model reports no children until
-something asks for them with `fetchMore`, and beneath a file tree is all of the disk, so one lookup
-loads at most 100 closed branches, asks at most 500 times for more of the rows that the view shows,
-and spends no more than 3 s at a time on it. When it stops there, the `not_found` says so.
+**A `text` lookup** finds the rows with a cell that reads the text, or that contains it with
+`"match": "contains"`, and names the first such cell of each. It looks through what the view has open
+first, top to bottom, and then beneath the rows that are closed, nearest first. Several rows are
+`ambiguous`, since taking the first was a guess that nobody heard about; `nth` says which of them is
+meant, in that order, counted from 0, or from the end when it is negative. A lazily populated model
+reports no children until something asks for them with `fetchMore`, and beneath a file tree is all of
+the disk, so one lookup loads at most 100 closed branches, asks at most 500 times for more of the
+rows that the view shows, and spends no more than 3 s at a time on it. When it stops there, the
+`not_found` says so.
+
+**With `"all": true`** the answer has every row that matches, up to `limit`, and `total` counts them
+all: a `limit` of 0 only counts. None is an answer here, not an error, unless the lookup had to stop
+before it had seen everything, which is `unsupported`.
+
+**Two of a name.** Tabs, options and menu entries may read the same too, and then the text alone is
+`ambiguous`. A tab and an option have an index for that. In the path of a menu, `terms.txt [2]` names
+one by its place among the entries, counted from 0, and an entry that really reads `terms.txt [2]`
+comes before that.
 
 **Looking is not scrolling**, with `"reveal": false`: `widget.item_rect` and `object.info` then
 leave the view as it is, and `rect` is empty for a row in a closed branch. Without it they scroll
@@ -453,7 +521,8 @@ clicks, and only the aiming is programmatic:
   results is the view's own click policy. On a **combo box** it clicks the box open — on its arrow
   if the text can be edited — waits for the popup, and clicks the entry inside it — a staged walk,
   since the popup's view only exists while it is open. An item or entry that is disabled is
-  `not_actionable`, and so is a left `input.click` on one, which would do nothing.
+  `not_actionable`, and so is a left `input.click` on one, which would do nothing. So is an item that
+  its view, or the item itself, does not let anybody select.
 * `widget.menu_trigger` walks a `>`-separated path from the window's menu bar (`"File > Import > HDL
   Source Files"`, captions matched with any `&` accelerator removed) by clicking each menu open and
   clicking the entry inside it — and it resolves each level only **after** its menu is genuinely on
@@ -462,7 +531,8 @@ clicks, and only the aiming is programmatic:
   reply resolves once the final click arrives in the menu, not after its effect — a menu entry
   routinely opens a modal dialog (§1). A click that does not arrive, because the menus closed
   meanwhile, begins the walk again, up to three times. A menu or a list that is open when a walk
-  begins is closed first, and so it is for a context menu and a combo box. Every level but the last
+  begins is closed first, and so it is for a context menu and a combo box. A menu follows any pointer,
+  so until a walk is over the real mouse's moves do not reach the application. Every level but the last
   is checked to be a submenu before it is clicked, because clicking an ordinary entry activates it:
   `"File > Quit > X"` is `unsupported`, and quits nothing. A menu bar that cannot be clicked,
   because a dialog is in front of it, is `not_actionable` after one second, with the dialog named.
@@ -544,8 +614,7 @@ What it names is worked out by the agent **each time it is used**:
   it reads that text. When it does not, or the model has dropped it — removed or filtered out, or
   the model was reset — it is looked for again, the way it was found.
 * When there is no such row, the handle is `stale` and `object.exists` answers `false`. It is never
-  taken for the view. Agents up to 0.1.0-dev.8 used the position a row was found at from then on,
-  and the view itself once that was past the end, so a click landed on another row and succeeded.
+  taken for the view: a click would land on another row and succeed.
 * A row or cell that is there but hidden has no place: `rect` is empty, `visible` is false, and
   input to it is `not_actionable`. One in a closed branch reads the same until something acts on it.
 
@@ -554,8 +623,9 @@ So two handles can name one row, if it was asked for in two ways.
 Given such a handle as `handle`, `widget.item_rect`, `widget.select_item` and `widget.model_data`
 work **beneath that row**: its children are the rows they count, search and read. That is how a
 client walks down a tree. As the `root` of `object.find` or `object.tree` it stands for the widgets
-the view shows in that row and in the rows beneath it. Keys are the exception: a view gives them to
-its current row, so `input.key` and `input.type_text` go there, whichever row the handle names.
+the view shows in that row and in the rows beneath it. Keys go to the editor that is open in the row
+or cell, or to the view when it is the view's current one. Any other is `not_actionable`: a view gives
+its keys to the current row, so what was meant for one row opened or deleted another.
 
 ### Desktop
 
@@ -615,6 +685,8 @@ What is genuinely missing is the **mouse**: every mouse command aimed at a `QQui
 `QQuickWindow` — and `object.highlight` on an item — raises `unsupported`, before the input mode is
 read.
 
+These names are reserved and **not implemented yet**: every agent answers `unsupported`.
+
 | Command | Purpose |
 | --- | --- |
 | `quick.find_by_id` | resolve a QML `id` inside its `QQmlContext` |
@@ -672,20 +744,20 @@ The object has to be **in sight**, and nothing else is asked of it. Being disabl
 modal dialog or covered by another widget is no obstacle, because the overlay goes on top of
 everything in its window. An object no part of which shows is `not_actionable`, with the reason:
 hidden, behind another dock's tab, scrolled out of view, or in a minimized window. The overlay
-belongs to the window, so nothing else would stop it: a box for such an object lands outside the
-window, or around whatever is in that place, which is what agents up to 0.1.0-dev.8 drew while
-reporting success. `rect` is the part that shows, in the window's coordinates, so a widget partly
+belongs to the window, so nothing else would stop it: a box for such an object would land outside
+the window, or around whatever is in that place. `rect` is the part that shows, in the window's coordinates, so a widget partly
 scrolled away is marked up to the edge of its scroll area and no further.
 
 ### Synchronisation
 
 | Command | Params |
 | --- | --- |
-| `sync.wait_idle` | `{"quiet_ms": 50, "animations": true, "network": false, "timeout_ms": 10000}` |
+| `sync.wait_idle` | `{"quiet_ms": 50, "timeout_ms": 10000}` |
 | `sync.wait_signal` | `{"handle", "signal", "timeout_ms"}` |
 
-`animations` and `network` are accepted but have no effect yet: the agent detects neither, so
-idle means the event loop has caught up and stayed quiet for `quiet_ms`.
+Idle means that the event loop has caught up and stayed quiet for `quiet_ms`; the answer has
+`waited_ms`. Animations and network traffic are not seen. `animations` and `network` are reserved for
+the day they are, and have no effect.
 
 Both are asynchronous (§1). `signal` may be a full signature (`"valueChanged(int)"`) or the bare
 name (`"valueChanged"`); an unknown one reports `unsupported` and lists the signals the class does
@@ -694,7 +766,7 @@ back.
 
 ### Recorder
 
-**Not implemented yet** — both return `unsupported`.
+Reserved, and **not implemented yet**: every agent answers `unsupported`.
 
 | Command | Params |
 | --- | --- |
@@ -737,14 +809,14 @@ removals and renames are not.
 ```
 C-> {"id":1,"cmd":"window.list","params":{}}
 A<- {"id":1,"ok":true,"result":[{"handle":"w1","title":"Login","type":"widget","geometry":[100,100,400,300],"active":true}]}
-C-> {"id":2,"cmd":"object.find","params":{"root":"w1","selector":{"type":"QLineEdit","props":{"objectName":"username"}}}}
+C-> {"id":2,"cmd":"object.find","params":{"root":"w1","selector":{"steps":[{"type":"QLineEdit","objectName":"username"}],"source":"QLineEdit#username"},"limit":0}}
 A<- {"id":2,"ok":true,"result":{"handles":["o17"]}}
 C-> {"id":3,"cmd":"input.set_text","params":{"handle":"o17","text":"sargis"}}
 A<- {"id":3,"ok":true,"result":{}}
-C-> {"id":4,"cmd":"object.find","params":{"root":"w1","selector":{"type":"QPushButton","props":{"text":"Log in"}}}}
+C-> {"id":4,"cmd":"object.find","params":{"root":"w1","selector":{"steps":[{"type":"QPushButton","attrs":[{"key":"text","op":"=","value":"Log in"}]}],"source":"QPushButton[text='Log in']"},"limit":0}}
 A<- {"id":4,"ok":true,"result":{"handles":["o22"]}}
 C-> {"id":5,"cmd":"input.click","params":{"handle":"o22","button":"left"}}
 A<- {"id":5,"ok":true,"result":{"pos":[45,12]}}
-C-> {"id":6,"cmd":"sync.wait_idle","params":{"quiet_ms":100,"animations":true}}
-A<- {"id":6,"ok":true,"result":{"idle_after_ms":38}}
+C-> {"id":6,"cmd":"sync.wait_idle","params":{"quiet_ms":50,"timeout_ms":10000}}
+A<- {"id":6,"ok":true,"result":{"waited_ms":52}}
 ```

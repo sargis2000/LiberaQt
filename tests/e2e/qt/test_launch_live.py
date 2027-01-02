@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from liberaqt import agent_registry
+from liberaqt import ConnectionLostError, agent_registry
 from liberaqt.launcher import pid_alive
 from liberaqt.protocol import Cmd
 from liberaqt.waits import wait_until
@@ -221,6 +222,40 @@ def test_an_application_a_script_started_is_ended_with_it(waits, end, qt_tool, d
     getattr(app, end)()
     wait_until(lambda: not pid_alive(pid), timeout=10.0,
                description=f"Linguist, process {pid}, to be gone")
+
+
+# ------------------------------------------------------------------ started by something else
+
+
+def test_an_application_that_something_else_started_can_be_connected_to(qt_tool, driver):
+    """By hand, with the variables that docs/INJECTION.md lists, and a port and a token chosen here.
+
+    A wrong token was refused, and nobody was told: connect() returned an application, and the
+    first use of that said that it had crashed.
+    """
+    linguist = str(qt_tool("linguist"))
+    agent = agent_registry.resolve(linguist)
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    env = {**os.environ, "QT_PLUGIN_PATH": str(agent.plugin_dir), "LIBERAQT_TOKEN": "mine",
+           "QT_QPA_GENERIC_PLUGINS": f"{agent.abi_key},{agent.abi_key}_widgets,liberaqt",
+           "LIBERAQT_PORT": str(port)}
+    if not WINDOWS:
+        env["LD_LIBRARY_PATH"] = str(agent_registry.qt_library_dir(linguist) or "")
+    process = subprocess.Popen([linguist], env=env)
+    try:
+        app = driver.connect(port, token="mine", timeout=60.0)
+        assert "About Qt" in _about_qt(app)
+        app.close()
+        with pytest.raises(ConnectionLostError, match="refused the connection") as refused:
+            driver.connect(port, token="somebody else's", timeout=20.0)
+        assert "LIBERAQT_TOKEN" in str(refused.value)
+        assert driver.connect(port, token="mine", timeout=20.0).windows
+        assert process.poll() is None, "it is nobody's to end but its owner's"
+    finally:
+        process.terminate()
+        process.wait(10.0)
 
 
 # ------------------------------------------------------------------ closed, and asked to

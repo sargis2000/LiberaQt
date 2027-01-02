@@ -335,7 +335,7 @@ def test_every_python_block_parses_and_uses_the_real_api(page):
     ("win.locator('QLabel').hover(position=(5, 5))", "unexpected keyword argument 'position'"),
     ("target.hover(position=(5, 5))", "unexpected keyword argument 'position'"),
     ("table.cell(0, 'Name', 5, 'x')", "too many positional arguments"),
-    ("app.window(index='first')", "index is int, not 'first'"),
+    ("app.window(index='first')", "index is int | None, not 'first'"),
 ])
 def test_a_call_that_the_api_would_refuse_is_found(code, problem):
     """The control. ``hover(position=...)`` was in a guide and a recipe that nobody had run."""

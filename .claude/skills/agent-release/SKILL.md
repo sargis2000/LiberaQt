@@ -1,6 +1,6 @@
 ---
 name: agent-release
-description: Build, install, version, update and publish liberaqt agent binaries, and make a release - the per-ABI CMake recipes for this machine (Linux, Windows MinGW for Qt 6.x, Windows MSVC 32-bit for Libero's Qt 5.15), the two plugins of every build, what a Linux agent may not ask of a system (glibc, OpenGL, a distribution's private Qt), building with a distribution's own Qt, liberaqt agents kits/build/install/update/list and what each update state means, the liberaqt-agent.json manifest and its configure-time revision, staged installs, the release archive URLs, the CI matrix that builds, smoke-tests and publishes eleven ABIs on a v* tag, the package version taken from that tag, and the upload to PyPI (release.yml, check_dist.py). Use whenever you need to rebuild or reinstall an agent after changing agent/ C++, get a fix onto other machines, edit agent_build.py, agent_install.py, the agents commands in cli.py, ci.yml, release.yml or the build settings in pyproject.toml, make or repeat a release, or work out why an installed agent shows as behind, damaged, "local build", "not managed" or "cannot tell".
+description: Build, install, version, update and publish liberaqt agent binaries, and make a release - the per-ABI CMake recipes for this machine (Linux, Windows MinGW for Qt 6.x, Windows MSVC 32-bit for Libero's Qt 5.15), the two plugins of every build, what a Linux agent may not ask of a system (glibc, OpenGL, a distribution's private Qt), building with a distribution's own Qt, liberaqt agents kits/build/install/update/list and what each update state means, the liberaqt-agent.json manifest and its configure-time revision, staged installs, replacing an agent that is in use, which release a client downloads from, the CI matrix that builds, smoke-tests and publishes eleven ABIs on a v* tag, final and development versions, the changelog and release_notes.py, the package version taken from the tag, and the upload to PyPI (release.yml, check_dist.py). Use whenever you need to rebuild or reinstall an agent after changing agent/ C++, get a fix onto other machines, edit agent_build.py, agent_install.py, the agents commands in cli.py, ci.yml, release.yml or the build settings in pyproject.toml, make or repeat a release, or work out why an installed agent shows as behind, damaged, "local build", "not managed" or "cannot tell".
 ---
 
 # Building and shipping agents
@@ -147,7 +147,8 @@ checkout. Builds from before the stamp have no `source_hash` and are not named. 
 building anyway: the hello banner reports only the CMake version, which does not change.
 
 **Rebuild every installed tag, not just the one you test against**, and close every application
-that has an agent loaded first (Windows will not replace a loaded DLL). Two installed tags can share
+that has an agent loaded first: CMake cannot write over a DLL that Windows has loaded (`agents
+install` and `update` can replace one, see below). Two installed tags can share
 a plugin key (`qt5.15-windows-x86_64-msvc2015` and `-msvc2019` both advertise
 `liberaqt_5_15_64_msvc`), and a process loads the newest of those, by the date of its file.
 `agents list` marks the other `not used`.
@@ -202,23 +203,63 @@ the new prefix in. It used to delete the live prefix first, so a refused reinsta
 working agent and left the refused one in its place, provenance and all, which `doctor` then
 reported as a match.
 
+**It replaces an agent that a program is using.** Windows refuses to delete a loaded DLL but lets
+its folder be renamed, so `_swap_in()` moves the old prefix aside (`.liberaqt-discarded-*`, which the
+registry skips), puts the new one in its place, and a later install or removal deletes what could
+not go yet. It used to delete the old one where it stood: with the application still running, the
+command ended in a raw `PermissionError` and left half an agent. A file that somebody has opened,
+rather than loaded, keeps its folder where it is; then nothing is changed and the message says so.
+`agents remove` goes the same way, and only into the cache: what `LIBERAQT_AGENT_PATH` names is
+the user's own build, which it used to delete.
+
 A `--tag` that is not tag-shaped (`qt<minor>-<platform>-<arch>-<compiler>`) is refused. It
 becomes a directory name, and `--tag ../../x` used to unpack outside the cache.
 
-Archives live at `<base>/<tag>.zip`, with an optional `<tag>.zip.sha256`. The default base is
-`https://github.com/sargis2000/LiberaQt/releases/latest/download`, a GitHub alias for the newest
-release, so the URL never needs bumping. `LIBERAQT_AGENT_BASE_URL` overrides it (for an internal
-share), and `--from` overrides everything for a one-off.
+Archives live at `<base>/<tag>.zip`, with an optional `<tag>.zip.sha256`. **The default base is the
+client's own release** (`default_base_url()`): 0.1.0 downloads from `releases/download/v0.1.0`, and
+`release_tag()` spells a version as its tag. Client and agents of one release were tested together,
+so whoever pins the package gets the agents that belong to it. Up to 0.1.0.dev10 everybody got the
+newest release's, so a pinned client changed its agents whenever something was published. A client
+installed from a commit still takes `releases/latest`, GitHub's alias for the newest final release.
+`LIBERAQT_AGENT_BASE_URL` overrides the base (for an internal share), and `--from` overrides
+everything for a one-off. `liberaqt doctor` marks an agent of another release `[from <revision>]`, and a launch warns of it.
 
 ## Publishing: how a fix reaches everyone else
 
 Tag a release. Pushing a `v*` tag runs the `publish` job in `.github/workflows/ci.yml`, which
-attaches the archives to the release, and everyone else's `liberaqt agents update` picks them up.
-Pushing a tag is outward-facing, so confirm with the user first. `publish` needs `client`,
-`packaging` and every `agent` leg green, so a red leg anywhere -- the Python unit jobs included --
-means no release at all. A pushed tag proves nothing: check that `releases/latest` moved. The
-run's last two jobs then start `release.yml`, which uploads the package to PyPI (below), and
-`docs.yml`, which publishes that tag's documentation (`docs-site`).
+attaches the archives to the release. Pushing a tag is outward-facing, so confirm with the user
+first. `publish` needs `client`, `packaging` and every `agent` leg green, so a red leg anywhere --
+the Python unit jobs included -- means no release at all. The run's last jobs then start
+`release.yml`, which uploads the package to PyPI (below), and for a final version `docs.yml`, which
+publishes that tag's documentation (`docs-site`).
+
+**There are two kinds of tag, and the hyphen tells them apart.**
+
+| | `v0.2.0` | `v0.2.0-rc.1`, `v0.2.0-dev.1` |
+|---|---|---|
+| GitHub | the latest release | a pre-release; "latest" stays where it was |
+| PyPI | what `pip install liberaqt` installs | only by its number, or with `--pre` |
+| the published site | moves to it | stays |
+| the changelog | needs its section, with the day | prints what the coming version's section has so far |
+| tagged on | `main`, brought to `dev` with `git merge --ff-only dev` | `dev` |
+
+Up to `v0.1.0-dev.10` every tag moved all three, because nothing told GitHub otherwise.
+
+**Before the tag of a final version**, `docs/CONTRIBUTING.md` ("Releasing") has the steps: the day in
+`docs/CHANGELOG.md`, the version in the pages that pin it, in `agent/CMakeLists.txt` and in the
+plugin's `plugin.json`, and `main` brought to `dev` ("Branches" there has what each is for). `python .github/scripts/release_notes.py v0.2.0` prints the text that the
+release will have and refuses while something is missing. It joins the wrapped lines, because on a
+release's page GitHub ends a line wherever the text does, which the site does not. CI's `packaging`
+job runs it on every tag before anything is published, and `tests/unit/test_release.py` pins what it
+refuses. After a change to a workflow, let a `-rc.1` go first: PyPI takes a version once, and a
+pre-release is the only rehearsal that runs the real jobs.
+
+**What runs in those jobs is named exactly, and may only read.** An action that others wrote is given
+by its commit, with the version in a comment, because a tag or a branch can be moved; and each
+workflow has `contents: read` unless a job says more. `tests/unit/test_packaging.py` checks both, and
+`actionlint` and `zizmor` (from PyPI) find other mistakes before a push does. To move
+`pypa/gh-action-pypi-publish` to another commit, first see that `ghcr.io/pypa/gh-action-pypi-publish`
+has an image tagged with that commit: the action pulls the one named like the reference it was given.
 
 The `agent` job builds eleven ABIs -- Linux gcc for 5.15, 6.5 and 6.7; Windows MSVC 5.15 x86
 and x86_64, 6.5 and 6.7; Windows MinGW 5.15 x86 and x86_64, 6.5 and 6.7 -- and packages every
@@ -235,10 +276,10 @@ agent built with another GCC links a different libstdc++ than the application lo
 64-bit": the 9 is mingw-w64's runtime version). That was once read as GCC 9, and those two
 agents were shipped from local builds; CI now builds them with the right compiler.
 
-Releases are CI's now: `v0.1.0-dev.4` and `dev.5` each carry all eleven tags. Two tags exist only
-as local builds here (`qt5.15-windows-x86_64-msvc2015`, `qt6.7-windows-x86_64-msvc2022`); the
-msvc2019 builds of the same Qt cover them, since MSVC 2015-2022 are one family. After a tag is
-pushed, `verify-release` checks the release and runs its agents from a clean cache.
+Two tags exist only as local builds here (`qt5.15-windows-x86_64-msvc2015`,
+`qt6.7-windows-x86_64-msvc2022`); the msvc2019 builds of the same Qt cover them, since MSVC 2015-2022
+are one family. After a tag is pushed, `verify-release` checks the release and runs its agents from
+a clean cache.
 
 The matrix's `arch` and tool names are checked against `aqt list-qt` and `aqt list-tool`. The
 first version guessed them and failed every Qt 6 leg. Check the same way before adding a leg.

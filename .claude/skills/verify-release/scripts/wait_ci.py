@@ -2,14 +2,18 @@
 
 Usage::
 
-    python .claude/skills/verify-release/scripts/wait_ci.py v0.1.0-dev.5
+    python .claude/skills/verify-release/scripts/wait_ci.py v0.1.0
 
 Polls GitHub's API (unauthenticated unless GITHUB_TOKEN or GH_TOKEN is set; the token is only
 ever sent, never printed) until every workflow run for the tag's commit has finished -- the tag's
 own run, the branch run of the same commit, and the upload to PyPI that the tag's run starts -- then
 prints each job's conclusion and the steps that failed. Then it checks what came out: that the
-GitHub release exists, is the latest and carries one zip per agent job of the tag run, and that
-PyPI has the wheel and the source archive of the same version.
+GitHub release exists, has a text and carries one zip per agent job of the tag run, and that PyPI
+has the wheel and the source archive of the same version.
+
+A final version (``v0.1.0``) must also be the latest release, and start the documentation site's
+update. A development version (``v0.2.0-dev.1``, ``v0.2.0-rc.1``) must be marked as a pre-release,
+and leave the latest release and the site alone.
 
 Exit status 0 means all of that holds; 1 means something did not, and the output says what.
 """
@@ -76,12 +80,13 @@ def on_pypi(version: Version, patience: int) -> list[str]:
 def main() -> int:
     """Wait, report, and return the exit status."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("tag", help="the release tag, e.g. v0.1.0-dev.5")
+    parser.add_argument("tag", help="the release tag, e.g. v0.1.0 or v0.2.0-dev.1")
     parser.add_argument("--repo", default="sargis2000/LiberaQt")
     parser.add_argument("--interval", type=int, default=60, help="seconds between polls")
     parser.add_argument("--timeout", type=int, default=5400, help="give up after this many s")
     args = parser.parse_args()
     repo, tag = args.repo, args.tag
+    final = "-" not in tag
 
     commit = get(f"/repos/{repo}/commits/{tag}")
     if commit is None:
@@ -126,6 +131,10 @@ def main() -> int:
             if run["head_branch"] == tag and job["name"].startswith("Publish") \
                     and job["conclusion"] != "success":
                 problems.append(f"the publish job ended {job['conclusion']}")
+            site = "success" if final else "skipped"
+            if run["head_branch"] == tag and job["name"].startswith("Start the documentation") \
+                    and job["conclusion"] != site:
+                problems.append(f"the documentation job ended {job['conclusion']}, not {site}")
         if run["conclusion"] != "success":
             problems.append(f"run {run['id']} ({run['head_branch']}) ended {run['conclusion']}")
 
@@ -137,11 +146,17 @@ def main() -> int:
         print(f"\nrelease {tag}: {len(zips)} zips, published {release['published_at']}")
         if len(zips) != agent_jobs:
             problems.append(f"{len(zips)} zips for {agent_jobs} agent jobs")
+        if not (release["body"] or "").strip():
+            problems.append("the release's page has no text")
+        if release["prerelease"] == final:
+            problems.append(f"the release is {'' if final else 'not '}marked as a pre-release")
         latest = get(f"/repos/{repo}/releases/latest")
         latest_tag = latest["tag_name"] if latest else None
         print(f"latest release: {latest_tag}")
-        if latest_tag != tag:
+        if final and latest_tag != tag:
             problems.append(f"the latest release is {latest_tag}, not {tag}")
+        if not final and latest_tag == tag:
+            problems.append("a development version became the latest release")
 
     version = Version(tag)
     upload = tag_runs.get("Release")
@@ -156,7 +171,8 @@ def main() -> int:
     if problems:
         print("\nNOT VERIFIED:\n  " + "\n  ".join(problems))
         return 1
-    print(f"\nVERIFIED: every run green, {agent_jobs} agents published, {tag} is the latest, "
+    kind = "is the latest" if final else "is a pre-release"
+    print(f"\nVERIFIED: every run green, {agent_jobs} agents published, {tag} {kind}, "
           f"liberaqt {version} is on PyPI")
     return 0
 

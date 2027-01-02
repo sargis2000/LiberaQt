@@ -20,8 +20,8 @@ python -c "import liberaqt; help(liberaqt.Locator.click)"                     # 
 
 Every public call, verified against 0.1.x, is listed in [references/api.md](references/api.md).
 Behaviour that is broken or surprising in 0.1.x is in
-[references/limitations.md](references/limitations.md). Read that file before working with QML
-or the recorder. Two more references, read when the task needs them:
+[references/limitations.md](references/limitations.md). Read that file before working with QML.
+Two more references, read when the task needs them:
 
 - [references/recipes.md](references/recipes.md): measured ways to drive message boxes, file
   dialogs, menus, combo boxes, tabs and docks, item views, wizards, tooltips, long operations,
@@ -203,36 +203,38 @@ specific, so wait for that instead:
 |---|---|
 | a window or dialog | `app.wait_for_window(title=..., timeout=...)` |
 | a widget's state | `expect(...)` |
-| a model filled by a worker thread | `view.row(index=0, timeout=30)`, `view.cell(0, "Status", timeout=30)` |
-| a signal | `win.wait_for_signal("finished", timeout=...)` |
+| a model filled by a worker thread | `expect(view.row(index=0), timeout=30).to_exist()`, or `view.row(has_text="A").click(timeout=30)` |
+| a job that finishes by itself | `loc.wait_for_signal("finished", timeout=...)`. Never for what a `click()` did at once: that is over when the call returns |
 | something outside the application | `liberaqt.waits.wait_until(lambda: path.exists(), timeout=...)` |
 
 `app.wait_for_idle()` returns as soon as the event queue is empty, so it does **not** cover a
 model that a worker thread fills later.
 
 **Locators are strict.** A selector that matches two objects raises `AmbiguousSelectorError`;
-it does not pick one for you. Write a better selector first. Use `.first` or `.nth(i)` only when
-the order really means something. When several objects match and only one is visible, pick that
-one:
+it does not pick one for you. The same goes for a row, a tab, an entry of a combo box or of a menu
+whose text stands there twice. Write a better selector first. Use `.first` or `.nth(i)` only when
+the order really means something. When several objects match and only one shows, say so in the
+selector:
 
 ```python
-bar = next(b for b in win.locator("QTabBar").all() if b.is_visible)
-bar.select_tab(text="Index")
+win.locator("QTabBar:visible").select_tab(text="Index")
 ```
 
 **Chaining from a narrowed locator searches inside it.**
 `win.locator("QDockWidget#IndexWindow").first.locator("QLineEdit")` means the line edit *inside
 that dock*.
 
-**Click before you type.** The application under test is usually not the foreground window, so
-nothing has keyboard focus until a click gives it focus. Assert on where the text ended up
-(`expect(field).to_have_text(...)`), not on which widget has focus.
+**Type into the field, not into the window.** `field.type("...")` gives the field the focus first,
+also while another program is in front. `win.keyboard.type("...")` goes to whatever has the focus in
+that window. Assert on where the text ended up (`expect(field).to_have_text(...)`), not on which
+widget has focus.
 
 **`type()` tests behaviour; `fill()` sets up state.** `type()` sends key events the way a user
-does. `fill()` writes the text property directly. That makes it fast, and it works on a field in
-a tab page that is not shown, but no key events are sent: `textEdited` handlers do not run and a
-`QLineEdit` validator is not consulted. Use `fill()` to prepare a test and `type()` for the input
-the test is about. `fill()` refuses read-only and disabled widgets, as a user would.
+does, and goes on in the next field after a `<Tab>`. `fill()` writes the text directly. That makes it
+fast, and it works on a field in a tab page that is not shown, but no key events are sent:
+`textEdited` handlers do not run and no completer opens. Use `fill()` to prepare a test and `type()`
+for the input the test is about. What a user could not have entered, `fill()` refuses: anything in a
+read-only or disabled field, a text that is too long or that the field's validator rejects.
 
 **Keep native input, which is the default.** It goes through Qt's real input path (hit-testing,
 focus-on-click, popup dismissal, modal blocking), so it fails exactly where a user would.
@@ -244,6 +246,12 @@ for a single call, with a comment explaining why the user's path cannot be teste
 at the bottom of an overlong menu, therefore fails in native mode. `mode="synthetic"` sets the
 state directly instead.
 
+**What a user could not do is refused**, and the error says why: a click at a window behind a modal
+dialog, at something covered or scrolled out of its view, a key for a row that is not the current one,
+a disabled entry. Such an error is about the test's path through the application far more often than
+about the library, so look at the pictures in `liberaqt-trace/` before you reach for
+`mode="synthetic"`.
+
 **Menus do not retry.** `win.menu("File > Export > PDF...")` must match every level exactly,
 including case, and it fails at once. List a level before writing the path --
 `win.menu("File > Export").entries()`, or `loc.context_menu_entries()` for a context menu -- or
@@ -253,8 +261,7 @@ copy it from the error, which lists the entries that do exist.
 Otherwise the test waits out the whole timeout before raising the error it predicted.
 
 **Check that a window closed with `expect(dlg).to_be_hidden()`.** It waits for that, whether the
-application destroys the dialog or only hides it. LiberaQT 0.1.0.dev9 and older raise
-`AttributeError` there; update, or see [references/limitations.md](references/limitations.md).
+application destroys the dialog or only hides it.
 
 ## When it fails
 
@@ -263,8 +270,7 @@ attached as `__cause__`. Walk to the end of the chain rather than counting its l
 
 ```python
 import pytest
-from liberaqt import LiberaQtTimeoutError     # in liberaqt.errors this class is named TimeoutError
-from liberaqt.errors import ObjectNotFoundError
+from liberaqt import LiberaQtTimeoutError, ObjectNotFoundError
 
 def root_cause(exc):
     while exc.__cause__ is not None:
@@ -289,14 +295,15 @@ checklist for each error type.
   what can be called, and `loc.invoke("setZoom", 2.0)` calls it. Coordinates
   (`win.mouse.click(x=..., y=...)`) are the last resort.
 - **Item views.** A cell has no object of its own, so `row()`, `cell()` and `item()` address one
-  by position or text. They retry, and an action scrolls to its row:
-  `table.row(has_text="Widget A").context_menu("Delete")`. `row(...).cell("Price")` is a cell of that
+  by position or text. They are locators like any other, looked up when used, waited for, and strict;
+  an action scrolls to its row: `table.row(has_text="Widget A").context_menu("Delete")`.
+  `row(...).cell("Price")` is a cell of that
   row. The other calls work beneath the row they are chained off, which is how to walk down a tree:
   `tree.item("Arithmetic").to_records()` reads that row's children. Where names repeat, address by
   position, `tree.row(index=2).cell(0, "Name")`.
   A row found by its text can be kept: it is still that row after a sort or a filter, and
-  `expect(row).to_be_hidden()` passes once it has gone. Keys go to the view's current row, so
-  click a row before pressing a key at it.
+  `expect(row).to_be_hidden()` passes once it has gone. Keys go to the view's current row, and a key
+  for another one is refused: click a row before pressing a key at it.
 - **A window that belongs to a child process** (a configurator or viewer the application starts)
   has its own agent. Reach it with `app.wait_for_child_agent()` and then
   `app.attach_child(endpoint)`. A child process can outlive the application, so terminate it in
@@ -308,7 +315,5 @@ checklist for each error type.
   `app.attach_child()`; a `"window"` is a dialog in the application. A link inside a
   `QTextBrowser` is followed with `view.click_link("its text")`.
 - **QML.** Locators find Quick items and read their properties; typing at them and screenshots of
-  them work, and clicking does not. A scene inside a `QQuickWidget` is not reached at all. An
-  older agent types into another window and matches a Qt
-  Quick Controls item several times over: see
+  them work, and clicking does not. A scene inside a `QQuickWidget` is not reached at all. See
   [references/limitations.md](references/limitations.md) before writing a QML test.

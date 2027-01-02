@@ -40,17 +40,74 @@ from .errors import LiberaQtError
 #: organisation can host its own builds -- a vendor-specific agent need not leave the network.
 BASE_URL_ENV = "LIBERAQT_AGENT_BASE_URL"
 
-#: Public builds, used when nothing else is configured.
-#:
-#: ``releases/latest/download`` is an alias GitHub resolves to the newest published release, so
-#: this does not have to be bumped per release and an install always gets current bits. A tag
-#: with no published archive 404s, which ``install`` reports as "not published for this ABI"
-#: rather than as a broken default.
-DEFAULT_BASE_URL = "https://github.com/sargis2000/LiberaQt/releases/latest/download"
+#: Where the public builds are. Each release carries one archive per ABI.
+RELEASES_URL = "https://github.com/sargis2000/LiberaQt/releases"
+
+#: A released version of this package: ``0.1.0``, or ``0.2.0.dev3`` and ``0.2.0rc1`` before it.
+_RELEASED = re.compile(r"(\d+\.\d+\.\d+)(?:(\.dev|a|b|rc)(\d+))?")
+
+#: How a release tag spells what a version calls ``.dev``, ``a``, ``b`` or ``rc``.
+_STAGES = {".dev": "dev", "a": "alpha", "b": "beta", "rc": "rc"}
+
+
+def release_tag(version: str) -> str:
+    """The tag of the release that a version of this package was published with.
+
+    Args:
+        version: A package version, such as ``liberaqt.__version__``.
+
+    Returns:
+        ``v0.1.0`` for ``0.1.0``, ``v0.2.0-dev.3`` for ``0.2.0.dev3``, and ``""`` for a version
+        that was never released: one installed from a commit, or from sources without a version.
+    """
+    match = _RELEASED.fullmatch(version)
+    if match is None:
+        return ""
+    number, stage, count = match.groups()
+    return f"v{number}-{_STAGES[stage]}.{count}" if stage else f"v{number}"
+
+
+def from_another_release(build: agent_registry.AgentBuild, release: str) -> bool:
+    """Whether an agent was downloaded from another release than this client's own.
+
+    Args:
+        build: The installed agent.
+        release: The tag of the client's release, or ``""`` when it came from none.
+
+    Returns:
+        ``False`` as well for an agent built here and for one outside the cache, which
+        ``liberaqt agents update`` leaves alone.
+    """
+    if not (release and build.manifest.get("archive_sha256") and agent_registry.is_cached(build)):
+        return False
+    # The address first: a commit that was released twice, as a candidate and then for good, has
+    # two tags, and the agent may be stamped with either.
+    return (f"/{release}/" not in str(build.manifest.get("source"))
+            and build.revision != release)
+
+
+def default_base_url() -> str:
+    """Where the agents of this very version are, used when nothing else is configured.
+
+    The client and the agents of one release were tested together, so whoever pins the package
+    gets the agents that belong to it, and a development version published later changes nothing
+    for them. This used to be the newest release for everybody. It still is for a client that came
+    from no release: ``releases/latest`` is GitHub's alias for the newest final one.
+
+    Returns:
+        A base URL with no trailing slash.
+    """
+    from . import __version__  # not at the top: the package is still being imported there
+
+    tag = release_tag(__version__)
+    return f"{RELEASES_URL}/download/{tag}" if tag else f"{RELEASES_URL}/latest/download"
 
 
 def resolve_base_url(base_url: str | None = None) -> str:
-    """Where to look for archives: the argument, then the environment, then public releases.
+    """Where to look for archives: the argument, then the environment, then this release's own.
+
+    An ABI with no published archive answers 404 there, which ``install`` reports as "not
+    published for this ABI" rather than as a broken default.
 
     Args:
         base_url: An explicit location, usually from ``--base-url``.
@@ -58,7 +115,7 @@ def resolve_base_url(base_url: str | None = None) -> str:
     Returns:
         A base URL with no trailing slash.
     """
-    return (base_url or os.environ.get(BASE_URL_ENV) or DEFAULT_BASE_URL).rstrip("/")
+    return (base_url or os.environ.get(BASE_URL_ENV) or default_base_url()).rstrip("/")
 
 
 def published_digest(tag: str, base_url: str | None = None) -> str:
@@ -377,12 +434,95 @@ def install(tag: str, source: str | None = None, base_url: str | None = None) ->
         # update` can tell whether the release moved by fetching 64 bytes, not the archive.
         _stamp_manifest(root, source, hashlib.sha256(data).hexdigest())
 
-        if prefix.exists():
-            shutil.rmtree(prefix)
-        shutil.move(str(root), str(prefix))
+        _swap_in(root, prefix)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return prefix
+
+
+#: How the folder is named that holds a replaced or removed agent until nothing uses it.
+_DISCARDED = ".liberaqt-discarded-"
+
+
+def remove(prefix: Path) -> None:
+    """Take an installed agent out of the cache.
+
+    Args:
+        prefix: Its install prefix.
+
+    Raises:
+        AgentInstallError: A file of it is open somewhere. It is left as it was.
+    """
+    _set_aside(prefix)
+    _delete_discarded(prefix.parent)
+
+
+def _set_aside(prefix: Path) -> Path:
+    """Rename an installed agent out of the way, all of it or nothing.
+
+    Windows does not delete a library that a running program has loaded, so deleting an agent in
+    use stopped halfway: it had lost some of its files by then, and the command ended in a
+    traceback. Windows does rename the folder. The program goes on with the library it has, and
+    the next one that starts finds the new agent.
+
+    Args:
+        prefix: The install prefix.
+
+    Returns:
+        Where the agent is now.
+
+    Raises:
+        AgentInstallError: A file of it is open somewhere, which stops the rename as well.
+    """
+    folder = Path(tempfile.mkdtemp(prefix=_DISCARDED, dir=prefix.parent))
+    try:
+        os.rename(prefix, folder / prefix.name)
+    except OSError as exc:
+        folder.rmdir()
+        raise AgentInstallError(
+            f"could not replace or remove {prefix}: {exc.strerror}",
+            hint="A program has a file of it open. Nothing was changed. Close the applications "
+                 "that you test, and try again.",
+        ) from exc
+    return folder / prefix.name
+
+
+def _delete_discarded(agents_dir: Path) -> None:
+    """Delete what replaced and removed agents left, except a library that is still loaded.
+
+    Args:
+        agents_dir: The folder that holds the installed agents.
+    """
+    for folder in agents_dir.glob(f"{_DISCARDED}*"):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _swap_in(root: Path, prefix: Path) -> None:
+    """Put an unpacked agent in the place of the installed one, or change nothing.
+
+    Args:
+        root: The unpacked agent, on the same filesystem.
+        prefix: The install prefix, which may hold an agent already.
+
+    Raises:
+        AgentInstallError: The installed one could not be moved, or the new one not be written.
+    """
+    old = _set_aside(prefix) if prefix.exists() else None
+    try:
+        os.rename(root, prefix)
+    except OSError:
+        # A virus scanner may still have a file open that was written a moment ago: copy it. Or
+        # another install of the same agent was faster, and what was asked for is there.
+        if not prefix.exists():
+            try:
+                shutil.copytree(root, prefix)
+            except OSError as exc:
+                shutil.rmtree(prefix, ignore_errors=True)
+                if old is not None:
+                    os.rename(old, prefix)
+                raise AgentInstallError(f"could not write the agent to {prefix}: {exc}") from exc
+    finally:
+        _delete_discarded(prefix.parent)
 
 
 def _check_manifest_agrees(build: agent_registry.AgentBuild, tag: str) -> None:

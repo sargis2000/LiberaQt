@@ -92,7 +92,7 @@ def devices(libero, wizard):
     """Page 2 of the wizard, its part list filled."""
     wizard.obj("wizard.project_name").fill("lqt_never_created")
     wizard.obj("wizard.next").click()
-    wizard.obj("wizard.part_list").item("M2S005-1TQ144", timeout=60.0)
+    wizard.obj("wizard.part_list").item("M2S005-1TQ144").resolve(timeout=60.0)
     return wizard
 
 
@@ -331,7 +331,9 @@ def test_the_part_table_reads_as_records(devices):
     records = parts.to_records(max_rows=5)
     assert len(records) == 5
     assert all(r["Part Number"].startswith("M2S") for r in records), records
-    assert parts.row(has_text="M2S005-1TQ144").text == "M2S005-1TQ144"
+    # Two parts contain this name: the industrial one is the same with an I at the end.
+    assert parts.row(has_text="M2S005-1TQ144").first.text == "M2S005-1TQ144"
+    assert parts.row(has_text="M2S005-1TQ144I").text == "M2S005-1TQ144I"
     assert parts.cell(0, "Part Number").text == records[0]["Part Number"]
     assert parts.cell(0, "4LUT").text == records[0]["4LUT"]
     assert parts.item("M2S005-1TQ144").text == "M2S005-1TQ144"

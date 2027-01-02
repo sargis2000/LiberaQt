@@ -22,12 +22,14 @@ import sys
 import time
 
 import pytest
+from qt_ui import refusal, show_dock
 
 from liberaqt import (
-    LiberaQtError,
+    AmbiguousSelectorError,
     NotActionableError,
     ObjectNotFoundError,
     StaleObjectError,
+    UnsupportedOperationError,
     expect,
 )
 from liberaqt.protocol import Cmd
@@ -46,16 +48,6 @@ def _selected(view, rows: int) -> list[int]:
     """The rows that are selected. A tree's header has a selection model as well as its view."""
     models = view.locator("QItemSelectionModel").all()
     return [i for i in range(rows) if any(m.invoke("isRowSelected", i) for m in models)]
-
-
-def _refusal(call) -> LiberaQtError:
-    """The error a call ends in, without the timeouts wrapped around it."""
-    with pytest.raises(LiberaQtError) as excinfo:
-        call()
-    error = excinfo.value
-    while error.__cause__ is not None:
-        error = error.__cause__
-    return error
 
 
 def _size(png: bytes) -> tuple[int, int]:
@@ -81,12 +73,10 @@ def _translations(path, contexts: dict[str, list[str]]):
 @pytest.fixture
 def index(win, assistant):
     """Assistant's keyword index, and a function that filters it and returns what is left."""
-    from test_actions_live import show_dock
-
     show_dock(win, "Index")
     dock = win.locator("QDockWidget#IndexWindow")
     view, field = dock.locator("QHelpIndexWidget"), dock.locator("QLineEdit")
-    view.row(index=50)                       # the index is read in the background
+    view.row(index=50).resolve()             # the index is read in the background
 
     def narrow(text: str) -> list[str]:
         field.fill(text)
@@ -99,27 +89,31 @@ def index(win, assistant):
     field.fill("")
 
 
-def test_a_row_that_has_gone_is_refused(index):
+def test_a_row_that_has_gone_is_refused(index, driver):
     """Row 50 of a list with 16 rows is no row, whatever is asked of it."""
     view, narrow = index
     narrow("")
-    row = view.row(index=50)
-    assert row.exists and row.count == 1 and row.text
+    looked_for = view.row(index=50)
+    [found] = looked_for.all()
+    for row in (looked_for, found):
+        assert row.exists and row.count == 1 and row.text
 
     left = len(narrow("qtabbar::"))
     assert 0 < left <= 50, "control: the filter leaves no row 50"
     view.row(index=0).click()
 
-    assert not row.exists
-    assert row.count == 0
-    expect(row).to_be_hidden(timeout=1.0)
-    for use in (lambda: row.click(timeout=0), lambda: row.hover(timeout=0),
-                lambda: row.press("Down", timeout=0), lambda: row.wheel(dy=-1, timeout=0),
-                lambda: row.text, lambda: row.to_records(), lambda: row.locator("*").count,
-                row.screenshot):
-        why = _refusal(use)
-        assert isinstance(why, StaleObjectError), repr(why)
-        assert f"row 50 is out of range; the view has {left}" in str(why)
+    assert looked_for.all() == []
+    for row, error in ((looked_for, ObjectNotFoundError), (found, StaleObjectError)):
+        assert not row.exists
+        assert row.count == 0
+        expect(row).to_be_hidden(timeout=1.0)
+        for use in (row.click, row.hover, lambda at=row: at.press("Down"),
+                    lambda at=row: at.wheel(dy=-1), lambda at=row: at.text, row.to_records,
+                    lambda at=row: at.locator("*").text, row.screenshot):
+            with driver.timeout(0.1):
+                why = refusal(use)
+            assert isinstance(why, error), repr(why)
+            assert f"row 50 is out of range; the view has {left}" in str(why)
     assert _selected(view, left) == [0], "a call that was refused still selected something"
 
 
@@ -127,24 +121,28 @@ def test_a_row_found_by_its_text_is_that_row(index):
     """The one that took its place is another row, and it is itself again wherever it turns up."""
     view, narrow = index
     left = narrow("qtabbar")
-    found, first = view.item("QTabBar"), view.row(index=left.index("QTabBar"))
-    assert found.text == first.text == "QTabBar"
+    looked_for, first = view.item("QTabBar"), view.row(index=left.index("QTabBar"))
+    [found] = looked_for.all()
+    assert found.text == looked_for.text == first.text == "QTabBar"
 
     left = narrow("qtabbar::")
     assert "QTabBar" not in left, "control: the filter takes the row out"
     assert first.text == left[0], "a row asked for by position is whichever is there now"
-    assert not found.exists
     view.row(index=3).click()
-    why = _refusal(lambda: found.click(timeout=0))
-    assert isinstance(why, StaleObjectError) and "'QTabBar'" in str(why), repr(why)
+    for row, error in ((looked_for, ObjectNotFoundError), (found, StaleObjectError)):
+        assert not row.exists
+        why = refusal(lambda at=row: at.click(timeout=0))
+        assert isinstance(why, error) and "'QTabBar'" in str(why), repr(why)
     assert _selected(view, len(left)) == [3], "the refused click selected something"
 
     left = narrow("tabbar")
     at = left.index("QTabBar")
     assert at > 0, "control: the row has moved"
-    assert found.exists and found.text == "QTabBar"
-    found.click()
-    assert _selected(view, len(left)) == [at]
+    for row in (looked_for, found):
+        view.row(index=0).click()
+        assert row.exists and row.text == "QTabBar"
+        row.click()
+        assert _selected(view, len(left)) == [at]
 
 
 def test_a_click_position_is_counted_from_the_row(index):
@@ -156,7 +154,7 @@ def test_a_click_position_is_counted_from_the_row(index):
     assert _selected(view, left) == [6]
 
     below = row.geometry[3] + 5
-    why = _refusal(lambda: row.click(position=(10, below), timeout=0))
+    why = refusal(lambda: row.click(position=(10, below), timeout=0))
     assert isinstance(why, NotActionableError), repr(why)
     assert _selected(view, left) == [6]
 
@@ -166,8 +164,6 @@ def test_a_click_position_is_counted_from_the_row(index):
 
 def test_a_drag_starts_on_the_row_it_was_given(win):
     """Scrolling down to the drop target moved another row under the pointer before the press."""
-    from test_actions_live import show_dock
-
     show_dock(win, "Contents")
     tree = win.locator("QHelpContentWidget")
     rows = len(_captions(tree))
@@ -186,7 +182,7 @@ def test_a_drag_starts_on_the_row_it_was_given(win):
         win.mouse.click(ends[end][0] - left, ends[end][1] - top)
         assert _selected(tree, rows) == [row], f"the drag's {end!r} end was on another row"
 
-    why = _refusal(lambda: tree.row(index=0).drag_to(tree.row(index=rows - 1), timeout=0))
+    why = refusal(lambda: tree.row(index=0).drag_to(tree.row(index=rows - 1), timeout=0))
     assert isinstance(why, NotActionableError), repr(why)
     assert "do not fit in the view together" in str(why)
 
@@ -241,7 +237,7 @@ def test_a_row_found_by_its_text_goes_on_reading_it(contexts):
     not that one any more once its message is done: it is the next one that still reads it.
     """
     order = _order(contexts)
-    untouched = contexts.item("0/1")
+    untouched = contexts.item("0/1").first
     untouched.click()
     assert _picked(contexts) == [order[0]]
     contexts.press("Ctrl+Return")                      # its message is done
@@ -278,9 +274,26 @@ def test_a_row_is_reached_through_a_column_that_shows(contexts):
     apple.click()
     assert _picked(contexts) == ["Apple"], "the column it was found in is hidden, the row is not"
 
-    why = _refusal(lambda: contexts.cell(3, 0).click(timeout=0))
+    why = refusal(lambda: contexts.cell(3, 0).click(timeout=0))
     assert isinstance(why, NotActionableError) and "hidden" in str(why), repr(why)
     assert _picked(contexts) == ["Apple"]
+
+
+def test_keys_at_a_row_that_is_not_the_current_one_are_refused(contexts):
+    """A view gives keys to its current row, so those aimed at another row were that one's."""
+    order = _order(contexts)
+    first, last = contexts.row(index=0), contexts.item(order[-1])
+    first.click()
+    for aimed in (last, contexts.cell(len(order) - 1, "Context"), contexts.cell(0, "Items")):
+        for keys in (lambda at=aimed: at.press("Down", timeout=0),
+                     lambda at=aimed: at.type("x", timeout=0)):
+            why = refusal(keys)
+            assert isinstance(why, NotActionableError) and order[0] in str(why), repr(why)
+    assert _picked(contexts) == [order[0]], "keys that were refused still moved something"
+
+    last.click()
+    last.press("Up")
+    assert _picked(contexts) == [order[-2]]
 
 
 def test_a_header_is_clicked_by_its_caption(contexts):
@@ -290,9 +303,9 @@ def test_a_header_is_clicked_by_its_caption(contexts):
         orders.append(_order(contexts))
     assert sorted(orders) == [sorted(CONTEXTS), sorted(CONTEXTS, reverse=True)]
 
-    hidden = _refusal(lambda: contexts.click_header(0, timeout=0))
+    hidden = refusal(lambda: contexts.click_header(0, timeout=0))
     assert isinstance(hidden, NotActionableError) and "hidden" in str(hidden), repr(hidden)
-    unknown = _refusal(lambda: contexts.click_header("Contxt", timeout=0))
+    unknown = refusal(lambda: contexts.click_header("Contxt", timeout=0))
     assert isinstance(unknown, ObjectNotFoundError) and "Context" in str(unknown), repr(unknown)
 
 
@@ -326,7 +339,7 @@ def test_a_view_of_one_branch_counts_from_what_it_shows(strings):
         assert row.cell("Source text").text == chosen() == text
     view.select_item(row=1)
     assert chosen() == "Close"
-    why = _refusal(lambda: view.item("Cancel", timeout=0))
+    why = refusal(lambda: view.item("Cancel").resolve(timeout=0))
     assert isinstance(why, ObjectNotFoundError), "that one is in the context which is not shown"
 
 
@@ -361,9 +374,10 @@ def test_a_file_dialog_lists_the_folder_it_shows(files):
 def test_a_file_that_is_not_there_is_not_looked_for_everywhere(files):
     """Looking for it loaded one folder of the disk after the other, for minutes at a time."""
     view, _ = files
-    view.item("two.ts")
+    view.item("two.ts").resolve()
     began = time.monotonic()
-    assert isinstance(_refusal(lambda: view.item("three.ts", timeout=1.0)), ObjectNotFoundError)
+    missing = view.item("three.ts")
+    assert isinstance(refusal(lambda: missing.resolve(timeout=1.0)), ObjectNotFoundError)
     assert time.monotonic() - began < 6
 
 
@@ -375,7 +389,8 @@ def test_looking_for_a_row_does_not_open_its_branch(form):
     tree = form.locator("#tree")
 
     def shown() -> bool:
-        return "leaf" in [child["name"] for child in tree.accessible(1)["root"]["children"]]
+        top = tree.accessible(depth=1)["root"]["children"]
+        return "leaf" in [child["name"] for child in top]
 
     leaf = tree.item("leaf")
     assert leaf.exists and leaf.text == "leaf" and leaf.cell("Amount").text == "4"
@@ -397,6 +412,102 @@ def test_a_cell_is_edited_in_place(form):
     tree.locator("QLineEdit:visible").type("<Ctrl+A>Laub<Return>")
     expect(cell).to_have_text("Laub")
     expect(tree.locator("QLineEdit:visible")).to_have_count(0)
+
+
+def test_typing_goes_on_in_the_view_when_its_editor_has_closed(form):
+    """The Return ends the editing, and the keys after it were refused with the editor gone."""
+    tree = form.locator("#tree")
+    cell = tree.item("leaf").cell("Name [2]")
+    cell.double_click()
+    tree.locator("QLineEdit:visible").type("<Ctrl+A>Laub<Return><F2><Ctrl+A>Zweig<Return>")
+    expect(cell).to_have_text("Zweig")
+
+
+def test_a_cell_that_is_being_edited_takes_the_keys(form):
+    """The view took them, which closed the editor, and then looked for a row that reads so."""
+    tree = form.locator("#tree")
+    leaf = tree.item("leaf")
+    cell, editor = leaf.cell("Name [2]"), tree.locator("QLineEdit:visible")
+    why = refusal(lambda: cell.fill("Laub", timeout=0))
+    assert isinstance(why, NotActionableError) and "double-click" in str(why), repr(why)
+
+    cell.double_click()
+    for beside in (tree.row(index=0), leaf.cell("Name")):
+        assert isinstance(refusal(lambda at=beside: at.type("x", timeout=0)), NotActionableError)
+    cell.press("Ctrl+A")
+    cell.type("Laub")
+    assert editor.text == "Laub" and cell.text == "Blatt", "control: it is not entered yet"
+    leaf.press("Return")
+    expect(cell).to_have_text("Laub")
+    expect(editor).to_have_count(0)
+
+    cell.double_click()
+    cell.fill("Nadel")
+    cell.press("Return")
+    expect(cell).to_have_text("Nadel")
+
+
+def test_a_row_has_nothing_to_read_or_call_by_name(form):
+    """Its view answered for it: ``row["enabled"]`` was the view's, ``row.invoke("clear")`` too."""
+    tree = form.locator("#tree")
+
+    def uses(item):
+        return (lambda: item["enabled"], lambda: item.__setitem__("toolTip", "of a row"),
+                item.properties, item.methods, item.accessible,
+                lambda: item.invoke("clear"), lambda: item.call_native("none", "none", ""),
+                lambda: item.wait_for_signal("clicked", timeout=0.5))
+
+    for use in (*uses(tree.row("in part")), *uses(tree.cell(0, "Amount"))):
+        why = refusal(use)
+        assert isinstance(why, UnsupportedOperationError) and "its view" in str(why), repr(why)
+    assert tree["toolTip"] == "" and len(_captions(tree)) == 3, "it was done to the view"
+
+
+def test_above_a_row_is_the_view_it_is_in(form):
+    """It was whatever the view itself is in, so nothing led from a row to its view."""
+    tree = form.locator("#tree")
+    leaf, view = tree.item("leaf"), tree.resolve()
+    for item in (leaf, leaf.cell("Amount"), tree.row(index=0)):
+        assert item.parent().resolve() == view
+        assert item.ancestor("QTreeView").resolve() == view
+    assert leaf.parent().ancestor("QWidget").resolve() == tree.ancestor("QWidget").resolve() != view
+
+    with pytest.raises(ObjectNotFoundError, match="a row of QTreeWidget.*QTreeWidget -> "):
+        leaf.ancestor("QTableView")
+
+
+def test_two_rows_that_read_the_same_are_told_apart(fields):
+    """The first of them was taken, by locators and by ``select_item()``, and nothing said so."""
+    fruit = fields.locator("#fruit")
+    apple, pie = fruit.item("Apple"), fruit.row("Apple")
+    assert (apple.count, pie.count, fruit.item("Pear").count) == (2, 3, 0)
+    for use, which in ((lambda: apple.click(timeout=0), "read 'Apple': row 0 ('Apple') and row 3"),
+                       (lambda: apple.resolve(timeout=0), "row 0 ('Apple') and row 3 ('Apple')"),
+                       (lambda: fruit.select_item("Apple", timeout=0), "read 'Apple': row 0"),
+                       (lambda: pie.click(timeout=0), "contain 'Apple': row 0 ('Apple'), "
+                                                      "row 1 ('Apple pie') and row 3 ('Apple')")):
+        why = refusal(use)
+        assert isinstance(why, AmbiguousSelectorError) and which in str(why), repr(why)
+    assert fruit["currentRow"] == -1, "a call that was refused still selected something"
+
+    for row, place in ((apple.first, 0), (apple.last, 3), (apple.nth(1), 3), (pie.nth(1), 1),
+                       (apple.all()[1], 3), (pie.nth(-1), 3)):
+        row.click()
+        assert fruit["currentRow"] == place, repr(row)
+    assert [row.text for row in pie.all()] == ["Apple", "Apple pie", "Apple"]
+    assert isinstance(refusal(lambda: apple.nth(2).click(timeout=0)), ObjectNotFoundError)
+
+
+def test_a_row_that_cannot_be_selected_is_refused(fields):
+    """It was clicked, nothing came of that, and ``select_item()`` reported success."""
+    fruit = fields.locator("#fruit")
+    fruit["selectionMode"] = 0                  # QAbstractItemView::NoSelection
+    for mode in ("native", "synthetic"):
+        why = refusal(lambda m=mode: fruit.select_item("Banana", mode=m, timeout=0))
+        assert isinstance(why, NotActionableError) and "nothing be selected" in str(why), repr(why)
+    assert fruit["currentRow"] == -1
+    fruit.item("Banana").click()                # which is still a click, as a person's is
+    assert fruit["currentRow"] == 2
 
 
 def test_two_columns_of_one_name_are_told_apart(form):

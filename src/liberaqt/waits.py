@@ -9,8 +9,12 @@ import time
 from collections.abc import Callable, Iterator
 from typing import Any, TypeVar
 
-from .errors import ConnectionLostError, IdleTimeoutError, LiberaQtError
-from .errors import TimeoutError as LiberaQtTimeoutError
+from .errors import (
+    ConnectionLostError,
+    IdleTimeoutError,
+    LiberaQtError,
+    LiberaQtTimeoutError,
+)
 from .protocol import DEFAULT_TIMEOUT, POLL_INTERVAL
 
 T = TypeVar("T")
@@ -20,7 +24,7 @@ class TimeoutPolicy:
     """Mutable default timeout, overridable per call or via a context manager."""
 
     def __init__(self, default: float = DEFAULT_TIMEOUT):
-        self.default = default
+        self.default: float = default
 
     def resolve(self, timeout: float | None) -> float:
         """Pick the timeout to use for one call.
@@ -57,14 +61,14 @@ def retry(
     *,
     timeout: float,
     poll: float = POLL_INTERVAL,
-    retry_on: tuple = (LiberaQtError,),
+    retry_on: tuple[type[Exception], ...] = (LiberaQtError,),
     description: str = "condition",
 ) -> T:
     """Call ``fn`` until it returns without raising a retryable error.
 
     Always attempts at least once, so a zero timeout still does useful work. Errors that mark
     themselves ``retryable = False`` are re-raised immediately: polling cannot make an
-    unimplemented command exist, and swallowing the cause into a TimeoutError would hide it.
+    unimplemented command exist, and swallowing the cause into a timeout would hide it.
 
     Args:
         fn: Called repeatedly until it succeeds. Must be safe to call more than once.
@@ -109,8 +113,8 @@ def wait_until(
 ) -> None:
     """Poll a predicate until it is true.
 
-    For conditions with no value to return and no exception to interpret, where :func:`retry`
-    would be the wrong shape.
+    For conditions with no value to return and no exception to interpret, where ``retry()`` would be
+    the wrong shape.
 
     Args:
         predicate: Called repeatedly; polling stops when it returns true.
@@ -119,7 +123,7 @@ def wait_until(
         description: Phrase naming the condition, used in the timeout message.
 
     Raises:
-        TimeoutError: The predicate was still false when the timeout expired.
+        LiberaQtTimeoutError: The predicate was still false when the timeout expired.
     """
     deadline = time.monotonic() + timeout
     while True:
@@ -137,7 +141,7 @@ def settle(session: Any, after: str) -> None:
     ended without saying so crashed, and that is an error whatever was done to it.
 
     Args:
-        session: The :class:`~liberaqt.session.Session` the action went through.
+        session: The ``Session`` the action went through.
         after: What was done, e.g. ``"input.click on QPushButton#ok"``.
 
     Raises:

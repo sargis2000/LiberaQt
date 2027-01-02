@@ -5,13 +5,18 @@ which is the point: the install path is the one piece of plumbing a user hits be
 works, and it should be provable without the thing it installs.
 """
 
+import ctypes
 import hashlib
 import io
+import os
+import sys
 import zipfile
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
-from liberaqt import agent_registry
+from liberaqt import agent_install, agent_registry, cli
 from liberaqt.agent_install import AgentInstallError, archive_name, install, resolve_base_url
 
 TAG = "qt5.15-windows-x86_64-msvc2019"
@@ -28,7 +33,7 @@ def _archive(members: dict[str, bytes]) -> bytes:
 def _good_archive(key: bytes = b"liberaqt_5_15_64_msvc", prefix: str = "") -> bytes:
     return _archive({
         f"{prefix}plugins/generic/liberaqt.dll": b"..liberaqt.." + key + b"..",
-        f"{prefix}include/liberaqt/embed.h": b"// header",
+        f"{prefix}licenses/NOTICE": b"what it uses",
     })
 
 
@@ -267,3 +272,115 @@ def test_a_mislabelled_manifest_is_refused(cache, tmp_path):
     })
     with pytest.raises(AgentInstallError, match="manifest for liberaqt_6_7_64_gnu"):
         install(TAG, source=_write(tmp_path / "a.zip", archive))
+
+
+# ------------------------------------------------------------------ while a program uses the agent
+
+only_windows = pytest.mark.skipif(sys.platform != "win32",
+                                  reason="only Windows refuses to delete a loaded library")
+
+
+def _real_archive(mark: bytes) -> bytes:
+    """An agent whose library Windows can really load: one of its own, with the key added."""
+    library = Path(os.environ["SystemRoot"], "System32", "version.dll").read_bytes()
+    return _archive({
+        "licenses/NOTICE": mark,
+        "plugins/generic/liberaqt.dll": library + b"liberaqt_5_15_64_msvc" + mark,
+    })
+
+
+@contextmanager
+def _in_use(prefix):
+    """Have the installed library loaded, as an application under test has it."""
+    from _ctypes import FreeLibrary
+
+    library = ctypes.WinDLL(str(prefix / "plugins" / "generic" / "liberaqt.dll"))
+    try:
+        yield
+    finally:
+        FreeLibrary(library._handle)
+
+
+def _files(prefix) -> dict[str, bytes]:
+    return {path.relative_to(prefix).as_posix(): path.read_bytes()
+            for path in prefix.rglob("*") if path.is_file()}
+
+
+@only_windows
+def test_an_agent_in_use_is_replaced_whole(cache, tmp_path):
+    """Deleting the old one stopped at the loaded library: half an agent, and a traceback."""
+    new = _write(tmp_path / "new.zip", _real_archive(b"new"))
+    prefix = install(TAG, source=_write(tmp_path / "old.zip", _real_archive(b"old")))
+    with _in_use(prefix):
+        assert install(TAG, source=new) == prefix
+        assert all(body.endswith(b"new") for name, body in _files(prefix).items()
+                   if name != agent_registry.MANIFEST_NAME)
+        assert [str(build) for build in agent_registry.installed()] == [TAG]
+
+    # What could not be deleted while it was loaded goes with the next install.
+    install(TAG, source=new)
+    assert [path.name for path in prefix.parent.iterdir()] == [TAG]
+
+
+@only_windows
+def test_an_agent_in_use_can_be_removed(cache, tmp_path, capsys):
+    prefix = install(TAG, source=_write(tmp_path / "a.zip", _real_archive(b"old")))
+    with _in_use(prefix):
+        assert cli.main(["agents", "remove", TAG]) == 0
+        assert not prefix.exists() and agent_registry.installed() == []
+
+
+@pytest.mark.parametrize("command", ["install", "remove"])
+def test_an_agent_that_cannot_be_moved_is_left_whole(cache, tmp_path, monkeypatch, capsys, command):
+    """A file of it that is open, in an editor or a scanner, stops the rename on Windows."""
+    source = _write(tmp_path / "a.zip", _good_archive())
+    prefix = install(TAG, source=source)
+    before = _files(prefix)
+
+    def refuse(old, new):
+        raise PermissionError(13, "Permission denied", str(old))
+
+    monkeypatch.setattr(agent_install.os, "rename", refuse)
+    arguments = [TAG] if command == "remove" else ["--tag", TAG, "--from", source]
+    assert cli.main(["agents", command, *arguments]) != 0
+    said = "".join(capsys.readouterr())
+    assert "Permission denied" in said and "Nothing was changed" in said
+    assert _files(prefix) == before
+    assert [path.name for path in prefix.parent.iterdir()] == [TAG]
+
+
+def test_the_old_agent_comes_back_when_the_new_one_cannot_be_written(cache, tmp_path, monkeypatch):
+    source = _write(tmp_path / "a.zip", _good_archive())
+    prefix = install(TAG, source=source)
+    before = _files(prefix)
+    rename, refused = os.rename, []
+
+    def once_refused(old, new):
+        if Path(new) == prefix and not refused:
+            refused.append(old)
+            raise PermissionError(13, "Permission denied", str(old))
+        rename(old, new)
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(agent_install.os, "rename", once_refused)
+    monkeypatch.setattr(agent_install.shutil, "copytree", full)
+    with pytest.raises(AgentInstallError, match="No space left"):
+        install(TAG, source=source)
+    assert refused and _files(prefix) == before
+
+
+def test_only_the_cache_is_removed_from(cache, tmp_path, monkeypatch, capsys):
+    """A folder on LIBERAQT_AGENT_PATH is the user's; remove took the first copy it found there."""
+    mine = tmp_path / "mine" / TAG
+    (mine / "plugins" / "generic").mkdir(parents=True)
+    (mine / "plugins" / "generic" / "liberaqt.dll").write_bytes(b"..liberaqt_5_15_64_msvc..")
+    monkeypatch.setattr(agent_registry, "search_paths",
+                        lambda: [tmp_path / "mine", cache / "cache" / "agents"])
+    cached = install(TAG, source=_write(tmp_path / "a.zip", _good_archive()))
+
+    assert cli.main(["agents", "remove", TAG]) == 0
+    assert mine.is_dir() and not cached.exists()
+    assert cli.main(["agents", "remove", TAG]) == 1
+    assert mine.is_dir() and str(tmp_path / "mine") in capsys.readouterr().out

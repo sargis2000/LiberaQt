@@ -22,11 +22,11 @@ from typing import Any
 from .errors import (
     ConnectionLostError,
     LiberaQtError,
+    LiberaQtTimeoutError,
     ProtocolError,
-    TimeoutError,
     from_agent_error,
 )
-from .protocol import PROTOCOL_VERSION, Event
+from .protocol import PROTOCOL_VERSION, Cmd, Event
 
 #: A string longer than this is replaced in the *recorded* history (never on the wire).
 ELIDE_OVER = 2048
@@ -35,6 +35,12 @@ ELIDE_OVER = 2048
 #: ``to_records()`` on Qt Assistant's index -- 34,517 rows of short strings, which the string
 #: limit never touches -- held about a megabyte in every history slot it occupied.
 ELIDE_ITEMS = 50
+
+#: What the recorded history has in place of a password, and of a text that may be one.
+WITHHELD = "<withheld>"
+
+#: The commands that write a text, and which of their parameters it is.
+_WRITTEN_TEXT = {Cmd.TYPE_TEXT: "text", Cmd.SET_TEXT: "text", Cmd.SET_PROPERTY: "value"}
 
 
 def _elide_large(value: Any) -> Any:
@@ -62,12 +68,30 @@ def _elide_large(value: Any) -> Any:
     return value
 
 
+def _withhold_secrets(value: Any) -> None:
+    """Take what password fields hold out of a recorded message.
+
+    The agent says ``"secret": true`` of each thing that has such a text.
+
+    Args:
+        value: The copy of a message that is kept, or a part of it.
+    """
+    if isinstance(value, dict):
+        if value.get("secret") is True:
+            value.update({key: WITHHELD for key in ("text", "value") if value.get(key)})
+        for inner in value.values():
+            _withhold_secrets(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            _withhold_secrets(inner)
+
+
 class _Pending:
     __slots__ = ("event", "response", "failure")
 
     def __init__(self) -> None:
         self.event = threading.Event()
-        self.response: dict | None = None
+        self.response: dict[str, Any] | None = None
         #: Why the reader stopped before this request was answered.
         self.failure: BaseException | None = None
 
@@ -84,30 +108,37 @@ class Transport:
         self.hello: dict[str, Any] = {}
         #: Whether the application has said that it is quitting. Its connection ends with that, as
         #: it does in a crash, which says nothing.
-        self.has_quit = False
+        self.has_quit: bool = False
+        #: What was going on when the application went, once somebody has noted it: the test, which
+        #: is seldom the one that is told that there is no application any more.
+        self.lost_during: str = ""
         # Attached to failure reports. The first `history_head` messages are kept for good -- the
         # handshake and whatever set up the state under test -- and the rest roll. A plain "last
         # 200" was exactly one default-timeout retry loop (5 s / 50 ms x request+response), so a
         # timeout failure evicted everything except 200 identical polls.
-        self.history: list[dict] = []
+        self.history: list[dict[str, Any]] = []
         self.history_limit = 400
         self.history_head = 50
+        #: What was left out of the record of a request that is not answered yet, by its id.
+        self._withheld: dict[int, tuple[dict[str, Any], str, str]] = {}
 
         self._sock: socket.socket | None = None
         self._ids = itertools.count(1)
         self._pending: dict[int, _Pending] = {}
         self._lock = threading.Lock()
+        #: A long message goes out in pieces, and another thread's must not get between them.
+        self._sending = threading.Lock()
         self._reader: threading.Thread | None = None
         self._closed = threading.Event()
-        self._listeners: dict[str, list[Callable[[dict], None]]] = {}
+        self._listeners: dict[str, list[Callable[[dict[str, Any]], None]]] = {}
         self._buffer = b""
         self._failure: BaseException | None = None
-        #: What the agent said instead of a greeting, when it turned this client away.
+        #: What the agent said when it turned this client away: instead of a greeting, or after it.
         self._refusal: str | None = None
 
     # ------------------------------------------------------------------ lifecycle
 
-    def connect(self, timeout: float = 10.0) -> dict:
+    def connect(self, timeout: float = 10.0) -> dict[str, Any]:
         """Connect to the agent, check protocol versions, and authenticate.
 
         Retries the connection while the agent finishes starting up, or while it still has a
@@ -149,6 +180,35 @@ class Transport:
         self._send({"type": "auth", "token": self.token, "protocol": PROTOCOL_VERSION})
         return self.hello
 
+    def confirm(self, timeout: float) -> None:
+        """Make sure that the agent took the token, for one that somebody has typed.
+
+        The agent says nothing about a right token, and a wrong one used to look like an
+        application that had crashed. ``connect()`` leaves it at that, because an application that
+        was just launched may be busy for long before it answers anything, and has the token that
+        it was given.
+
+        Args:
+            timeout: Seconds to wait for an answer.
+
+        Raises:
+            ConnectionLostError: It did not take the token, or did not answer in time.
+        """
+        try:
+            self.call(Cmd.PING, timeout=timeout)
+        except LiberaQtTimeoutError as exc:
+            self.close()
+            raise self._silence(timeout) from exc
+        except ConnectionLostError as exc:
+            self.close()
+            if self.has_quit:
+                raise
+            reason = self._refusal or "it closed it when it was given the token"
+            raise ConnectionLostError(
+                f"the agent at {self.host}:{self.port} refused the connection: {reason}",
+                hint="The token has to be what LIBERAQT_TOKEN was when the application started.",
+            ) from exc
+
     def _open(self, deadline: float) -> None:
         """Connect the socket and start reading it.
 
@@ -175,6 +235,7 @@ class Transport:
         self._sock, self._buffer = sock, b""
         self._failure = self._refusal = None
         self.has_quit = False
+        self.lost_during = ""
         self._closed.clear()
         self._reader = threading.Thread(target=self._read_loop, name="liberaqt-reader", daemon=True)
         self._reader.start()
@@ -202,7 +263,7 @@ class Transport:
 
     # ------------------------------------------------------------------ requests
 
-    def call(self, cmd: str, params: dict | None = None, timeout: float = 10.0,
+    def call(self, cmd: str, params: dict[str, Any] | None = None, timeout: float = 10.0,
              selector: Any = None) -> Any:
         """Send a command and block until the response arrives.
 
@@ -221,16 +282,14 @@ class Transport:
         Raises:
             ConnectionLostError: The socket is not open, or dropped before the reply arrived: the
                 application has quit, or crashed.
-            TimeoutError: No reply arrived -- either the AUT's GUI thread is blocked or
-                this process is not reading the socket. See :meth:`_timeout_hint`. ``data`` then
-                has the command under ``"unanswered"``, and it may be carried out yet.
+            LiberaQtTimeoutError: No reply arrived -- either the AUT's GUI thread is blocked or
+                this process is not reading the socket. See ``_timeout_hint()``. ``data`` then has
+                the command under ``"unanswered"``, and it may be carried out yet.
             LiberaQtError: The agent reported an error, translated to the matching subclass.
         """
         if not self.is_connected:
             raise ConnectionLostError(
-                "the application has quit" if self.has_quit else "not connected to an agent",
-                data={"failure": repr(self._failure)} if self._failure else None,
-            )
+                self._absence(), data={"failure": repr(self._failure)} if self._failure else None)
 
         req_id = next(self._ids)
         pending = _Pending()
@@ -254,7 +313,7 @@ class Transport:
         if not pending.event.wait(timeout + 1.0):
             with self._lock:
                 self._pending.pop(req_id, None)
-            raise TimeoutError(
+            raise LiberaQtTimeoutError(
                 f"no response to {cmd} within {timeout:.1f}s",
                 hint=self._timeout_hint(),
                 # Tells it from a timeout that the agent reports, which is an answer.
@@ -267,6 +326,16 @@ class Transport:
         if not response.get("ok", False):
             raise from_agent_error(response.get("error", {}), selector=selector)
         return response.get("result")
+
+    def _absence(self) -> str:
+        """Why nobody is there to be asked."""
+        if self.has_quit:
+            how = "the application has quit"
+        elif self.was_dropped:
+            how = "the application is gone: it has crashed, or something ended it"
+        else:
+            return "not connected to an agent"
+        return f"{how}, during {self.lost_during}" if self.lost_during else how
 
     def _lost(self, cmd: str, failure: BaseException | None) -> LiberaQtError:
         """The error for a request the reader stopped before answering.
@@ -324,31 +393,32 @@ class Transport:
             )
         return "The GUI thread is probably blocked. Check for a modal loop in the AUT."
 
-    def on(self, event_name: str, callback: Callable[[dict], None]) -> None:
+    def on(self, event_name: str, callback: Callable[[dict[str, Any]], None]) -> None:
         """Register a callback for an agent event.
 
         Callbacks run on the reader thread, so they must not block or call back into the driver.
 
         Args:
-            event_name: Event name; see :class:`~liberaqt.protocol.Event`.
+            event_name: Event name; see ``Event``.
             callback: Called with the event's data payload.
         """
         self._listeners.setdefault(event_name, []).append(callback)
 
     # ------------------------------------------------------------------ internals
 
-    def _send(self, message: dict) -> None:
+    def _send(self, message: dict[str, Any]) -> None:
         sock = self._sock
         if sock is None:
             raise ConnectionLostError("socket is closed")
         line = json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n"
         self._record(message, outgoing=True)
         try:
-            sock.sendall(line)
+            with self._sending:
+                sock.sendall(line)
         except OSError as exc:
             raise ConnectionLostError(f"send failed: {exc}") from exc
 
-    def _await_hello(self, timeout: float) -> dict:
+    def _await_hello(self, timeout: float) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.hello:
@@ -364,7 +434,11 @@ class Transport:
                     f"{where} closed the connection before it said hello",
                     hint="The application is probably exiting.")
             time.sleep(0.01)
-        raise ConnectionLostError(
+        raise self._silence(timeout)
+
+    def _silence(self, timeout: float) -> ConnectionLostError:
+        """The error for an agent that is there and does not answer."""
+        return ConnectionLostError(
             f"the agent at {self.host}:{self.port} did not answer within {timeout:.0f}s",
             hint="It answers from the application's event loop, so the application is busy or "
                  "blocked. Give one that is slow to start longer: launch(), attach_child() and "
@@ -393,10 +467,11 @@ class Transport:
                 p.failure = exc
                 p.event.set()
             # An application that is quitting waits for this, to know that it has been heard.
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
 
-    def _dispatch(self, message: dict) -> None:
+    def _dispatch(self, message: dict[str, Any]) -> None:
         self._record(message, outgoing=False)
         msg_type = message.get("type")
         if msg_type == "hello":
@@ -413,7 +488,7 @@ class Transport:
             return
         req_id = message.get("id")
         if req_id is None:
-            if msg_type == "error" and not self.hello:
+            if msg_type == "error":
                 self._refusal = str(message.get("message", ""))
             return
         with self._lock:
@@ -422,13 +497,21 @@ class Transport:
             pending.response = message
             pending.event.set()
 
-    def _record(self, message: dict, outgoing: bool) -> None:
+    def _record(self, message: dict[str, Any], outgoing: bool) -> None:
         # The history is written to liberaqt-trace/ on failure, which CI uploads as an artifact,
         # and --liberaqt-trace prints it. The per-launch token has no place in either: while an
         # application is still running it is a credential for a remote-code-execution surface.
         if "token" in message:
             message = {**message, "token": "<redacted>"}
         message = _elide_large(message)
+        # Nor has a password. Only the agent knows whether a text went into a password field, so it
+        # is left out until the answer says that it did not, and stays out if that is an error.
+        shown = None
+        if outgoing:
+            self._withhold_text(message)
+        else:
+            _withhold_secrets(message)
+            shown = self._restore_text(message)
         entry = {"dir": ">" if outgoing else "<", "t": time.time(), "msg": message}
         self.history.append(entry)
         excess = len(self.history) - self.history_limit
@@ -439,3 +522,24 @@ class Transport:
             del self.history[head:head + excess]
         if self.trace:
             print(f"{entry['dir']} {json.dumps(message)[:400]}")
+            if shown is not None:
+                print(f"  the text of {message['id']} was {json.dumps(shown)[:400]}")
+
+    def _withhold_text(self, request: dict[str, Any]) -> None:
+        """Leave the text that a request writes out of its record, for now."""
+        name = _WRITTEN_TEXT.get(request.get("cmd", ""))
+        params = request.get("params", {})
+        if name and params.get(name) and isinstance(params[name], str):
+            self._withheld[request["id"]] = params, name, params[name]
+            params[name] = WITHHELD
+
+    def _restore_text(self, answer: dict[str, Any]) -> str | None:
+        """Put it back into the record if the answer says that it was no password."""
+        withheld = self._withheld.pop(answer.get("id", 0), None)
+        result = answer.get("result")
+        if (withheld is None or not answer.get("ok")
+                or (isinstance(result, dict) and result.get("secret"))):
+            return None
+        params, name, text = withheld
+        params[name] = text
+        return text

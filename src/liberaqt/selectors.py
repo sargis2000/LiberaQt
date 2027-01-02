@@ -35,6 +35,9 @@ STATE_PSEUDOS = {"visible", "enabled", "checked", "focused", "first", "last"}
 # be able to spell it. The lookahead keeps ``QPushButton:visible`` splitting at the pseudo-class.
 _IDENT = re.compile(r"[A-Za-z_](?:[A-Za-z0-9_\.]|::(?=[A-Za-z_]))*|\*")
 
+#: What a '#' is followed by, up to where the step ends or goes on.
+_NAME = re.compile(r"[^\s#\[:>)]*")
+
 
 @dataclass
 class Attr:
@@ -51,7 +54,7 @@ class Attr:
     op: str
     value: str
 
-    def to_json(self) -> dict:
+    def to_json(self) -> dict[str, Any]:
         """Convert to the protocol's wire form.
 
         Returns:
@@ -88,7 +91,7 @@ class Step:
     direct_child: bool = False        # this step must be a direct child of the previous one
     has_not: Selector | None = None
 
-    def to_json(self) -> dict:
+    def to_json(self) -> dict[str, Any]:
         """Convert to the protocol's wire form.
 
         Only fields that are set are emitted, keeping the wire form readable in a trace.
@@ -133,7 +136,7 @@ class Selector:
     steps: list[Step] = field(default_factory=list)
     source: str = ""
 
-    def to_json(self) -> dict:
+    def to_json(self) -> dict[str, Any]:
         """Convert to the protocol's wire form.
 
         Returns:
@@ -142,7 +145,7 @@ class Selector:
         return {"steps": [s.to_json() for s in self.steps], "source": self.source}
 
     def __str__(self) -> str:
-        return self.source or repr(self.to_json())
+        return self.source or " ".join(render(step) for step in self.steps)
 
 
 class _Parser:
@@ -172,6 +175,15 @@ class _Parser:
             raise self.error("expected an identifier")
         self.pos = m.end()
         return m.group(0)
+
+    def object_name(self) -> str:
+        name = _NAME.match(self.text, self.pos)
+        written = name.group() if name else ""
+        if written and not _IDENT.fullmatch(written):
+            # Applications name objects "error-message" or "2nd", which no selector can spell.
+            raise self.error("'#' takes a name of letters, digits and '_'; write "
+                             f"[objectName='{written}'] for this one")
+        return self.ident()
 
     def quoted_or_bare(self) -> str:
         ch = self.peek()
@@ -261,7 +273,7 @@ class _Parser:
             ch = self.peek()
             if ch == "#":
                 self.pos += 1
-                st.object_name = self.ident()
+                st.object_name = self.object_name()
             elif ch == "[":
                 self.pos += 1
                 st.attrs.append(self.attr())
@@ -322,7 +334,17 @@ def parse(text: str) -> Selector:
 def from_kwargs(**kwargs: Any) -> Selector:
     """Build a single-step selector from keyword arguments.
 
-    ``type`` and ``objectName`` are structural; everything else becomes an exact attribute match.
+    ``type`` and ``objectName`` are structural, ``visible=True`` and its like are the
+    pseudo-classes of that name, and everything else becomes an exact attribute match.
+
+    Args:
+        **kwargs: The fields.
+
+    Returns:
+        The selector.
+
+    Raises:
+        InvalidSelectorError: There is nothing to look for, or a value nothing can be compared with.
     """
     st = Step()
     st.type = kwargs.pop("type", None)
@@ -334,15 +356,21 @@ def from_kwargs(**kwargs: Any) -> Selector:
         except (TypeError, ValueError):
             raise InvalidSelectorError(f"index= takes a number, not {index!r}") from None
     for key, value in kwargs.items():
-        if isinstance(value, bool) and key in STATE_PSEUDOS:
-            if value:
+        if key in STATE_PSEUDOS and value is True:
+            if key in ("first", "last"):
+                st.index = 0 if key == "first" else -1
+            else:
                 st.states.append(key)
-            continue
-        st.attrs.append(Attr(key, "=", str(value)))
+        elif value is None or (key in ("first", "last", "focused") and value is False):
+            raise InvalidSelectorError(f"{key}={value} says nothing to look for")
+        else:
+            # As Qt writes them: a property that is on reads "true".
+            st.attrs.append(Attr(key, "=", str(value).lower() if isinstance(value, bool)
+                                 else str(value)))
     if st.type is None and st.object_name is None and not st.attrs and not st.states:
         raise InvalidSelectorError("empty selector: pass type=, objectName= or a property")
     sel = Selector(steps=[st])
-    sel.source = _render(st)
+    sel.source = render(st)
     return sel
 
 
@@ -375,7 +403,15 @@ def coerce(selector: Any = None, /, **kwargs: Any) -> Selector:
     raise InvalidSelectorError(f"cannot interpret {selector!r} as a selector")
 
 
-def _render(st: Step) -> str:
+def render(st: Step) -> str:
+    """Write one step the way it is written in a selector.
+
+    Args:
+        st: The step.
+
+    Returns:
+        Its text. ``has_not``, which no selector can spell, reads as the filter that it is.
+    """
     out = st.type or ""
     if st.exact_type:
         out += "!"
@@ -385,8 +421,14 @@ def _render(st: Step) -> str:
         out += f"[{a.key}{a.op}{a.value!r}]"
     for s in st.states:
         out += f":{s}"
+    if st.has is not None:
+        out += f":has({st.has})"
+    if st.parent is not None:
+        out += f":parent({st.parent})"
     if st.index is not None:
         out += f":nth({st.index})"
+    if st.has_not is not None:
+        out += f".filter(has_not={str(st.has_not)!r})"
     return out or "*"
 
 

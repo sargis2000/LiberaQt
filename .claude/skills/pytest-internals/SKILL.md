@@ -119,10 +119,10 @@ Each of these cost a real bug, and the plugin's own are pinned by `tests/unit/te
   failure saved no picture of Assistant, and with a dialog open only the dialog was saved. A lone
   window is `<name>.png`, several are `<name>.window1.png`, ...; a window the agent refuses (a Qt
   Quick one) gets a warning naming it, and the others are still saved.
-- **Trace file names come from the scrubbed node id**, capped at 150 characters by keeping its
-  *end* behind a hash of the whole id (keeping the start once cut the test name itself off). The bare test name
-  collided across files. On Windows a `:` in a parametrize id wrote both files into NTFS alternate
-  data streams of a zero-byte file, invisible to everything.
+- **Trace file names come from the scrubbed node id**, capped at 150 characters by keeping its *end*
+  behind a hash of the whole id (keeping the start once cut the test name itself off). The bare test
+  name collided across files. On Windows a `:` in a parametrize id wrote both files into NTFS
+  alternate data streams of a zero-byte file, invisible to everything.
 - **A launched application settles before a test gets it.** `_launch` waits up to
   `STARTUP_SETTLE` (60 s) for idle and hands over a still-busy one anyway. The agent answers as
   soon as `QGuiApplication` exists; Libero then blocks its GUI thread for over ten seconds, and
@@ -137,8 +137,13 @@ Each of these cost a real bug, and the plugin's own are pinned by `tests/unit/te
   thread for minutes. `test_libero_tooling.py` restores them for the inner run.
 - **The auth token is redacted in `Transport._record`**, because the history is what lands in
   `liberaqt-trace/`, and CI uploads that folder. It redacts a *copy*. The wire bytes are serialised
-  before `_record` runs, but mutating the caller's dict would still be a trap.
-
+  before `_record` runs, but mutating the caller's dict would still be a trap. What was typed or
+  filled into a password field is withheld there too, and what an assertion says of one.
+- **What a shared application keeps from one test to the next is dealt with in
+  `pytest_runtest_teardown`**, before any fixture ends. Keys and buttons that a failed test held down
+  are let go of: the next test typed with Ctrl down. And when the application went during a test, its
+  id is noted (`Transport.lost_during`), since that test may well pass, and the next one, which is
+  told that there is no application any more, has nothing to do with it.
 - **A failing test shows its own lines, not this package's** (`_hide_own_frames`). A click on a
   button that is not there printed the source of six functions here before the reason. Every module
   gets a `__tracebackhide__` that hides it for a `LiberaQtError` or an `AssertionError`; any other

@@ -80,16 +80,11 @@ with a second read or `expect`.
 - A search inside a window never matches the window itself.
 - In a QML scene, mouse input and `highlight()` raise `UnsupportedOperationError`, `geometry` is
   `()`, and the object count depends on the window size. Never report a QML object count as
-  stable. An agent from 0.1.0-dev.6 or older matches a Qt Quick Controls item several times
-  over, as the same object each time: when an ambiguous selector lists one object again and
-  again, say that the agent needs `liberaqt agents update` rather than calling it ambiguous.
+  stable.
 - A Qt Quick scene inside a `QQuickWidget` is not in the tree: `QQuickWidget QQuickItem` matches
   nothing. Report the `QQuickWidget` itself, whose screenshot shows the scene, and say the items
   inside cannot be reached yet rather than that they do not exist.
-- A regex in a selector is written as is, `[text~='^\w+$']`; the doubled form `^\\w+$` also
-  works, on older library versions too.
-- `filter(has_not=...)` needs a current agent; with an old one the client raises
-  `UnsupportedOperationError` rather than ignore it.
+- A regex in a selector is written as is, in a raw string: `r"QLabel[text~='^\w+$']"`.
 - A window's raw title keeps Qt's `[*]` "modified" placeholder when the application uses one
   (`Qt Linguist[*]`), and `title=` matches exactly. Report titles as `win.title` prints them.
 - A message box is often titled after the application, not its subject: find it by

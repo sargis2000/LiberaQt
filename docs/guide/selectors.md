@@ -47,25 +47,28 @@ expression that does not. Neither is waited for.
 
 A value may be quoted with `'` or `"`. Inside the quotes, `\'`, `\"` and `\\` are escapes,
 so `[text='It\'s']` matches `It's`; every other backslash is kept as written, so a regular
-expression needs nothing special:
+expression needs nothing special. Write the selector as a raw string, or Python takes the
+backslashes first:
 
 ```python
 win.locator(r"QLabel[text~='^\w+$']")            # the agent receives ^\w+$
-win.locator(r"QLabel[text~='^\\w+$']")           # the same; this form also works on old builds
 ```
-
-Releases up to 0.1.0-dev.4 dropped every backslash, so `\w` arrived as `w` and silently matched
-nothing; the doubled form is the one that works on both.
 
 ### What `[key=...]` reads
 
-`text` is the object's display text: the first non-empty of `text`, `title`, `windowTitle`,
-`plainText`, `currentText`, `displayText` and `placeholderText`, with `&` mnemonics removed and
-whitespace collapsed. `objectName` is the object name. **Every other key is read as a Qt
-property** with `QObject::property()`, so `[toolTip*='Save']`, `[accessibleName='Volume']` and
-`[checkable=true]` all work, and a key that is not a property -- a typo, or a name such as `role`
--- matches nothing rather than raising, and everything with `!=`. `loc.properties()` lists the real
-names.
+`text` is what the object says, as `loc.text` reads it:
+
+- of a field, what it holds, and nothing when it is empty. The hint in an empty field is
+  `placeholderText`;
+- of anything else, the first non-empty of `text`, `title`, `windowTitle`, `plainText`,
+  `currentText` and `displayText`, as it reads on the screen: without the `&` that marks a
+  shortcut, and with white space collapsed.
+
+`objectName` is the object name, and `visible` and `checked` are the same as `:visible` and
+`:checked`. **Every other key is read as a Qt property** with `QObject::property()`, so
+`[toolTip*='Save']`, `[accessibleName='Volume']` and `[checkable=true]` all work, and a key that is
+not a property -- a typo, or a name such as `role` -- matches nothing rather than raising, and
+everything with `!=`. `loc.properties()` lists the real names.
 
 ## Four rules that trip people up
 
@@ -109,11 +112,14 @@ name.
 
 ### An objectName is not necessarily an identifier
 
-Applications ship names with spaces and slashes, which cannot follow a `#`. Use the attribute form:
+Applications ship names with spaces, slashes and hyphens, which cannot follow a `#`. Use the
+attribute form:
 
 ```python
 win.locator("FormWidget[objectName='comment/context view']")
 ```
+
+`#error-message` raises `InvalidSelectorError`, and the message has the form to write instead.
 
 ## Filters versus navigation
 
@@ -129,7 +135,7 @@ win.locator("QListView:has(QLabel[text='Inbox'])")  # a list view, not a label
 **`parent()` and `ancestor()` navigate upwards** — they return a different object:
 
 ```python
-row.parent()                       # one level up
+button.parent()                    # one level up
 view.ancestor("QDockWidget")       # climbs until something matches
 ```
 
@@ -152,8 +158,9 @@ dock.locator("QPushButton")        # buttons inside that one dock
 ```
 
 Chaining off a **narrowed** locator (`.first`, `.last`, `.nth(i)`, or an element of `.all()`)
-scopes the search to the object it found. Chaining off a locator that has not been narrowed
-appends a step to the selector instead.
+scopes the search to the object it found, and so does every step after that. A window, a row and a
+cell are narrowed by nature. Chaining off a locator that has not been narrowed appends a step to the
+selector instead.
 
 ## Choosing among matches
 
@@ -166,7 +173,8 @@ win.locator("QPushButton").all()       # eager: one locator per match
 
 Locators are strict by default: resolving one that matches several objects raises
 `AmbiguousSelectorError` rather than silently picking the first. Narrowing turns strictness off,
-because the ambiguity is now intended.
+because the ambiguity is now intended. [Rows and cells](actions.md#item-views-tables-and-trees) are
+as strict, and are narrowed in the same way.
 
 ## Filtering without a round trip
 
@@ -183,12 +191,6 @@ beyond the search that was already going to happen. `has_text` means *contains*.
 ```python
 panels = win.locator("QFrame").filter(has_not="QLabel")
 ```
-
-!!! note "Needs an agent newer than 0.1.0-dev.4"
-    Older agents skipped `has_not` and matched everything. The agent now says which selector
-    features it evaluates, and the client refuses `has_not` with `UnsupportedOperationError` on
-    one that does not list it, rather than return a wrong answer. Update the agent with
-    `liberaqt agents update`.
 
 ## Finding selectors for a real application
 

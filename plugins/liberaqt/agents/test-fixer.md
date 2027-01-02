@@ -44,19 +44,19 @@ is not the test.
 | **The test** | wrong window, a selector that matches several objects or none, a missing wait, state left by an earlier test, `fill()` where typing was needed | fix the test (step 4) |
 | **The application changed** | an upgrade renamed an object, moved an entry, reworded a caption, and the old behaviour is gone | update the selector or the object map; if the *behaviour* changed, ask whether that is intended before changing the expectation |
 | **The application is wrong** | the scenario is right and the application does something else | **stop**. Report it as a possible bug, with the trace and the steps |
-| **A LiberaQT limitation** | `UnsupportedOperationError`, a click at a QML item, a window in the background, an ambiguous match listing one object several times (an agent from 0.1.0-dev.6 or older) | use the workaround in `references/limitations.md`, with a comment; report it |
+| **A LiberaQT limitation** | `UnsupportedOperationError`, a click at a QML item, a picture of an application in the background | use the workaround in `references/limitations.md`, with a comment; report it |
 
 ## 4. Make the smallest fix that is right
 
 - **Selector**: replace it with one the engine reports as unique, preferring `objectName`. Put it
   in the object map if the project has one. Use `.first`/`.nth()` only when order really means
   something, with a comment.
-- **Timing**: wait for the specific thing (`expect(...)`, `wait_for_window`,
-  `row(..., timeout=)`, `wait_until`). Give a slow step its own `timeout=`.
+- **Timing**: wait for the specific thing (`expect(...)`, `wait_for_window`, `wait_until`). Give a
+  slow step its own `timeout=`.
 - **State**: make the earlier test clean up in `finally`, or make this one establish its own
   starting state. Do not reorder tests to hide it.
-- **Input**: `type()` where the behaviour depends on key events, `click()` before typing into a
-  field, Escape to dismiss a completer popup.
+- **Input**: `type()` where the behaviour depends on key events, on the field itself rather than
+  through `win.keyboard`, and Escape to dismiss a completer popup.
 
 Never make a test pass by weakening its assertion, widening a selector until it matches
 something, raising the global timeout, adding a sleep, switching to synthetic input for the main

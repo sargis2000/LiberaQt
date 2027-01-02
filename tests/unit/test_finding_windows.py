@@ -8,8 +8,10 @@ in ``IndexError: list index out of range``, without waiting and without a word o
 import pytest
 
 from liberaqt.application import Application
+from liberaqt.errors import AmbiguousSelectorError, InvalidArgumentError
 from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.waits import TimeoutPolicy
+from liberaqt.window import Window
 
 
 class Desktop:
@@ -25,9 +27,10 @@ class Desktop:
         self.transport = self
         self.looks = 0
         self._titles, self._open = titles, open_at_first
+        self.listeners = []
 
     def on(self, event, handler):
-        pass
+        self.listeners.append(event)
 
     def call(self, cmd, params=None, **kw):
         assert cmd == "window.list"
@@ -63,3 +66,55 @@ def test_what_there_is_instead_is_said(which, message):
 def test_an_application_without_a_window_says_so():
     with pytest.raises(LiberaQtTimeoutError, match="no window; there is: none"):
         Desktop().app().window(timeout=0)
+
+
+def test_one_of_several_windows_with_a_title_has_to_be_named():
+    """The first in the list was taken, and the list was in no order that anybody knew."""
+    app = Desktop("Editor", "Untitled", "Untitled", open_at_first=3).app()
+    with pytest.raises(LiberaQtTimeoutError, match="2 windows have the title 'Untitled'") as raised:
+        app.window("Untitled")
+    assert isinstance(raised.value.__cause__, AmbiguousSelectorError)
+    assert "Give the index" in str(raised.value)
+    assert app.window("Untitled", index=0).resolve() == "w1"
+    assert app.window("Untitled", index=-1).resolve() == "w2"
+    assert app.window().resolve() == "w0", "the oldest, without a title"
+
+
+def test_a_window_that_is_waited_for_has_a_title():
+    """``wait_for_window()`` returned the window that was there before the click."""
+    app = Desktop("Editor", "Preferences").app()
+    with pytest.raises(TypeError):
+        app.wait_for_window()
+    with pytest.raises(TypeError, match="takes a title, not None"):
+        app.wait_for_window(None)
+    assert app.wait_for_window("Preferences").resolve() == "w1"
+
+
+def test_a_window_is_equal_to_itself_however_it_was_found():
+    """``dialog not in app.windows`` held while the dialog was open, as every look made new ones."""
+    desktop = Desktop("Editor", "Preferences", open_at_first=2)
+    app = desktop.app()
+    dialog = app.window("Preferences")
+    assert dialog in app.windows and len({dialog, *app.windows}) == 2
+    assert dialog != app.window("Editor")
+    assert Window(Desktop(), "w1") not in app.windows, "another application's"
+    desktop._titles = ("Editor",)
+    assert dialog not in app.windows
+
+
+def test_an_event_that_there_is_none_of_is_refused():
+    """The callback was never called, which looks like an event that did not happen."""
+    desktop = Desktop()
+    app = desktop.app()
+    before = len(desktop.listeners)
+    with pytest.raises(InvalidArgumentError, match="no event 'window.open'; there are 'app.about"):
+        app.on("window.open", print)
+    app.on("window.opened", print)
+    assert desktop.listeners[before:] == ["window.opened"]
+
+
+def test_arguments_that_name_no_window_are_refused():
+    app = Desktop("Editor", open_at_first=1).app()
+    for which in ({"title": 9}, {"index": "0"}):
+        with pytest.raises(TypeError):
+            app.window(**which)

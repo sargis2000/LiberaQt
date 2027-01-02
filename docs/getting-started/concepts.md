@@ -6,7 +6,7 @@ expected behaviour.
 ## 1. The agent runs inside your application
 
 ```
-pytest / script (Python) ──JSON over TCP──► liberaqt agent (C++ Qt plugin) ──► QObject tree
+your test (Python) ──JSON over TCP──► agent (C++ Qt plugin) ──► QObject tree
 ```
 
 The agent is a Qt **generic plugin**. When `QGuiApplication` is constructed, Qt instantiates every
@@ -71,9 +71,9 @@ dock = win.locator("QDockWidget").first
 dock.locator("QPushButton").click()    # "a button inside that one dock"
 ```
 
-!!! warning "Chaining off a narrowed locator scopes to it"
-    `win.locator("X").first.locator("Y")` means *Y inside that one X*. This was once not true,
-    and the silent widening it caused is now pinned by a test.
+!!! note "Chaining off a narrowed locator scopes to it"
+    `win.locator("X").first.locator("Y")` means *Y inside that one X*, and every step further down
+    stays inside it as well.
 
 ## 3. Every action auto-waits
 
@@ -98,8 +98,7 @@ error rather than a silent pick of the first. Choose deliberately with `.first`,
     `__cause__`. So assert on the cause:
 
     ```python
-    from liberaqt import LiberaQtTimeoutError          # (not liberaqt.errors)
-    from liberaqt.errors import ObjectNotFoundError
+    from liberaqt import LiberaQtTimeoutError, ObjectNotFoundError
 
     def root_cause(exc):
         while exc.__cause__ is not None:
@@ -145,12 +144,12 @@ Three things that are easy to rediscover the hard way:
 
 ## 5. Ask the agent what it can do
 
-The client knows more command names than an agent registers, and an older agent registers fewer
-still. Rather than trusting documentation, ask:
+An agent of another release may know fewer commands than the client does. Rather than trusting
+documentation, ask:
 
 ```python
 app.capabilities            # {'commands': [...], 'quick': False, 'abi': 64, ...}
-app.supports("quick.evaluate")
+app.supports("input.drag")
 app.agent_version
 ```
 

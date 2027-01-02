@@ -163,35 +163,30 @@ To look before you write the path, ask the menu: `win.menu("View").entries()`.
 
 ```python
 def test_type_into_the_index_filter(win):
-    # The Index dock is tabified with Contents and Search. A widget in a dock whose tab is not
-    # current has no on-screen position, so it is not actionable. Bring it to the front first.
-    for bar in win.locator("QTabBar").all():   # (1)!
-        if bar.is_visible:
-            bar.select_tab(text="Index")
-            break
+    # The Index dock shares its place with Contents and Search. What is behind another tab does
+    # not show, so nobody can use it. Bring it to the front first.
+    win.locator("QTabBar:visible").select_tab(text="Index")   # (1)!
 
-    field = win.locator("QDockWidget#IndexWindow").first.locator("QLineEdit").first
-    field.click()                              # (2)!
-    field.type("signal")
-    assert "signal" in field.text
+    field = win.locator("IndexWindow QLineEdit")              # (2)!
+    field.type("signal")                                      # (3)!
+    expect(field).to_have_text("signal")
 ```
 
-1. Not `.first` — Assistant has two `QTabBar`s and the first one is **hidden**. Iterating for a
-   visible one is the pattern that survives contact with real applications.
-2. Clicking first is not ceremony. A press activates an inactive window, and
-   `QApplication::focusWidget()` is null while the application is not in the foreground — so
-   typing without clicking lands nowhere.
-
-Note `.first.locator(...)` scopes the inner search to that one dock, rather than searching the
-whole window again.
+1. Assistant has two tab bars, and one of them is **hidden**. Without `:visible` the selector
+   matches both, and one that matches several objects is refused rather than guessed at.
+2. As `inspect` printed it in step 1: the line edit somewhere inside the Index dock.
+3. The field is given the focus first, and its window is made the active one, so no click is needed.
 
 ## Step 6 — assert like a user
 
 ```python
 expect(win.locator("CentralWidget")).to_be_visible()
-expect(win.locator("QDockWidget#ContentWindow")).to_be_visible()
+expect(win.locator("QDockWidget#ContentWindow")).to_exist()    # (1)!
 expect(win.locator("QToolButton[text='Next']")).to_exist()
 ```
+
+1. Not `to_be_visible()`: this dock lies behind the one that step 5 brought to the front, and what
+   is behind another tab does not show. It is there all the same.
 
 `expect` **retries** until the condition holds or the timeout expires. A plain `assert` reads the
 value once, which in a GUI is a race you will eventually lose.

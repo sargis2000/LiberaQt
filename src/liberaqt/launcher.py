@@ -3,9 +3,9 @@
 """Start the AUT with the agent injected, and wait for it to call home.
 
 Primary injection path is the Qt generic-plugin mechanism (see docs/INJECTION.md), which needs no
-source changes, no ptrace and no elevated privileges -- only a handful of environment variables,
-set by :func:`build_environment`. It is also the *only* mode implemented: the LD_PRELOAD and
-Windows DLL-injection fallbacks that INJECTION.md describes have a README each and no source.
+source changes, no ptrace and no elevated privileges -- only a handful of environment variables, set
+by ``build_environment()``. It is also the *only* mode implemented: the LD_PRELOAD and Windows
+DLL-injection fallbacks that INJECTION.md describes have a README each and no source.
 """
 
 from __future__ import annotations
@@ -20,7 +20,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+import warnings
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -200,7 +201,7 @@ class LaunchedProcess:
         log_lines: Captured stdout and stderr, trimmed as it grows.
     """
 
-    def __init__(self, popen: subprocess.Popen, port: int, token: str,
+    def __init__(self, popen: subprocess.Popen[str], port: int, token: str,
                  log_lines: list[str], port_dir: Path, agent_pid: int | None = None,
                  reader: threading.Thread | None = None):
         self.popen = popen
@@ -211,7 +212,7 @@ class LaunchedProcess:
         #: Process the agent we connected to actually runs in. Usually the process we spawned,
         #: but not necessarily: a script may have started it, and an application is free to
         #: re-exec itself on startup.
-        self.agent_pid = agent_pid if agent_pid is not None else popen.pid
+        self.agent_pid: int = agent_pid if agent_pid is not None else popen.pid
         self._agent_started = started_at(self.agent_pid) if self.agent_pid != popen.pid else None
         self._reader = reader       # the thread that collects log_lines
 
@@ -331,7 +332,7 @@ class LaunchedProcess:
         Ending the script would leave it running, with nobody left to close it.
 
         Args:
-            how: The signal to send first. :data:`KILL` follows when it is not enough.
+            how: The signal to send first. ``KILL`` follows when it is not enough.
             timeout: Seconds to wait after each.
         """
         if self._agent_started is None:
@@ -407,9 +408,9 @@ def sibling_plugin_dirs(agent: agent_registry.AgentBuild) -> list[str]:
 
     Pointer size alone does not settle it either, which cost a second round of the same bug: a
     64-bit MinGW plugin and a 64-bit MSVC plugin are equally unloadable in each other's process.
-    Each build therefore advertises a key naming its Qt version, pointer size *and* compiler --
-    see :func:`~liberaqt.agent_registry.plugin_key_for` -- and :func:`generic_plugin_specs` names
-    every installed one, so each process can ask for the plugin it is able to load.
+    Each build therefore advertises a key naming its Qt version, pointer size *and* compiler -- see
+    ``plugin_key_for()`` -- and ``generic_plugin_specs()`` names every installed one, so each
+    process can ask for the plugin it is able to load.
 
     Args:
         agent: The agent chosen for the process being launched, which the caller lists first.
@@ -426,8 +427,7 @@ def sibling_plugin_dirs(agent: agent_registry.AgentBuild) -> list[str]:
 
 
 def build_environment(agent: agent_registry.AgentBuild, token: str, port_dir: Path,
-                      base_env: dict[str, str] | None = None,
-                      record: bool = False) -> dict[str, str]:
+                      base_env: dict[str, str] | None = None) -> dict[str, str]:
     """Build the child environment that makes Qt load the agent.
 
     The whole injection mechanism is these few variables: Qt instantiates every plugin named in
@@ -440,7 +440,6 @@ def build_environment(agent: agent_registry.AgentBuild, token: str, port_dir: Pa
         token: Per-launch secret the agent will require from clients.
         port_dir: Directory each agent writes its ``<pid>.port`` into.
         base_env: Environment to extend. Defaults to the current one.
-        record: Whether to start the agent in recorder mode.
 
     Returns:
         The environment for the child process.
@@ -469,8 +468,6 @@ def build_environment(agent: agent_registry.AgentBuild, token: str, port_dir: Pa
     # A directory rather than a file: children inherit this environment and publish their own
     # <pid>.port inside it, instead of overwriting a single shared path. See Agent::publishPort.
     env["LIBERAQT_PORT_DIR"] = str(port_dir)
-    if record:
-        env["LIBERAQT_RECORD"] = "1"
 
     # The same UI whatever the screen is set to. Whoever wants the size a user sees sets it to 1.
     env.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
@@ -493,10 +490,29 @@ def overlay_environment(env: dict[str, str] | None) -> dict[str, str] | None:
     """
     return {**os.environ, **env} if env else None
 
-def launch(executable: str, args: list[str] | None = None, cwd: str | None = None,
-           env: dict[str, str] | None = None, qt: str | None = None,
-           timeout: float = STARTUP_TIMEOUT, headless: bool = False,
-           record: bool = False) -> LaunchedProcess:
+
+def _note_another_release(agent: agent_registry.AgentBuild) -> None:
+    """Warn of an agent that came with another release than this client.
+
+    Upgrading the package leaves the agents as they are, and the two are only tested together. Only
+    ``liberaqt doctor`` said so, and whoever upgrades runs the tests first: some then fail for
+    reasons that have nothing to do with the application.
+    """
+    from . import __version__, agent_install  # not at the top: the package is being imported there
+
+    release = agent_install.release_tag(__version__)
+    if agent_install.from_another_release(agent, release):
+        warnings.warn(
+            f"the agent {agent} came with {agent.revision}, and this client with {release}. They "
+            f"are only tested together: run `liberaqt agents update`",
+            stacklevel=4)   # where LiberaQt.launch() was called
+
+
+def launch(executable: str | os.PathLike[str],
+           args: Sequence[str | os.PathLike[str]] | None = None, *,
+           cwd: str | os.PathLike[str] | None = None, env: dict[str, str] | None = None,
+           qt: str | None = None, timeout: float = STARTUP_TIMEOUT,
+           headless: bool = False) -> LaunchedProcess:
     """Start an application with the agent injected and wait for it to report its port.
 
     Args:
@@ -507,7 +523,6 @@ def launch(executable: str, args: list[str] | None = None, cwd: str | None = Non
         qt: Force a Qt version instead of detecting it from the binary.
         timeout: Seconds to wait for the agent to report its port.
         headless: Use the offscreen QPA platform. Linux only.
-        record: Start the agent in recorder mode.
 
     Returns:
         The running process, with the port and token needed to connect.
@@ -516,20 +531,28 @@ def launch(executable: str, args: list[str] | None = None, cwd: str | None = Non
         LaunchError: The executable is missing, exited before the agent connected, the agent
             never reported a port, or headless was requested off Linux.
         AgentMismatchError: No installed agent matches the application's Qt build.
+        TypeError: ``args`` is one text or has something else than texts and paths in it, or ``qt``
+            is a number.
     """
+    if isinstance(args, (str, os.PathLike)):
+        raise TypeError(f"args is a list, with one entry for each argument: [{str(args)!r}]")
+    for given in args or ():
+        if not isinstance(given, (str, os.PathLike)):
+            raise TypeError(f"an argument in args is a text, not {given!r}")
     if qt is not None and not isinstance(qt, str):
         raise TypeError(f"qt takes the version as text, such as '6.10', which as a number is 6.1; "
                         f"this is {qt!r}")
     if headless and not sys.platform.startswith("linux"):
         raise LaunchError("headless mode is only supported on Linux (offscreen QPA)")
     base_env = overlay_environment(env)
-    exe = _find_program(executable, base_env or os.environ)
+    exe = _find_program(os.fspath(executable), base_env or os.environ)
 
     agent = agent_registry.resolve(str(exe), qt=qt, env=base_env)
+    _note_another_release(agent)
     token = secrets.token_hex(16)
     port_dir = Path(tempfile.mkdtemp(prefix="liberaqt-"))
 
-    child_env = build_environment(agent, token, port_dir, base_env, record=record)
+    child_env = build_environment(agent, token, port_dir, base_env)
     qt_lib = agent_registry.qt_library_dir(str(exe), base_env)
     if qt_lib is not None:
         # The agent's own Qt dependencies (QtWidgets, QtQuick) resolve against the application's
@@ -594,7 +617,7 @@ def _choose_platform(env: dict[str, str], qt: str, headless: bool) -> None:
         env.setdefault("QT_QUICK_BACKEND", "software")
 
 
-def _end_launch(popen: subprocess.Popen, token: str) -> None:
+def _end_launch(popen: subprocess.Popen[str], token: str) -> None:
     """End everything a failed launch has started.
 
     Behind a script that is the application too, and nobody would be left to close it.
@@ -621,7 +644,7 @@ def _end_launch(popen: subprocess.Popen, token: str) -> None:
         pass
 
 
-def _hands_over(popen: subprocess.Popen, exe: Path, token: str) -> bool:
+def _hands_over(popen: subprocess.Popen[str], exe: Path, token: str) -> bool:
     """Whether what was launched has ended and left the application running, as ``app &`` does.
 
     Args:
@@ -675,7 +698,7 @@ def _find_program(executable: str, env: Mapping[str, str]) -> Path:
     return path
 
 
-def _pump(popen: subprocess.Popen, sink: list[str]) -> None:
+def _pump(popen: subprocess.Popen[str], sink: list[str]) -> None:
     if popen.stdout is None:
         return
     try:
@@ -695,7 +718,7 @@ def _pump(popen: subprocess.Popen, sink: list[str]) -> None:
             pass
 
 
-def _await_port(popen: subprocess.Popen, exe: Path, token: str, port_dir: Path, timeout: float,
+def _await_port(popen: subprocess.Popen[str], exe: Path, token: str, port_dir: Path, timeout: float,
                 log_lines: list[str], reader: threading.Thread) -> AgentEndpoint | None:
     """Wait until an agent reports its port.
 
@@ -731,7 +754,7 @@ def _ended_first(how: str, log_lines: list[str], reader: threading.Thread | None
     """The error for an application that ended before its agent could be used.
 
     Args:
-        how: What became of it, as :func:`_describe_exit` puts it.
+        how: What became of it, as ``_describe_exit()`` puts it.
         log_lines: Its output.
         reader: The thread that collects it.
 
@@ -744,8 +767,9 @@ def _ended_first(how: str, log_lines: list[str], reader: threading.Thread | None
                        hint=_exit_hint(log_lines), data={"log": log_lines[-40:]})
 
 
-def _no_answer(popen: subprocess.Popen, exe: Path, token: str, agent: agent_registry.AgentBuild,
-               env: Mapping[str, str], timeout: float, log_lines: list[str]) -> LaunchError:
+def _no_answer(popen: subprocess.Popen[str], exe: Path, token: str,
+               agent: agent_registry.AgentBuild, env: Mapping[str, str], timeout: float,
+               log_lines: list[str]) -> LaunchError:
     """The error for an application that runs without an agent reporting from it.
 
     Args:

@@ -70,17 +70,58 @@ rewriting it.
   conformance suite; earlier revisions of this file asked for both.
 * Guard Qt 5/6 differences in `compat.h`, never inline `#if QT_VERSION` in feature code.
 
+## Branches
+
+| Branch | What it holds |
+| --- | --- |
+| `main` | the last final version. It is what visitors of the repository read and what Claude Code's `/plugin marketplace add` fetches, so nothing is there that `pip install liberaqt` does not give |
+| `dev` | the work on the next version. Pull requests go here, and development versions are tagged here |
+
+A correction that cannot wait for the next version starts from `main`, is released from there as
+`v0.2.1`, and is merged into `dev` after that, or the next version would bring the mistake back.
+Neither branch is ever rewritten by a forced push: a version that is out was built from its commits.
+
+## Before a pull request
+
+```bash
+ruff check .github src tests
+mypy
+pytest tests/unit
+```
+
+CI runs the same three. What a user will notice belongs in `docs/CHANGELOG.md`, under the version
+that is not released yet.
+
 ## Releasing
 
-Push a `v*` tag on `main`. The package takes its version from the tag (`v0.1.0-dev.8` is
-`0.1.0.dev8` on PyPI), so there is no number to change first, except the pins in
-`docs/guide/ci.md`, `docs/getting-started/install.md` and the plugin's `setup` skill. CI does the
-rest, and a failure at any step stops the ones after it:
+A release is a tag, and the package takes its version from it. There are two kinds. A final version
+is tagged on `main`, a development version on `dev`:
+
+| Tag | On PyPI | Who gets it |
+| --- | --- | --- |
+| `v0.2.0` | `0.2.0` | everybody: `pip install`, the newest release on GitHub, the published documentation |
+| `v0.2.0-rc.1`, `v0.2.0-dev.1` | `0.2.0rc1`, `0.2.0.dev1` | only who asks for it, by its number or with `--pre`. GitHub marks it as a pre-release, and the published documentation stays |
+
+Each client downloads the agents of its own release, so a development version changes nothing for
+the others.
+
+Before the tag of a final version:
+
+1. give its section in `docs/CHANGELOG.md` the version and the day: `## 0.2.0 (2027-03-01)`;
+2. write the version wherever a page pins it: `docs/guide/ci.md`, `docs/getting-started/install.md`
+   and the plugin's `setup` skill. The agent has it too, in `agent/CMakeLists.txt`;
+3. run `python .github/scripts/release_notes.py v0.2.0`. It prints the text of the release, and
+   refuses while one of these is missing. CI asks the same before it builds anything;
+4. commit that on `dev` and bring `main` to it: `git switch main`, then `git merge --ff-only dev`.
+   What is released is then what was tested, to the commit. Where git refuses, `main` has a
+   correction that `dev` lacks: merge `main` into `dev` first.
+
+Then push `main` and the tag. CI does the rest, and a failure at any step stops the ones after it:
 
 1. it runs the unit tests, builds and checks the package, and builds and smoke-tests every agent;
 2. it attaches the agents to the GitHub release;
-3. it starts `release.yml`, which uploads the package to PyPI, and `docs.yml`, which publishes the
-   documentation.
+3. it starts `release.yml`, which uploads the package to PyPI, and for a final version `docs.yml`,
+   which publishes the documentation.
 
 **PyPI takes each version once.** While a tag's CI has failed, nothing was uploaded and the tag can
 be moved to the fix. After the upload it cannot: release the next number instead. If only the
@@ -98,8 +139,8 @@ mkdocs build --strict # fails on a broken reference or an undocumented parameter
 ```
 
 The site at <https://sargis2000.github.io/LiberaQt/> is published by `.github/workflows/docs.yml`.
-Each release publishes its own documentation. To publish a correction between releases, run that
-workflow by hand (Actions, Docs, "Run workflow") and name a tag, a branch or a commit. Do not use
+Each final release publishes its own documentation. To publish a correction between releases, run
+that workflow by hand (Actions, Docs, "Run workflow") and name a tag, a branch or a commit. Do not use
 `mkdocs gh-deploy`: it pushes a `gh-pages` branch, which this repository's Pages setting ignores.
 
 `--strict` is the one that matters: it turns griffe's warnings about missing annotations into

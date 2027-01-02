@@ -6,19 +6,24 @@ bookmarks ``Delete Bookmark > Foo`` deleted one. Whether an entry is enabled was
 that had not been opened, so it was what the application had last thought of.
 
 And whether the click on it arrives at all: it could go astray, and a walk reported success as soon
-as it had been sent.
+as it had been sent. Nor did a submenu open while somebody was using the mouse.
 
 Listing what a menu offers is in ``test_actions_live.py``.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
+import threading
 import time
+from contextlib import contextmanager
 
 import pytest
+from qt_ui import refusal
 
 from liberaqt import (
+    AmbiguousSelectorError,
     LaunchError,
     LiberaQtError,
     NotActionableError,
@@ -96,6 +101,39 @@ def test_a_tick_beside_an_entry_is_read(win):
     finally:
         if toolbar.is_visible != shown:
             entry.trigger()
+
+
+def test_an_entry_with_no_tick_beside_it_is_neither(fields):
+    """It passed for one whose tick had been taken away."""
+    plain, ticked = fields.menu("Recent > notes.txt"), fields.menu("Recent > terms.txt [0]")
+    expect(ticked).to_be_checked(False)
+    for checked in (True, False):
+        with pytest.raises(AssertionError, match="cannot be checked or unchecked"):
+            expect(plain).to_be_checked(checked, timeout=0.2)
+
+
+# ------------------------------------------------------------------ two of one name
+
+
+def test_two_entries_of_one_name_are_told_apart(fields):
+    """The first one was chosen, as in every list of files of the same name."""
+    first, second = fields.locator("QAction#first"), fields.locator("QAction#second")
+    assert fields.menu("Recent").entries() == ["terms.txt", "notes.txt", "terms.txt"]
+
+    entry = fields.menu("Recent > terms.txt")
+    for use in (entry.trigger, lambda: entry.is_enabled, lambda: entry.is_checked):
+        why = refusal(use)
+        assert isinstance(why, AmbiguousSelectorError), repr(why)
+        assert "'terms.txt [0]', 'terms.txt [2]'" in str(why)
+    assert not first["checked"] and not second["checked"]
+
+    fields.menu("Recent > terms.txt [2]").trigger()
+    assert not first["checked"] and second["checked"]
+    assert fields.menu("Recent > terms.txt [2]").is_checked
+    assert not fields.menu("Recent > terms.txt [0]").is_checked
+    why = refusal(fields.menu("Recent > terms.txt [1]").trigger)
+    assert "terms.txt" in str(why), "that place has another entry"
+    assert not first["checked"] and second["checked"]
 
 
 # ------------------------------------------------------------------ out of reach
@@ -195,6 +233,51 @@ def test_a_context_menu_is_not_the_menu_that_was_open_already(win):
     assert _open_menus(win) == []
 
 
+# ------------------------------------------------------------------ somebody who uses the mouse
+
+
+@contextmanager
+def _moving(win, *places):
+    """A pointer that goes from one of these places in the window to the next, until the block ends.
+
+    It is the test's own, sent from another thread, because the real one belongs to whoever uses
+    this machine. A menu cannot tell them apart. It is no quicker than a mouse: sent without a
+    pause, its moves kept the application from ever being idle.
+    """
+    done, moves = threading.Event(), []
+
+    def move():
+        for place in itertools.cycle(places):
+            if done.wait(0.005):
+                return
+            win.mouse.move(*place)
+            moves.append(place)
+
+    mover = threading.Thread(target=move)
+    mover.start()
+    try:
+        yield moves
+    finally:
+        done.set()
+        mover.join()
+
+
+@pytest.mark.parametrize("height", [300, 9], ids=["over the window", "over the menu bar"])
+def test_a_menu_is_walked_while_the_mouse_moves(win, toolbar, height):
+    """In Qt 5 no submenu opened then, wherever it was. Over the menu bar another menu did.
+
+    Which happened with any Qt, and ended in "a menu did not appear after being clicked".
+    """
+    offered, shown = win.menu("View > Toolbars").entries(), toolbar.is_visible
+    with _moving(win, *((x, height) for x in range(10, 190, 30))) as moves:
+        for _ in range(12):
+            assert win.menu("View > Toolbars").entries() == offered
+        win.menu("View > Toolbars > Filter Toolbar").trigger()
+    assert len(moves) > 20, "control: it does move meanwhile"
+    assert toolbar.is_visible != shown
+    assert _open_menus(win) == []
+
+
 # ------------------------------------------------------------------ a list over its combo box
 
 
@@ -242,8 +325,10 @@ def on_wayland(driver, qt_tool):
         if "does not ship Qt's wayland platform plugin" not in str(error):
             raise
         pytest.skip("this Qt has no plugin for Wayland")
-    app.wait_for_window(title="Qt Assistant", timeout=60.0)
-    app.wait_for_idle(timeout=30.0)
+    # Since 6.8 it is busy for as long as another Assistant indexes the documentation, which is
+    # what the one of this session does in its first seconds.
+    app.wait_for_window(title="Qt Assistant", timeout=180.0)
+    app.wait_for_idle(timeout=120.0)
     yield app
     if app.is_running:
         app.kill()

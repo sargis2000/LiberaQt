@@ -1,14 +1,14 @@
 ---
 name: verify-release
-description: Verify a LiberaQT release after a v* tag has been pushed - wait for the tag's CI run and the branch run of the same commit, check every agent leg and the publish job, check that the release is the latest and carries one zip per agent and that PyPI has the package, then install the client from PyPI into a clean environment and agents from that release into a throwaway LIBERAQT_CACHE for Libero SoC and a Qt tool, confirm their revision is the tag, and run live suites against the downloaded client and agents rather than local builds. Use whenever the user says they pushed a tag, asks whether a release worked, or asks to check what users will download.
+description: Verify a LiberaQT release after a v* tag has been pushed - wait for the tag's CI run and the branch run of the same commit, check every agent leg and the publish job, check that the release carries one zip per agent, that a final version is the latest and a development version is a pre-release, and that PyPI has the package, then install the client from PyPI into a clean environment and agents from that release into a throwaway LIBERAQT_CACHE for Libero SoC and a Qt tool, confirm their revision is the tag, and run live suites against the downloaded client and agents rather than local builds. Use whenever the user says they pushed a tag, asks whether a release worked, or asks to check what users will download.
 ---
 
 # Verifying a release
 
 A release is what other machines get from `pip install liberaqt` and `liberaqt agents update`, so
 "CI is green" is not the end of it: the package and the agents have to be the right ones and have
-to work. This is the procedure run after every tag since `v0.1.0-dev.4`, as one script and a short
-checklist. Releases before `v0.1.0-dev.8` are not on PyPI.
+to work. This is the procedure run after every tag, as one script and a short checklist. Below,
+`TAG` is the tag (`v0.1.0`, `v0.2.0-dev.1`) and `VERSION` how PyPI spells it (`0.1.0`, `0.2.0.dev1`).
 
 **Never push or tag yourself** unless the user asks; they push tags. The procedure starts when
 they say they have. `agent-release` has how publishing works and what each update state means.
@@ -16,21 +16,22 @@ they say they have. `agent-release` has how publishing works and what each updat
 ## 1. Wait for CI and check the release
 
 ```bash
-python .claude/skills/verify-release/scripts/wait_ci.py v0.1.0-dev.N      # run_in_background
+python .claude/skills/verify-release/scripts/wait_ci.py TAG      # run_in_background
 ```
 
 It polls until every workflow run for the tag's commit has finished (the tag run, the branch run,
 and the `Release` run that the tag run starts), prints each job's conclusion with its failing
-steps, then checks that the release exists, is the latest, and carries one zip per `Agent ...` job
-of the tag run, and that PyPI has the wheel and the source archive of that version. Exit 0 and
+steps, then checks that the release exists, has a text and carries one zip per `Agent ...` job of
+the tag run, and that PyPI has the wheel and the source archive of that version. A final version
+must also be GitHub's latest release; a tag with a hyphen must be marked as a pre-release, leave
+"latest" alone and start no update of the site (`agent-release` has the two kinds). Exit 0 and
 `VERIFIED` mean all of that holds. The branch run's publish, pypi and docs jobs are always
-`skipped`; only the tag run publishes. Its docs job starts the separate `Docs` workflow, which the
-script also waits for when the tag is at the head of `main`. Then check that the site moved to this
-release (a count above 0; `docs/guide/ci.md` pins the tag, so 0 can also mean nobody updated the
-pins):
+`skipped`; only the tag run publishes. For a final version its docs job starts the separate `Docs`
+workflow, which the script also waits for when the tag is at the head of `main`. Then check that the
+site moved to this release (a count above 0, since `docs/guide/ci.md` pins the version):
 
 ```bash
-curl -s https://sargis2000.github.io/LiberaQt/guide/ci/ | grep -c "v0.1.0-dev.N"
+curl -s https://sargis2000.github.io/LiberaQt/guide/ci/ | grep -c "liberaqt\[yaml\]==VERSION"
 ```
 
 CI takes about 20 minutes; let the script tell you when it is done rather than polling yourself.
@@ -47,11 +48,12 @@ start `release.yml` again on the tag. Nothing has to be tagged again.
 ## 2. Install from the release into a clean environment and cache
 
 Use an environment and a cache of their own, so that neither this checkout, the user's agents nor a
-local build can answer for the release. The version is the tag's, spelled `0.1.0.devN`:
+local build can answer for the release. For a final version leave `==VERSION` out, as users do, and
+see that pip picks this one:
 
 ```bash
-PYPI="<scratchpad>/pypi-v0.1.0-dev.N"; CACHE="<scratchpad>/release-cache-v0.1.0-dev.N"
-python -m venv "$PYPI" && "$PYPI/Scripts/python" -m pip install "liberaqt[yaml]==0.1.0.devN" pytest
+PYPI="<scratchpad>/pypi-TAG"; CACHE="<scratchpad>/release-cache-TAG"
+python -m venv "$PYPI" && "$PYPI/Scripts/python" -m pip install "liberaqt[yaml]==VERSION" pytest
 LIBERO=$(ls -d C:/Microchip/Libero_SoC_*/Libero_SoC/Designer/bin/libero.exe | tail -1)
 release() { env -u LIBERAQT_AGENT_PATH LIBERAQT_CACHE="$CACHE" "$PYPI/Scripts/$@"; }
 release liberaqt --version
@@ -62,7 +64,8 @@ release liberaqt agents list
 
 `agents install <exe>` reads the tag from the binary, which is itself under test here: Libero must
 get `qt5.15-windows-x86-msvc2019`, Linguist `qt6.7-windows-x86_64-mingw`. In `agents list`, each
-**REVISION must be the tag** (not `-dirty`, not an older tag) and each ORIGIN the release URL.
+**REVISION must be the tag** (not `-dirty`, not an older tag) and each ORIGIN this release's own
+address, `releases/download/TAG`, since a client downloads the agents it was released with.
 `LIBERAQT_AGENT_PATH` is unset because it shadows the cache.
 
 ## 3. Run live suites against the downloaded client and agents
@@ -84,6 +87,6 @@ read-only module keeps it to minutes; the Libero one prompts (`libero-testing`).
 
 ## 4. Report
 
-One line per step: CI (runs and jobs, any failure verbatim), the release (latest, zip count), the
-package on PyPI, the installed tags and revisions, and the test results with counts. Say plainly
+One line per step: CI (runs and jobs, any failure verbatim), the release (latest or pre-release, zip
+count), the package on PyPI, the installed tags and revisions, and the test results with counts. Say plainly
 which steps were not run. Leave the scratch cache in place; tell the user its path if they may want it.

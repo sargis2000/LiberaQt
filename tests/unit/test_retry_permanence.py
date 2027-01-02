@@ -12,6 +12,7 @@ import pytest
 
 from liberaqt.errors import (
     ConnectionLostError,
+    InvalidArgumentError,
     InvalidSelectorError,
     LiberaQtError,
     NotActionableError,
@@ -23,7 +24,8 @@ from liberaqt.errors import (
 from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.waits import retry
 
-PERMANENT = [UnsupportedOperationError, InvalidSelectorError, ProtocolError, ConnectionLostError]
+PERMANENT = [UnsupportedOperationError, InvalidArgumentError, InvalidSelectorError, ProtocolError,
+             ConnectionLostError]
 TRANSIENT = [ObjectNotFoundError, NotActionableError]
 
 
@@ -86,7 +88,8 @@ def test_a_broken_regular_expression_is_an_invalid_selector():
         "message": "[text~='('] is not a regular expression: missing closing parenthesis"})
     assert type(error) is InvalidSelectorError and error.retryable is False
     assert str(error).startswith("[text~='('] is not a regular expression")
-    assert type(from_agent_error({"code": "invalid_params", "message": "no"})) is ProtocolError
+    other = from_agent_error({"code": "invalid_params", "message": "no such button"})
+    assert type(other) is InvalidArgumentError
 
 
 def test_base_error_is_retryable_by_default():

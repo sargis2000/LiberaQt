@@ -8,12 +8,12 @@ tests do not need explicit sleeps. Failure messages carry the actual value and t
 
 from __future__ import annotations
 
-import difflib
 import re
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self, cast, overload
 
+from . import _args
 from .errors import (
     LiberaQtError,
     ObjectNotFoundError,
@@ -27,8 +27,19 @@ if TYPE_CHECKING:
     from .window import MenuAction, Window
 
 
-def _normalise(text: str) -> str:
-    return " ".join((text or "").replace("&", "").split())
+def _collapsed(text: str) -> str:
+    """A text with every run of white space as one space, and none at its ends."""
+    return " ".join(text.split())
+
+
+class _Withheld:
+    """Stands in a message for what a password field holds: test reports are shown around."""
+
+    def __repr__(self) -> str:
+        return "<the text of a password field, not shown>"
+
+
+_WITHHELD = _Withheld()
 
 
 def _root_cause(exc: BaseException) -> BaseException:
@@ -91,7 +102,7 @@ class LocatorAssertions:
         self._negated = negated
 
     @property
-    def not_(self) -> LocatorAssertions:
+    def not_(self) -> Self:
         """Invert the next assertion, as in ``expect(label).not_.to_have_text("Loading")``.
 
         It waits for the condition to stop holding, and passes as soon as it does not hold. The
@@ -112,7 +123,8 @@ class LocatorAssertions:
 
         Args:
             description: Phrase completing "expected <locator> ...", used in the message.
-            probe: Callable returning ``(holds, actual)``.
+            probe: Callable returning ``(holds, actual)``, with ``_WITHHELD`` for an actual value
+                that is not to be shown, nor the expected one then.
             expected: Expected value, shown in the failure message when given.
             timeout: Seconds to keep retrying. Falls back to this instance's, then the session's.
             absent: Whether the condition holds of an object that is not there. ``None`` when its
@@ -147,7 +159,7 @@ class LocatorAssertions:
         # most useful thing in a red run, and a type name alone threw it away.
         lines = [f"expected {self._loc!r} {'not ' if self._negated else ''}{description}"]
         if expected is not None:
-            lines.append(f"  expected: {expected!r}")
+            lines.append(f"  expected: {actual if actual is _WITHHELD else expected!r}")
         lines.append(f"  actual:   {actual!r}")
         if unread is not None:
             lines.append(f"  cause:    {unread}")
@@ -183,8 +195,11 @@ class LocatorAssertions:
         return state
 
     # -- assertions -----------------------------------------------------------
-    def to_be_visible(self, timeout: float | None = None):
-        """Assert the object is visible.
+    def to_be_visible(self, *, timeout: float | None = None) -> None:
+        """Assert the object shows.
+
+        ``Locator.is_visible`` has what that means: one behind another tab does not show, and one
+        that is only scrolled out of view does.
 
         Args:
             timeout: Seconds to keep retrying.
@@ -194,8 +209,8 @@ class LocatorAssertions:
             return visible, visible
         self._check("to be visible", probe, timeout=timeout, absent=False)
 
-    def to_be_hidden(self, timeout: float | None = None):
-        """Assert the object is not visible, or not there at all.
+    def to_be_hidden(self, *, timeout: float | None = None) -> None:
+        """Assert the object does not show, or is not there at all.
 
         Args:
             timeout: Seconds to keep retrying.
@@ -209,7 +224,7 @@ class LocatorAssertions:
         return self._state("visible", "it is neither visible nor hidden: it is not something that "
                                       "shows, such as a widget")
 
-    def to_be_enabled(self, timeout: float | None = None):
+    def to_be_enabled(self, *, timeout: float | None = None) -> None:
         """Assert the object accepts input.
 
         Args:
@@ -220,7 +235,7 @@ class LocatorAssertions:
             return enabled, enabled
         self._check("to be enabled", probe, timeout=timeout)
 
-    def to_be_disabled(self, timeout: float | None = None):
+    def to_be_disabled(self, *, timeout: float | None = None) -> None:
         """Assert the object rejects input.
 
         Args:
@@ -234,19 +249,20 @@ class LocatorAssertions:
     def _enabled(self) -> bool:
         return self._state("enabled", "it is neither enabled nor disabled: it takes no input")
 
-    def to_be_checked(self, checked: bool = True, timeout: float | None = None):
+    def to_be_checked(self, checked: bool = True, *, timeout: float | None = None) -> None:
         """Assert that something that can be ticked is ticked, or with ``False`` that it is not.
 
         A box with three states that shows the dash of the third is neither, so it passes neither
-        ``to_be_checked()`` nor ``to_be_checked(False)``; :meth:`to_be_partially_checked` is for it.
+        ``to_be_checked()`` nor ``to_be_checked(False)``; ``to_be_partially_checked()`` is for it.
 
         Args:
             checked: Expected state.
             timeout: Seconds to keep retrying.
         """
+        _args.flag(checked, "to_be_checked() takes True or False")
         self._check_state("checked" if checked else "unchecked", timeout)
 
-    def to_be_partially_checked(self, timeout: float | None = None):
+    def to_be_partially_checked(self, *, timeout: float | None = None) -> None:
         """Assert that a box with three states shows the dash of the third one.
 
         Args:
@@ -262,7 +278,7 @@ class LocatorAssertions:
             return actual == wanted, actual
         self._check(f"to be {wanted}", probe, timeout=timeout)
 
-    def to_exist(self, timeout: float | None = None):
+    def to_exist(self, *, timeout: float | None = None) -> None:
         """Assert at least one object matches the selector.
 
         Args:
@@ -273,52 +289,80 @@ class LocatorAssertions:
             return count > 0, count
         self._check("to exist", probe, timeout=timeout, absent=False)
 
-    def to_have_text(self, expected: str, timeout: float | None = None):
-        """Assert the display text matches exactly, ignoring whitespace and mnemonics.
+    def to_have_text(self, expected: str, *, timeout: float | None = None) -> None:
+        """Assert the text is this one.
 
-        Runs of whitespace collapse and ``&`` accelerator markers are stripped, so ``"&Save"``
-        and ``"Save"`` compare equal.
+        The text is what ``Locator.text`` reads. What a field holds is compared as it is, white
+        space and all. In any other text, such as a label, a run of white space counts as one space,
+        and none counts at the two ends.
 
         Args:
-            expected: Expected text.
+            expected: Expected text, as it reads on screen: a caption without the ``&`` that marks
+                its shortcut.
             timeout: Seconds to keep retrying.
-        """
-        def probe():
-            actual = self._loc.text
-            return _normalise(actual) == _normalise(expected), actual
-        self._check("to have text", probe, expected=expected, timeout=timeout)
 
-    def to_contain_text(self, expected: str, timeout: float | None = None):
-        """Assert the display text contains a substring, normalised as in :meth:`to_have_text`.
+        Raises:
+            TypeError: ``expected`` is not a text. For the number in a spin box there is
+                ``to_have_value()``.
+        """
+        _args.text(expected, "to_have_text() takes a text")
+        self._check_text("to have text", expected, timeout,
+                         lambda actual, read: read(actual) == read(expected))
+
+    def to_contain_text(self, expected: str, *, timeout: float | None = None) -> None:
+        """Assert the text contains another one, both read as for ``to_have_text()``.
 
         Args:
             expected: Substring to look for.
             timeout: Seconds to keep retrying.
+
+        Raises:
+            InvalidArgumentError: ``expected`` is empty, and every text contains that.
         """
-        def probe():
-            actual = self._loc.text
-            return _normalise(expected) in _normalise(actual), actual
-        self._check("to contain text", probe, expected=expected, timeout=timeout)
+        _args.part(expected, "to_contain_text() takes a text")
 
-    def to_match_text(self, pattern: str, timeout: float | None = None):
-        """Assert the display text matches a regular expression, anywhere in it.
+        def contains(actual: str, read: Callable[[str], str]) -> bool:
+            wanted = read(expected)
+            return bool(wanted) and wanted in read(actual)      # white space alone says nothing
+        self._check_text("to contain text", expected, timeout, contains)
 
-        The text is what :attr:`Locator.text <liberaqt.locator.Locator.text>` reads: runs of
-        whitespace, line breaks included, are one space, and there are no ``&`` accelerator
-        markers. So ``^`` and ``$`` match only at the two ends of the text.
+    def to_match_text(self, pattern: str | re.Pattern[str], *,
+                      timeout: float | None = None) -> None:
+        """Assert the text matches a regular expression, anywhere in it.
+
+        The text is what ``Locator.text`` reads. A caption is one line there, whatever it looks
+        like. A field can have several, and then ``^`` and ``$`` match only at the two ends of it
+        all, unless the pattern begins with ``(?m)``.
 
         Args:
             pattern: Regular expression.
             timeout: Seconds to keep retrying.
         """
-        rx = re.compile(pattern)
+        rx = pattern if isinstance(pattern, re.Pattern) else re.compile(
+            _args.part(pattern, "to_match_text() takes a pattern"))
+        self._check_text("to match text pattern", rx.pattern, timeout,
+                         lambda actual, read: rx.search(actual) is not None)
 
+    def _check_text(self, description: str, expected: str, timeout: float | None,
+                    agrees: Callable[[str, Callable[[str], str]], bool]) -> None:
+        """Poll the text of the object.
+
+        Args:
+            description: As for ``_check()``.
+            expected: What the message says was expected.
+            timeout: Seconds to keep retrying.
+            agrees: Whether a text is the right one. It is given the text, and how to read both
+                texts before they are compared.
+        """
         def probe():
-            actual = self._loc.text
-            return bool(rx.search(actual or "")), actual
-        self._check("to match text pattern", probe, expected=pattern, timeout=timeout)
+            info = self._loc._info()
+            actual = info.get("text", "")
+            holds = agrees(actual, str if info.get("field") else _collapsed)
+            return holds, _WITHHELD if info.get("secret") else actual
+        self._check(description, probe, expected=expected, timeout=timeout)
 
-    def to_have_property(self, name: str, expected: Any, timeout: float | None = None):
+    def to_have_property(self, name: str, expected: Any, *,
+                         timeout: float | None = None) -> None:
         """Assert a property equals a value: a ``Q_PROPERTY``, or a dynamic property.
 
         An object without such a property passes neither this nor its negation, so a misspelt name
@@ -332,41 +376,45 @@ class LocatorAssertions:
         missing: list[str] = []
 
         def probe():
-            known, actual = self._loc._property(name)
+            known, actual, secret = self._loc._property(name)
             if not known and expected is not None:
                 if not missing:         # worked out once: it takes reading every property
-                    names = [entry["name"] for entry in self._loc.properties()]
-                    close = difflib.get_close_matches(name, names)
-                    missing.append(f"it has no property {name!r}"
-                                   + (f"; close to that: {', '.join(map(repr, close))}"
-                                      if close else ""))
+                    missing.append(f"it has {self._loc._lacks(name)}")
                 raise _lacking(missing[0])
-            return actual == expected, actual
+            return actual == expected, _WITHHELD if secret else actual
         self._check(f"to have property {name}", probe, expected=expected, timeout=timeout)
 
-    def to_have_count(self, expected: int, timeout: float | None = None):
+    def to_have_count(self, expected: int, *, timeout: float | None = None) -> None:
         """Assert the selector matches exactly this many objects.
 
         Args:
             expected: Expected number of matches.
             timeout: Seconds to keep retrying.
         """
+        _args.whole(expected, "to_have_count() takes a whole number")
+
         def probe():
             actual = self._loc.count
             return actual == expected, actual
         self._check("to have count", probe, expected=expected, timeout=timeout,
                     absent=expected == 0)
 
-    def to_have_value(self, expected: Any, timeout: float | None = None):
+    def to_have_value(self, expected: Any, *, timeout: float | None = None) -> None:
         """Assert a value-bearing widget, such as a slider or a spin box, holds this value.
 
         Args:
             expected: Expected value.
             timeout: Seconds to keep retrying.
+
+        Raises:
+            TypeError: ``expected`` is ``None``, which is no value.
         """
+        if expected is None:
+            raise TypeError("to_have_value() takes the value that is expected, not None")
+
         def probe():
             actual = decode_value(self._loc._info().get("value"))
-            if actual is None and expected is not None:
+            if actual is None:
                 raise _lacking("it has no value, as a slider or a spin box has one")
             return actual == expected, actual
         self._check("to have value", probe, expected=expected, timeout=timeout)
@@ -384,23 +432,26 @@ class WindowAssertions(LocatorAssertions):
         negated: Whether the sense of every assertion is inverted.
     """
 
-    def to_have_title(self, expected: str, timeout: float | None = None):
+    def to_have_title(self, expected: str, *, timeout: float | None = None) -> None:
         """Assert the window title matches exactly.
 
         Args:
-            expected: Expected title.
+            expected: Expected title, as ``Window.title``
+                reads it.
             timeout: Seconds to keep retrying.
         """
+        _args.text(expected, "to_have_title() takes a text")
+
         def probe():
             title = self._loc._info().get("title", "")
             return title == expected, title
         self._check("to have title", probe, expected=expected, timeout=timeout)
 
-    def to_be_active(self, timeout: float | None = None):
-        """Assert the window has window-manager focus.
+    def to_be_active(self, *, timeout: float | None = None) -> None:
+        """Assert that this is the application's active window: the one its keys go to.
 
-        Headless and unmanaged displays may never grant focus, so this can fail for reasons that
-        have nothing to do with the application.
+        That says which of its windows the application would use, and not that it is in front of
+        other programs: see ``Window.is_active``.
 
         Args:
             timeout: Seconds to keep retrying.
@@ -414,10 +465,9 @@ class WindowAssertions(LocatorAssertions):
 class MenuAssertions(LocatorAssertions):
     """Assertions about a menu entry: that it can be chosen, is ticked, or is there at all.
 
-    Its menu is opened for every look at it and closed again, as for :attr:`MenuAction.is_enabled
-    <liberaqt.window.MenuAction.is_enabled>`. An entry has no text, count, value or property to
-    assert about; for what a menu offers there is :meth:`MenuAction.entries
-    <liberaqt.window.MenuAction.entries>`.
+    Its menu is opened for every look at it and closed again, as for ``MenuAction.is_enabled``. An
+    entry has no text, count, value or property to assert about; for what a menu offers there is
+    ``MenuAction.entries()``.
 
     Args:
         locator: The menu entry to assert about.
@@ -432,7 +482,7 @@ class MenuAssertions(LocatorAssertions):
     def _enabled(self) -> bool:
         return self._loc.is_enabled         # False as well when a menu on the way to it is not
 
-    def to_exist(self, timeout: float | None = None):
+    def to_exist(self, *, timeout: float | None = None) -> None:
         """Assert that the entry is in its menu.
 
         Args:
@@ -444,18 +494,32 @@ class MenuAssertions(LocatorAssertions):
         self._check("to exist", probe, timeout=timeout, absent=False)
 
 
-def expect(target: Locator | Window | MenuAction,
+# One of the three for each kind of target, for editors and type checkers: of a function that gives
+# "one of these" they know only what all three have, and a window's title is not among it.
+@overload
+def expect(target: Window, *, timeout: float | None = None) -> WindowAssertions: ...
+
+
+@overload
+def expect(target: MenuAction, *, timeout: float | None = None) -> MenuAssertions: ...
+
+
+@overload
+def expect(target: Locator, *, timeout: float | None = None) -> LocatorAssertions: ...
+
+
+def expect(target: Locator | Window | MenuAction, *,
            timeout: float | None = None) -> LocatorAssertions | WindowAssertions | MenuAssertions:
     """Begin an assertion about a locator, a window or a menu entry.
 
     Args:
-        target: A :class:`~liberaqt.locator.Locator`, a :class:`~liberaqt.window.Window`, or the
-            :class:`~liberaqt.window.MenuAction` that ``win.menu("Edit > Paste")`` returns.
+        target: A ``Locator``, a ``Window``, or the
+            ``MenuAction`` that ``win.menu("Edit > Paste")`` returns.
         timeout: Seconds to keep retrying. Defaults to the session timeout.
 
     Returns:
-        :class:`WindowAssertions` for a window, :class:`MenuAssertions` for a menu entry,
-        otherwise :class:`LocatorAssertions`.
+        ``WindowAssertions`` for a window, ``MenuAssertions`` for a menu entry, otherwise
+        ``LocatorAssertions``.
 
     Raises:
         TypeError: The target is something else, such as a text that was read from a locator. It
@@ -466,7 +530,8 @@ def expect(target: Locator | Window | MenuAction,
     if isinstance(target, Window):
         return WindowAssertions(target, timeout)
     if isinstance(target, MenuAction):
-        return MenuAssertions(target, timeout)
+        # Not a locator, but it answers every question that these assertions ask one.
+        return MenuAssertions(cast("Locator", target), timeout)
     if not hasattr(target, "_info"):
         raise TypeError(f"expect() takes a locator, a window or a menu entry, not {target!r}: pass "
                         "the object itself rather than what was read from it, or use assert")

@@ -4,15 +4,18 @@ GUI tests fail intermittently for one reason above all others: they check someth
 application is ready. LiberaQT's answer is that **everything retries by default**, so you should
 almost never write a sleep.
 
-Item views retry too, which matters because a view filling from a worker thread is the commonest
-asynchronous thing a desktop application does -- and `wait_for_idle()` does *not* cover it, since
-the event queue drains while the model is still empty:
+Rows and cells are waited for too, which matters because a view filling from a worker thread is the
+commonest asynchronous thing a desktop application does -- and `wait_for_idle()` does *not* cover
+it, since the event queue drains while the model is still empty:
 
 ```python
-tree.row(index=0, timeout=30)          # waits for the model to populate
-tree.item("Synthesize", timeout=30)
-tree.cell(0, "Status", timeout=30)
+tree.item("Synthesize").click(timeout=30)                   # waits for the row, then clicks it
+expect(tree.cell(0, "Status")).to_have_text("Done", timeout=30)
+expect(tree.row(index=0)).to_exist(timeout=30)              # waits for the model to have rows
 ```
+
+`row()`, `item()` and `cell()` themselves look for nothing, as `locator()` does not. The row is
+looked for when it is used, each time it is used.
 
 The one deliberate exception is `Window.menu(path)`, which takes no `timeout=` and does not
 retry: a menu is built before it is shown, so a missing entry is a mistake rather than something
@@ -20,8 +23,8 @@ to wait for, and failing at once turns a wrong path into a 0.02s error instead o
 timeout.
 
 What was done is not done again. When the application does not answer in time, a click has most
-likely arrived all the same, so it is not sent a second time: the call raises `TimeoutError`, and
-says that the application did not answer.
+likely arrived all the same, so it is not sent a second time: the call raises
+`LiberaQtTimeoutError`, and says that the application did not answer.
 
 ## `expect` — assertions that retry
 
@@ -39,24 +42,28 @@ once, which is a race you will eventually lose.
 | Assertion | Passes when |
 |-----------|-------------|
 | `to_exist()` | the object resolves |
-| `to_be_visible()` | it is visible |
-| `to_be_hidden()` | it is not visible, or not there |
+| `to_be_visible()` | it shows ([what that means](actions.md#what-shows-and-what-does-not)) |
+| `to_be_hidden()` | it does not show, or is not there |
 | `to_be_enabled()` | it accepts input |
 | `to_be_disabled()` | it does not |
 | `to_be_checked(checked=True)` | it is ticked, or with `False` it is not |
 | `to_be_partially_checked()` | it shows the dash of a third state, which is neither of those |
-| `to_have_text("...")` | its text equals exactly |
-| `to_contain_text("...")` | its text contains |
+| `to_have_text("...")` | its text is exactly this |
+| `to_contain_text("...")` | its text contains this |
 | `to_match_text(r"...")` | its text matches a regular expression |
 | `to_have_value(v)` | its value equals -- a slider or spin box, **not** a text field |
 | `to_have_property("name", v)` | that `Q_PROPERTY` equals |
 | `to_have_count(n)` | the selector matches exactly `n` objects |
 | `to_have_title("...")` | (windows) the title equals |
-| `to_be_active()` | (windows) it is the active window |
+| `to_be_active()` | (windows) it is the application's active window, the one its keys go to |
 
 A window takes the first ones as well. `expect(dialog).to_be_hidden()` waits for a dialog to close.
 A menu entry, `expect(win.menu("Edit > Paste"))`, takes those from `to_exist()` to
 `to_be_checked()`; its menu is opened for each look.
+
+What a field holds is compared as it is, down to the last space. In any other text, such as a
+label, a run of white space counts as one space. What a password field holds is compared too, and
+left out of the message.
 
 ### Negation
 
@@ -69,8 +76,9 @@ true, rather than checking once that it is already false.
 
 The object still has to be there. A label that does not exist has no text, so it passes neither
 `to_have_text(...)` nor `not_.to_have_text(...)`, and the failure says that nothing was found: a
-misspelt selector never passes. For something that should not be there, say so, with
-`not_.to_exist()`, `to_be_hidden()` or `to_have_count(0)`.
+misspelt selector never passes. Nor does a question that the object has no answer to: a label is
+neither checked nor unchecked, and has no property `"colour"`. For something that should not be
+there, say so, with `not_.to_exist()`, `to_be_hidden()` or `to_have_count(0)`.
 
 ### Per-assertion timeouts
 
@@ -106,8 +114,7 @@ already predicted.
 
     ```python
     import pytest
-    from liberaqt import LiberaQtTimeoutError            # (1)!
-    from liberaqt.errors import ObjectNotFoundError
+    from liberaqt import LiberaQtTimeoutError, ObjectNotFoundError   # (1)!
 
     def root_cause(exc):
         while exc.__cause__ is not None:
@@ -119,8 +126,7 @@ already predicted.
     assert isinstance(root_cause(excinfo.value), ObjectNotFoundError)
     ```
 
-    1.  `LiberaQtTimeoutError` is exported from the package root, **not** from `liberaqt.errors`
-        -- where the class is named `TimeoutError`, shadowing the builtin.
+    1.  It is a Python `TimeoutError` as well, so `except TimeoutError` catches it.
 
     Walk the chain to its end, as here, rather than counting its levels.
 
@@ -130,11 +136,13 @@ there was one, near-miss suggestions, and a one-line remediation hint.
 | Exception | Retryable | Means |
 |-----------|-----------|-------|
 | `ObjectNotFoundError` | yes | nothing matched |
-| `AmbiguousSelectorError` | yes | several matched a strict locator |
+| `AmbiguousSelectorError` | yes | several matched where one was meant: objects, rows, tabs, menu entries |
 | `NotActionableError` | yes | found, but not clickable yet |
-| `StaleObjectError` | yes | the object was destroyed, or the row is no longer in its view |
+| `StaleObjectError` | yes | the object was there and has been destroyed, or its window has closed |
 | `UnsupportedOperationError` | **no** | the agent does not implement it |
 | `InvalidSelectorError` | **no** | the selector does not parse, or its regular expression does not |
+| `InvalidArgumentError` | **no** | a value means nothing, such as `button="lefft"`; a `ValueError` as well |
+| `ConnectionLostError` | **no** | the application has quit or crashed, and the message says which |
 | `IdleTimeoutError` | **no** | the action **was performed**, and the application was still busy afterwards |
 
 A non-retryable error fails immediately rather than burning the timeout, which is why an
@@ -151,13 +159,19 @@ unimplemented command reports in milliseconds instead of thirty seconds.
 
 ```python
 app.wait_for_idle(timeout=30)                    # queue drained; not animations, in 0.1.x
-app.wait_for_window(title="Export", timeout=60)
-win.wait_for_signal("clicked", timeout=5)
+app.wait_for_window("Export", timeout=60)
+expect(dialog).to_be_hidden(timeout=60)          # until it has closed
+worker.wait_for_signal("finished", timeout=60)   # until the object emits it
 ```
 
 `wait_for_idle` is the one to reach for after triggering something long-running. It is what every
 action already does internally. Only the application's own work counts: other programs that keep
 the machine busy make the wait a little longer, not endless.
+
+`wait_for_signal` sees only what is emitted while it waits. **Do not wait for what your own click
+did at once:** `button.click()` returns when that is over, so waiting for `"clicked"` after it can
+only time out. Assert on what the click did. Wait for a signal when something finishes later, by
+itself, such as a job that the click began.
 
 ## The lower-level helpers
 

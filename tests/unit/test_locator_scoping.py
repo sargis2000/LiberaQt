@@ -20,6 +20,7 @@ from liberaqt.errors import TimeoutError as LiberaQtTimeoutError
 from liberaqt.locator import Locator
 from liberaqt.selectors import parse
 from liberaqt.waits import TimeoutPolicy
+from liberaqt.window import Window
 
 
 class ScriptedSession:
@@ -91,6 +92,17 @@ def test_child_is_scoped_the_same_way():
     assert child_find["selector"]["steps"][0]["direct_child"] is True
 
 
+def test_a_selector_that_was_passed_in_is_not_changed():
+    """``child()`` marked the caller's own ``Selector``, and later searches with it found less."""
+    session = ScriptedSession(["kid"], ["any"])
+    dialog, button = Locator(session, parse("QDialog"), "win"), parse("QPushButton")
+    dialog.child(button)._find()
+    dialog.locator(button)._find()
+    direct, any_depth = (find["selector"]["steps"][1] for find in session.finds)
+    assert direct == {"type": "QPushButton", "direct_child": True}
+    assert any_depth == {"type": "QPushButton"}
+
+
 def test_an_unnarrowed_locator_still_joins_selectors():
     """The un-narrowed case must keep working: one search with a longer selector, no extra trip."""
     session = ScriptedSession(["found"])
@@ -132,6 +144,34 @@ def test_scoping_survives_repeated_chaining(depth):
 
 
 # ------------------------------------------------------------------ walking upwards
+
+
+@pytest.mark.parametrize("go_on", [
+    lambda found: found.locator("QLabel"),
+    lambda found: found.child("QLabel"),
+    lambda found: found.locator("QFrame").locator("QLabel"),
+    lambda found: found.filter(has_text="a").locator("QLabel"),
+    lambda found: found.locator("QLabel").filter(has_text="a"),
+    lambda found: found.locator("QLabel").nth(1),
+], ids=["locator", "child", "twice", "filtered", "filter", "nth"])
+@pytest.mark.parametrize("scope", [
+    lambda session: Window(session, "win"),
+    lambda session: Locator(session, parse("QDockWidget"), "win").first,
+], ids=["window", "first"])
+def test_every_step_further_down_stays_in_the_object_that_was_chosen(scope, go_on):
+    """The second step forgot the first one's scope, and searched the whole application.
+
+    ``win.locator("QDockWidget").first.locator("QWidget").locator("QLabel")`` was every label of
+    every window, the ones of dialogs and previews included.
+    """
+    session = ScriptedSession()
+    session._results = [["dock1"], ["x", "y"]]
+    chosen = scope(session)
+    if chosen._bound is not None:
+        session._results.pop(0)             # a window is not looked for
+    go_on(chosen.locator("QWidget"))._find()
+    assert _root_of(session.finds[-1]) == (chosen._bound or "dock1")
+    assert session.finds[-1]["selector"]["steps"][0]["type"] == "QWidget"
 
 
 class AncestorSession(ScriptedSession):

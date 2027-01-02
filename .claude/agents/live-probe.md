@@ -103,44 +103,34 @@ summary names it. Qt's own parts (scroll bars, a line edit's clear button) are l
 - **A window is not inside its own subtree.** A search rooted at a window handle excludes that
   window, so the root always reports zero matches for itself.
 - **`app.windows` is a property**, not a method.
+- **A row is looked up each time it is used**, so `view.row(has_text="x")` never fails by itself: read
+  `.exists`, `.count` or `.text`. A read of one that is not there waits for the session's timeout, so
+  set `default_timeout=1` or resolve it with `.resolve(timeout=0)` first.
 - **Object counts in a Quick scene track the window size** -- qmleasing renders 155 objects at
   669px and 355 at 720px. Never report an exact count as a stable fact.
 - **QML keys and screenshots work; the mouse does not.** `click`, `hover`, `wheel`, `drag_to`,
   `highlight` and `Window.mouse` at Qt Quick raise `UnsupportedOperationError`, and `geometry` is
-  `()`. An agent built before keys were fixed (check `liberaqt agents list`) returns normally from
-  `type`/`press` at a Quick item **and types into the widget window's focused field** (a
-  qmleasing spin box went from 500 to 9500), so watch the field that should *not* change. After
-  synthetic keys read the item's `focus`, not `activeFocus`: Qt grants active focus only inside
-  the focused window, and synthetic input activates nothing.
-- **An agent from 0.1.0-dev.6 or older matches a Qt Quick Controls item several times**, with the
-  same handle each time (and `QWidget QLineEdit` finds a field once per QWidget around it): a
-  strict selector raises `AmbiguousSelectorError` listing identical matches, and `.count`
-  overcounts. Check the revision in `liberaqt agents list` before trusting a count, and report
-  distinct handles when it is old.
-- **On an agent from 0.1.0-dev.8 or older, a row is not the row you located.** `row()`, `item()`
-  and `cell()` keep its position, so after a filter or a sort they mean another row, and past the
-  end of the list they mean the view itself: `exists` stays `True`, clicks land in its middle and
-  the picture is of all of it. Locate it again before each use, or probe with a newer agent.
-- **Four more things an agent from 0.1.0-dev.8 or older does, and the application does not:** the
-  second of two quick `click()`s arrives as a double click, `press("a")` enters nothing, an
-  application that does nothing is "not idle" on a busy machine (`IdleTimeoutError`), and an action
-  that makes it quit raises `ConnectionLostError` as a crash would.
+  `()`. After synthetic keys read the item's `focus`, not `activeFocus`: Qt grants active focus only
+  inside the focused window, and synthetic input activates nothing.
+- **An agent or a client older than 0.1.0 gives wrong answers that are fixed since.** Look at the
+  revision in `liberaqt agents list` (`liberaqt doctor` marks an agent of another release than the
+  client's) before you trust a surprising one, and name it in your answer. The worst: an empty field
+  reads as its hint, what lies behind another dock's tab is visible, a search from the second step
+  below `.first` finds things in the whole window, `row()` and `cell()` mean whatever lies at that
+  position now, `not_` assertions pass on an object that is not there, and typing at a Quick item
+  edits the widget window instead.
+  `.claude/skills/fix-finding/references/fixed-findings.md` has them all.
 - **A Qt Quick scene inside a `QQuickWidget` is not in the tree at all.** `QQuickWidget
   QQuickItem` matches nothing and its window is not in `app.windows`, so "the item does not
   exist" is the wrong conclusion there. The `QQuickWidget` itself resolves, and its screenshot
   shows the scene.
 - **`app.screenshot()` raises `nothing to grab` when the application is not the active one.**
-  Use `win.screenshot()`, which raises `StaleObjectError` once its window has closed (older
-  agents returned the active window's picture instead).
+  Use `win.screenshot()`, which raises `StaleObjectError` once its window has closed.
 - **A window that has closed no longer `exists`**, whether its application destroyed it or only hid
   it. A destroyed one raises `StaleObjectError` on every other read; `expect(dlg).to_be_hidden()`
   waits for either.
 - **`win.menu(...).is_enabled` and `.is_checked` open the menu for a moment**, as `entries()` does,
   so a probe that must not disturb an open menu should not read them.
-- **A client or an agent from 0.1.0-dev.9 or older answers wrongly in five more places.** `not_`
-  assertions pass on an object that is not there; `menu(...).is_enabled` is stale; `dlg.exists` is
-  `True` for a hidden dialog; reading a row opens its branch and scrolls to it; and a `drag_to()`
-  that starts a real drag blocks the application on Windows until the mouse is moved.
 - **Waiting for idle does not wait for animations** (`hasRunningAnimations()` is a stub), so a
   geometry read right after an action that starts an animation can catch it halfway.
 - **The agent's own handshake is the truth about what it supports**:

@@ -5,15 +5,15 @@ build-backend = "hatchling.build"
 [project]
 name = "liberaqt"
 dynamic = ["version"]
-description = "Modern UI automation for Qt desktop applications (Qt 5.15, 6.5 and 6.7), Python-only."
+description = "Test Qt desktop applications from Python: real objects instead of pixels, for Qt 5.15 and Qt 6, on Windows and Linux."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Sargis Khachatryan", email = "khachatryansargis2000@gmail.com" }]
-keywords = ["qt", "qml", "gui", "testing", "automation", "pyside", "pytest"]
+keywords = ["qt", "qt5", "qt6", "qml", "gui", "ui-testing", "test-automation", "pytest"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Framework :: Pytest",
   "Intended Audience :: Developers",
   "Operating System :: Microsoft :: Windows",
@@ -23,7 +23,9 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Quality Assurance",
   "Topic :: Software Development :: Testing",
+  "Typing :: Typed",
 ]
 dependencies = []
 
@@ -50,10 +52,11 @@ liberaqt = "liberaqt.pytest_plugin"
 [project.urls]
 Homepage = "https://github.com/sargis2000/LiberaQt"
 Documentation = "https://sargis2000.github.io/LiberaQt/"
+Changelog = "https://sargis2000.github.io/LiberaQt/CHANGELOG/"
 Issues = "https://github.com/sargis2000/LiberaQt/issues"
 
-# The version is the release tag's: v0.1.0-dev.8 builds 0.1.0.dev8, and a commit after it
-# 0.1.0.dev8+g<commit>, so there is no number here to forget. `only-version` takes the tag as it
+# The version is the release tag's: v0.2.0-dev.1 builds 0.2.0.dev1, and a commit after it
+# 0.2.0.dev1+g<commit>, so there is no number here to forget. `only-version` takes the tag as it
 # is; the default scheme guesses the next version instead, and refuses to guess past a dev tag.
 # 0.0 means unknown: a source tree without git history, or a clone without tags.
 [tool.hatch.version]
@@ -96,6 +99,21 @@ convention = "google"
 # The live-application suite is tests too, and additionally needs a bare `except` in its
 # cleanup helpers: a teardown that raises would mask the real failure it is unwinding.
 "tests/e2e/**" = ["D100", "D101", "D102", "D103", "D104", "BLE001"]
+
+# The annotations are part of what users get (src/liberaqt/py.typed), so CI checks them.
+[tool.mypy]
+# The package, and a test written as its users write them: what the package declares is for them.
+files = ["src/liberaqt", "tests/unit/typed_usage.py"]
+mypy_path = "src"
+explicit_package_bases = true
+python_version = "3.11"
+# A bare `dict` in a signature is "partially unknown" to a user's strict type checker.
+disallow_any_generics = true
+
+# An optional dependency without type information of its own.
+[[tool.mypy.overrides]]
+module = "yaml"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 # Only the no-Qt suite. The live tests under tests/e2e drive real applications -- Qt Assistant,

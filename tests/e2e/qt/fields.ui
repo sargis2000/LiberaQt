@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What a person fills in, and what comes in twice: fields that take only some texts, a password,
+     a menu, a list, a combo box and a row of tabs with two entries of one name, and a pane that can
+     be pushed shut. Designer shows it in its own preview (the `fields` fixture in
+     tests/e2e/conftest.py), so these are Qt's own widgets, made by Qt's own loader. -->
+<ui version="4.0">
+ <class>Fields</class>
+ <widget class="QMainWindow" name="Fields">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>720</width><height>440</height></rect></property>
+  <property name="windowTitle"><string>Fields</string></property>
+  <widget class="QWidget" name="all">
+   <layout class="QHBoxLayout" name="columns">
+    <item>
+     <layout class="QFormLayout" name="entries">
+      <item row="0" column="0">
+       <widget class="QLabel" name="caption">
+        <property name="text"><string>&amp;User  &amp;&amp;  team</string></property>
+        <property name="buddy"><cstring>user</cstring></property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QLineEdit" name="user">
+        <property name="placeholderText"><string>Your name</string></property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <widget class="QLineEdit" name="password">
+        <property name="echoMode"><enum>QLineEdit::Password</enum></property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <widget class="QLineEdit" name="brief">
+        <property name="maxLength"><number>5</number></property>
+       </widget>
+      </item>
+      <item row="3" column="1">
+       <widget class="QLineEdit" name="masked">
+        <property name="inputMask"><string>99-99;_</string></property>
+       </widget>
+      </item>
+      <item row="4" column="1">
+       <widget class="QLineEdit" name="fixed">
+        <property name="text"><string>fixed</string></property>
+        <property name="readOnly"><bool>true</bool></property>
+       </widget>
+      </item>
+      <item row="5" column="1">
+       <widget class="QSpinBox" name="number">
+        <property name="maximum"><number>10</number></property>
+        <property name="value"><number>9</number></property>
+       </widget>
+      </item>
+      <item row="6" column="1">
+       <widget class="QDateEdit" name="day">
+        <property name="date"><date><year>2026</year><month>1</month><day>2</day></date></property>
+        <property name="displayFormat"><string>yyyy-MM-dd</string></property>
+       </widget>
+      </item>
+      <item row="7" column="1">
+       <widget class="QComboBox" name="size">
+        <item><property name="text"><string>Small</string></property></item>
+        <item><property name="text"><string>Large</string></property></item>
+        <item><property name="text"><string>Large</string></property></item>
+       </widget>
+      </item>
+      <item row="8" column="1">
+       <widget class="QPushButton" name="save">
+        <property name="text"><string>&amp;Save &amp;&amp; close</string></property>
+        <property name="checkable"><bool>true</bool></property>
+       </widget>
+      </item>
+     </layout>
+    </item>
+    <item>
+     <layout class="QVBoxLayout" name="twice">
+      <item>
+       <widget class="QListWidget" name="fruit">
+        <item><property name="text"><string>Apple</string></property></item>
+        <item><property name="text"><string>Apple pie</string></property></item>
+        <item><property name="text"><string>Banana</string></property></item>
+        <item><property name="text"><string>Apple</string></property></item>
+        <item><property name="text"><string>Nuts &amp; more</string></property></item>
+       </widget>
+      </item>
+      <item>
+       <widget class="QTabWidget" name="tabs">
+        <property name="minimumSize"><size><width>400</width><height>60</height></size></property>
+        <property name="currentIndex"><number>0</number></property>
+        <widget class="QWidget" name="general"><attribute name="title"><string>&amp;General</string></attribute></widget>
+        <widget class="QWidget" name="extra1"><attribute name="title"><string>Extra</string></attribute></widget>
+        <widget class="QWidget" name="extra2"><attribute name="title"><string>Extra</string></attribute></widget>
+       </widget>
+      </item>
+      <item>
+       <widget class="QTextBrowser" name="help">
+        <property name="html"><string>&lt;p&gt;&lt;a href="#a"&gt;more&lt;/a&gt;, &lt;a href="#b"&gt;more&lt;/a&gt; and &lt;a href="#c"&gt;less&lt;/a&gt;&lt;/p&gt;</string></property>
+       </widget>
+      </item>
+     </layout>
+    </item>
+    <item>
+     <widget class="QSplitter" name="panes">
+      <property name="orientation"><enum>Qt::Horizontal</enum></property>
+      <widget class="QGroupBox" name="side">
+       <property name="title"><string>Side</string></property>
+       <layout class="QVBoxLayout" name="in_side">
+        <item>
+         <widget class="QPushButton" name="inside">
+          <property name="text"><string>Inside</string></property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+      <widget class="QTextEdit" name="notes"/>
+     </widget>
+    </item>
+   </layout>
+  </widget>
+  <widget class="QMenuBar" name="menubar">
+   <property name="geometry"><rect><x>0</x><y>0</y><width>720</width><height>22</height></rect></property>
+   <widget class="QMenu" name="recent">
+    <property name="title"><string>&amp;Recent</string></property>
+    <addaction name="first"/>
+    <addaction name="separator"/>
+    <addaction name="other"/>
+    <addaction name="second"/>
+   </widget>
+   <addaction name="recent"/>
+  </widget>
+  <action name="first">
+   <property name="checkable"><bool>true</bool></property>
+   <property name="text"><string>terms.txt</string></property>
+  </action>
+  <action name="other">
+   <property name="text"><string>notes.txt</string></property>
+  </action>
+  <action name="second">
+   <property name="checkable"><bool>true</bool></property>
+   <property name="text"><string>terms.txt</string></property>
+  </action>
+ </widget>
+ <tabstops>
+  <tabstop>user</tabstop>
+  <tabstop>password</tabstop>
+  <tabstop>brief</tabstop>
+ </tabstops>
+ <resources/>
+ <connections/>
+</ui>

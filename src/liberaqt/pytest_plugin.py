@@ -17,12 +17,13 @@ import re
 import sys
 import tomllib
 import warnings
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from . import LiberaQt
+from . import Application, LiberaQt, Window
 from .errors import LiberaQtError
 
 #: Every key ``liberaqt.toml`` understands under ``[liberaqt]``. Anything else is a typo, and a
@@ -97,12 +98,19 @@ def _load_config(rootdir: Path) -> dict[str, Any]:
 
     Returns:
         The ``[liberaqt]`` table, or ``{}``.
+
+    Raises:
+        pytest.UsageError: The file is not valid TOML, which names it: the parser's own message
+            has only a line and a column.
     """
     path = rootdir / "liberaqt.toml"
     if not path.exists():
         return {}
-    with open(path, "rb") as fh:
-        document = tomllib.load(fh)
+    try:
+        with open(path, "rb") as fh:
+            document = tomllib.load(fh)
+    except ValueError as exc:               # not TOML, or not UTF-8
+        raise pytest.UsageError(f"{path} cannot be read: {exc}") from exc
 
     section = document.get("liberaqt")
     if section is None:
@@ -167,15 +175,15 @@ def liberaqt_config(pytestconfig: Any) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="session")
-def liberaqt(pytestconfig: Any, liberaqt_config: dict[str, Any]):
+def liberaqt(pytestconfig: Any, liberaqt_config: dict[str, Any]) -> Iterator[LiberaQt]:
     """Session-scoped driver, closed when the run ends.
 
     Args:
         pytestconfig: The pytest config object.
-        liberaqt_config: Merged settings from :func:`liberaqt_config`.
+        liberaqt_config: Merged settings from ``liberaqt_config()``.
 
     Yields:
-        A :class:`~liberaqt.LiberaQt` shared by every test in the session.
+        A ``LiberaQt`` shared by every test in the session.
     """
     driver = LiberaQt(
         default_timeout=float(liberaqt_config.get("timeout", DEFAULT_TIMEOUT)),
@@ -195,7 +203,8 @@ def _no_application(pytestconfig: Any) -> str:
     return f"no application configured: {where}, no --liberaqt-exe, no LIBERAQT_EXE"
 
 
-def _launch(liberaqt: LiberaQt, liberaqt_config: dict[str, Any], pytestconfig: Any):
+def _launch(liberaqt: LiberaQt, liberaqt_config: dict[str, Any],
+            pytestconfig: Any) -> Application:
     exe = liberaqt_config.get("executable")
     if not exe:
         pytest.skip(_no_application(pytestconfig))
@@ -218,7 +227,8 @@ def _launch(liberaqt: LiberaQt, liberaqt_config: dict[str, Any], pytestconfig: A
 
 
 @pytest.fixture
-def app(liberaqt, liberaqt_config: dict[str, Any], pytestconfig: Any):
+def app(liberaqt: LiberaQt, liberaqt_config: dict[str, Any],
+        pytestconfig: Any) -> Iterator[Application]:
     """A fresh AUT process per test. Slower, but tests cannot leak state into each other."""
     application = _launch(liberaqt, liberaqt_config, pytestconfig)
     yield application
@@ -226,25 +236,31 @@ def app(liberaqt, liberaqt_config: dict[str, Any], pytestconfig: Any):
 
 
 @pytest.fixture(scope="session")
-def app_session(liberaqt, liberaqt_config: dict[str, Any], pytestconfig: Any):
-    """One AUT process for the whole session. Faster; use when tests are read-only."""
+def app_session(liberaqt: LiberaQt, liberaqt_config: dict[str, Any],
+                pytestconfig: Any) -> Iterator[Application]:
+    """One AUT process for the whole session. Faster; use when tests are read-only.
+
+    What one test leaves behind, the next one finds: a dialog that is still open, a changed
+    setting. When the application ends, every test after that fails, and the message names the one
+    it ended in. Only keys and mouse buttons that a test has held down are let go of after it.
+    """
     application = _launch(liberaqt, liberaqt_config, pytestconfig)
     yield application
     application.close()
 
 
 @pytest.fixture
-def win(app):
+def win(app: Application) -> Window:
     """The application's first window, for tests that only use one.
 
-    Built on :func:`app`, so it launches a fresh application per test. Asking for ``win``
-    alongside ``app_session`` therefore starts a *second* one; use ``app_session.window()``.
+    Built on ``app``, so it launches a fresh application per test. Asking for ``win`` alongside
+    ``app_session`` therefore starts a *second* one; use ``app_session.window()``.
 
     Args:
         app: The ``app`` fixture.
 
     Returns:
-        The first :class:`~liberaqt.window.Window`.
+        The first ``Window``.
     """
     return app.window()
 
@@ -293,8 +309,35 @@ def pytest_sessionstart(session: Any) -> None:
             pass
 
 
+def _running(driver: LiberaQt | None) -> list[Any]:
+    """The applications of the session's driver that nobody has closed yet."""
+    return [a for a in getattr(driver, "_apps", []) if not getattr(a, "_closed", False)]
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown(item: Any) -> None:
+    """Have the applications that tests share ready for the next one, before any fixture ends.
+
+    A key that a test held down when it failed would be held in the next test, which then types
+    with it. And an application that went during this test is only missed by the next one, whose
+    message is to say when it went.
+
+    Args:
+        item: The test item that has run.
+    """
+    for application in _running(item.config.stash.get(_DRIVER, None)):
+        session = application._session
+        try:
+            session.release_held()
+        except LiberaQtError as exc:
+            warnings.warn(f"liberaqt: keys or mouse buttons may still be held down after "
+                          f"{item.nodeid}: {exc}", stacklevel=1)
+        if session.transport.was_dropped and not session.transport.lost_during:
+            session.transport.lost_during = item.nodeid
+
+
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
-def pytest_runtest_makereport(item: Any, call: Any):
+def pytest_runtest_makereport(item: Any, call: Any) -> Generator[None, Any, None]:
     """Save diagnostics the moment a test body fails, while its applications are still running.
 
     Deliberately here rather than in a fixture's teardown. Teardown is too late for ``app``,
@@ -314,9 +357,7 @@ def pytest_runtest_makereport(item: Any, call: Any):
     report = outcome.get_result()
     setattr(item, f"_liberaqt_report_{report.when}", report)
     if report.when == "call" and report.failed:
-        driver = item.config.stash.get(_DRIVER, None)
-        if driver is not None:
-            _write_diagnostics(item, driver)
+        _write_diagnostics(item, item.config.stash.get(_DRIVER, None))
 
 
 def _stem(nodeid: str) -> str:
@@ -345,7 +386,7 @@ def _stem(nodeid: str) -> str:
     return f"{digest}_{name[-(150 - len(digest) - 1):].lstrip('_')}"
 
 
-def _write_diagnostics(item: Any, driver: LiberaQt) -> None:
+def _write_diagnostics(item: Any, driver: LiberaQt | None) -> None:
     """Save a screenshot and the last protocol messages for every application still running.
 
     Every one, not just the one a fixture owns: a test that opened a dialog in a second process,
@@ -354,9 +395,9 @@ def _write_diagnostics(item: Any, driver: LiberaQt) -> None:
 
     Args:
         item: The failed test item.
-        driver: The session's driver.
+        driver: The session's driver, or ``None`` when no test has asked for it.
     """
-    running = [a for a in getattr(driver, "_apps", []) if not getattr(a, "_closed", False)]
+    running = _running(driver)
     if not running:
         return
     outdir = Path(str(item.config.rootdir)) / TRACE_DIR

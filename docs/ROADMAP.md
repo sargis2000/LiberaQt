@@ -1,106 +1,78 @@
-# LiberaQT — Implementation plan
+# Roadmap
 
-Sizes assume one experienced C++/Qt developer plus one Python developer, or one person doing both
-at roughly double the elapsed time.
+What is planned after 0.1.0, the next things first. Nothing here has a date. What each version
+brought is in the [changelog](CHANGELOG.md).
 
-## Milestone 0 — Walking skeleton (2 weeks)
+## Next
 
-Goal: `click a button in a QWidget app from Python`, end to end, Linux + Qt 6.7 only.
+### The mouse in Qt Quick
 
-* Agent: generic plugin loads, TCP server, JSON framing, `session.ping`, `session.info`.
-* Agent: object registry, `object.find` with type + objectName only, `input.click`.
-* Client: transport, launcher, `Application`, `Window`, minimal `Locator.click()`.
-* One passing test against a real Qt application.
-* CI: Linux build of the agent.
+The largest gap. The items of a QML interface can be found, read, typed into and photographed, and
+they cannot be clicked. It takes:
 
-Exit criterion: was `pytest integration/` green in CI. That suite was deleted on 2026-08-17, so
-nothing now enforces it; CI builds the agent on four ABIs and runs the client's unit tests.
+* clicks, the wheel and drags sent to a `QQuickWindow`, with a check of what is in the way that
+  follows Qt Quick's own rules, which are not those of widgets;
+* `geometry` and `highlight()` for items;
+* a way into the scene inside a `QQuickWidget`, which is not reached at all today;
+* the `quick.*` commands: an expression evaluated in the context of an item, an item found by its
+  QML `id`, and a row of a `ListView` that has not been created yet.
 
-## Milestone 1 — Usable for real widget tests (4 weeks)
+### Waiting for animations and for the network
 
-* Full selector grammar + parser (client) and evaluator (agent).
-* Property get/set, invoke; QVariant <-> JSON converter with the full type table.
-* Input: type/fill/press/hover/double-click/right-click/wheel/drag.
-* Auto-wait + actionability checks + `sync.wait_idle`.
-* `expect()` assertion suite.
-* Item views: `widget.item_rect`, `widget.model_data`, `select_item`, `to_records()`.
-* Menus, tabs, dialogs, modal handling.
-* Screenshots.
-* Structured errors with near-miss diagnostics.
-* Windows build of the agent (MSVC) + Windows CI.
+An action waits until the application has nothing left to do. An animation that runs and a request
+that is under way do not count yet, so a test has to wait for their result itself.
 
-Exit criterion: a realistic 30-test suite against a nontrivial widget app, green three times in a
-row on both platforms.
+### Recording a test
 
-## Milestone 2 — QML / Qt Quick parity (3 weeks)
+`spy.py` and `codegen.py` in the client and the agent's `Recorder` exist, and nothing connects
+them. What is missing, in this order:
 
-* Splice `QQuickItem` tree into the object tree; QML type names; `qmlId` resolution.
-* `mapToScene` geometry, input delivery to `QQuickWindow`.
-* `quick.evaluate` (JS in item context), `quick.list_view_item` with forced delegate creation.
-* Animation-aware idle detection.
-* `QQuickWidget` / `QQuickView` embedding cases.
-* Sample QML app + test suite.
+1. register `record.start` and `record.stop` in `dispatcher.cpp`, and send a `record.action` event
+   for each action;
+2. capture typing: `recorder.cpp` does nothing yet when a field loses the focus, so a recording
+   would hold clicks alone;
+3. ask the agent whether each selector finds one object before it is written down, as
+   `liberaqt inspect` does;
+4. give the command line `liberaqt record`, and `launch()` its `record=`, which 0.1.0 left out;
+5. use a real application by hand and read what comes out. Nothing else says whether the recorded
+   actions are the ones a person would have written.
 
-Exit criterion: the same test scenario passes against a widget and a QML implementation of the
-same UI, with only selector strings differing.
+### More agents to download
 
-## Milestone 3 — Qt 5.15 support (1.5 weeks)
+For the Qt 6.2 to 6.4 that distributions such as Ubuntu 22.04 and Debian 12 bring, and for ARM.
+Today `liberaqt agents build` makes these on the machine itself.
 
-* Compatibility shims (`QRegExp` vs `QRegularExpression`, `QVariant` API changes,
-  `QWheelEvent`/`QMouseEvent` constructor differences, `qAsConst`, moc differences).
-* Second CI matrix dimension; agent artifacts for 5.15 on both platforms.
+### The documentation of every version on the site
 
-Exit criterion: identical test suite green on 5.15 and 6.7 without test-side changes.
+The site shows the newest final version, and each one takes the place of the one before. From 0.2.0 on
+it is to keep them all, with a menu to choose from. Each package has its own in any case, and
+`liberaqt docs` shows it.
 
-## Milestone 4 — Tooling and DX (3 weeks)
+## Later
 
-* Recorder — mostly built, not wired. `spy.py`, `codegen.py`, `liberaqt record` and the agent's
-  `Recorder` event filter all exist; `liberaqt record` still fails at once because nothing
-  registers the commands. Remaining, in order:
-  1. register `record.start` / `record.stop` in `dispatcher.cpp` and emit the `record.action`
-     event from the filter;
-  2. capture text entry — `recorder.cpp`'s `FocusOut` branch is empty, so today a recording
-     contains clicks and nothing typed;
-  3. verify each selector is unique by re-running it through the engine before emitting, or the
-     generated test will not resolve;
-  4. drive a real application by hand and read what comes out. Nothing else will tell you
-     whether the inferred actions are the ones a person would have written.
-* `liberaqt inspect`: live object tree browser + REPL + `--coverage` report on `objectName` usage.
-* `liberaqt doctor`.
-* pytest plugin polish: screenshot + protocol trace on failure, `--slowmo`, `--headless`.
-* Agent distribution: GitHub Releases + `liberaqt agents install`.
-* Documentation site, and a migration guide for suites written against another tool.
+* Attach to a program that is already running. [Injection](INJECTION.md) describes the ways.
+* Compare a window with a stored picture of it.
+* Click the part of a target that shows when something covers its middle.
+* Touch, gestures and input methods.
+* Several commands in one message, for speed.
 
-Exit criterion: a developer with no context can go from `pip install` to a passing recorded test
-in under 15 minutes on a fresh machine.
+## What 1.0 means
 
-## Milestone 5 — Hardening (ongoing)
+* Widgets and QML, the mouse included, on Qt 5.15 and Qt 6, on Windows and Linux.
+* The live tests, which drive real applications, run for every change. Today CI runs the client's
+  own tests and starts every agent once. The live tests are run by hand before a release.
+* A recorded test runs.
+* A new version breaks no test without a warning in the one before it.
+* The protocol comes with tests of its own, so that somebody else could write an agent or a client.
+* No crash of a tested application is known that the agent caused.
 
-* Attach-to-running-process (Linux ptrace, Windows CreateRemoteThread).
-* Visual comparison assertions with masking.
-* Video/trace recording of a run.
-* Multi-process apps (child process auto-attach).
-* Qt 6.8/6.9 as they land; keep the matrix to N-2 minor versions.
-* Performance: batch commands, client-side object cache with invalidation on `object.destroyed`.
+## What could go wrong
 
----
-
-## Risk register
-
-| Risk | Impact | Mitigation |
-| --- | --- | --- |
-| Agent ABI mismatch with user's Qt build | High — nothing works | Auto-detect, fail loudly with a fix command; ship build-from-source path; recommend in-app embed for teams that build their own Qt |
-| Windows EDR flags injection | High for enterprise adoption | Prefer generic-plugin mechanism (no injection at all); sign binaries; document the in-app embed alternative |
-| Flaky idle detection (custom event loops, threads) | Medium — flaky tests | Layered heuristics + explicit escape hatches; make idle policy configurable per action |
-| Virtualised views (ListView delegates not created) | Medium | Explicit `list_view_item` that scrolls/forces creation rather than pretending the item exists |
-| Custom-painted widgets with no child objects | Medium | Document coordinate + property fallbacks; encourage `QAccessible` in the AUT |
-| Scope creep into image matching / multi-language | Medium — never ships | Written non-goals; revisit only after Milestone 4 |
-| Bus factor on the C++ agent | Medium | Keep the agent small; push all logic that can live in Python into Python |
-
-## Definition of done for v1.0
-
-* Widget + QML, Qt 5.15 + 6.7, Windows + Linux, all green in CI on every commit.
-* Recorder produces runnable tests against real applications (there are no sample apps).
-* Documented protocol with a conformance test suite (so alternative agents are possible).
-* Zero known crashes of the AUT caused by the agent.
-* `pip install liberaqt && liberaqt doctor` gives a clean bill of health on a stock machine.
+| Risk | What is done about it |
+| --- | --- |
+| The agent does not match the application's Qt | The application's own files say what it needs. A launch that cannot work is refused with the command that fixes it, and an agent can be built from source |
+| Qt changes a private function that the agent uses | They are few and in one file, `compat.h`. Every Qt version is tried before it is called supported |
+| Security software on Windows distrusts a library that it does not know | Qt itself loads the agent, as it loads any plugin; nothing is forced into the application from outside. The files are not signed yet |
+| An application looks settled when it is not, or never does | Idle is measured in the application's own time. `wait_for_idle()`, `wait_for_signal()` and `expect()` are there where that is not enough |
+| A widget paints its own contents and has no objects inside | Its slots can be listed and called, and clicks can go to a position in it |
+| Few people know the C++ part | It is kept small: whatever can live in Python does |

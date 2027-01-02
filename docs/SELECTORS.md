@@ -14,9 +14,10 @@ All three compile to the same selector JSON that goes over the wire
 (`{"steps": [{"type": "QPushButton", "objectName": "okButton"}], ...}`, see `PROTOCOL.md`). The
 string form exists because it is compact and greppable; the keyword form because it needs no
 quoting. In the keyword and dict forms, `type` and `objectName` are structural, `index=` means
-`:nth()`, a boolean `visible=True` / `enabled=True` / `checked=True` / `focused=True` is the
-pseudo-class, and every other key is an exact property match. A single step only: use the string
-form for `>` and descendant chains.
+`:nth()`, `first=True` and `last=True` are `:first` and `:last`, and `visible=True`,
+`enabled=True`, `checked=True` and `focused=True` are the pseudo-classes. The first three of those
+take `False` as well, for what does not show, is switched off or is not ticked. Every other key is
+an exact property match. A single step only: use the string form for `>` and descendant chains.
 
 ## 2. Grammar
 
@@ -44,40 +45,47 @@ Examples:
 QDialog#settings > QPushButton[text='Apply']
 QTableView QLineEdit:visible
 *[accessibleName^='Volume']:enabled
-QLabel[text~='^Total: \\d+']
+QLabel[text~='^Total: \d+']
 QListView:has(QLabel[text='Inbox'])
 ```
 
 Type matching walks `QMetaObject::superClass()`, so `QAbstractButton` matches `QPushButton`,
 `QCheckBox`, and your `MyFancyButton`. Exact-class matching is `QPushButton!` (trailing bang).
 
+`#` takes a name of letters, digits and `_`. Any other one is written as an attribute,
+`[objectName='error-message']`, and the error for `#error-message` says so.
+
+`:visible` is what shows, wherever on the screen: not what is hidden, nor what is cut away entirely
+by what it lies in, as in a dock behind another one. What is scrolled away or covered counts as
+showing: [the whole list](guide/actions.md#what-shows-and-what-does-not).
+
 `:checked` is what a user sees ticked: not a box that shows the dash of a third state, nor a group
 box without a tick box, although Qt's `checked` is true for both. `:nth(N)` counts from 0.
 
 **Quoted values and backslashes.** A value may be quoted with `'` or `"`; inside the quotes
 `\'`, `\"` and `\\` are escapes and every other backslash is kept, so
-`r"QLabel[text~='^Total: \d+']"` reaches the agent as `^Total: \d+`. Releases up to
-0.1.0-dev.4 removed every backslash (`\d+` arrived as `d+` and matched nothing); doubling it, as
-above, works on both.
+`r"QLabel[text~='^Total: \d+']"` reaches the agent as `^Total: \d+`. Write it as a raw string, or
+Python takes the backslashes first.
 
 ## 3. Attribute keys
 
-Two keys are special, and every other key is read as a Qt property with `QObject::property()`:
+Four keys are special, and every other key is read as a Qt property with `QObject::property()`:
 
 | Key | Meaning |
 | --- | --- |
-| `text` | Display text: the first non-empty of `text`, `title`, `windowTitle`, `plainText`, `currentText`, `displayText` and `placeholderText`. Mnemonic `&` is stripped and whitespace collapsed. Because of the `placeholderText` fallback, an empty field whose placeholder is "Search" has the text "Search". |
+| `text` | What the object says, as `loc.text` reads it. Of a field that is what it holds, and nothing when it is empty; its hint is `placeholderText`. Of anything else it is the first non-empty of `text`, `title`, `windowTitle`, `plainText`, `currentText` and `displayText`, as it reads on the screen: without the `&` that marks a shortcut, and with white space collapsed. |
 | `objectName` | `QObject::objectName()`. Same as `#name`, for names that are not identifiers. |
+| `visible`, `checked` | The same as `:visible` and `:checked`. `[checked='false']` is what can be ticked and is not, so neither a box that shows the dash nor an ordinary button. |
 | anything else | `QObject::property(key)`, converted to a string. Any `Q_PROPERTY` works (`toolTip`, `accessibleName`, `checkable`, `placeholderText`, `windowTitle`), and so does a dynamic property. A key that is not a property reads as empty -- no error -- so it matches nothing, and with `!=` everything. |
 
 `=` and `!=` compare with whitespace collapsed on both sides; `*=`, `^=` and `$=` are exact
 substring tests; `~=` is a `QRegularExpression` search (anchor it with `^` and `$` yourself). One
 that does not compile raises `InvalidSelectorError`, as a selector that does not parse does.
 
-!!! failure "Planned keys that do not exist yet"
-    Earlier revisions of this document listed `qmlId`, `path`, `index` and `role` as synthetic
-    keys. None is implemented: each is looked up as a Qt property, finds none, and matches nothing.
-    For position, use `:nth(N)` or `index=` in the keyword form.
+!!! note "There is no key for a QML `id`, a role or a position"
+    `[id=...]`, `[role=...]` and `[index=...]` are looked up as Qt properties like any other key, and
+    match nothing. Give a QML item an `objectName`. For a position, use `:nth(N)`, or `index=` in the
+    keyword form.
 
 ## 4. QWidget vs QML — one API
 
@@ -115,16 +123,17 @@ matches too. This needs an agent built with Qt Quick: check `app.capabilities["q
   QObject parent is a child of both (every child declared on a Qt Quick Controls control is), and
   a descendant step is searched beneath every match of the step before it, so in `QWidget
   QLineEdit` a field sits inside several QWidgets. So `.count` counts objects and `:nth(i)` the
-  i-th object. An agent from 0.1.0-dev.6 or older reported an object once per path.
-* A locator resolving to >1 object raises `AmbiguousSelectorError`. Opt out with `.first`,
-  `.last` or `.nth(i)`. There is no `strict=False`: keyword arguments to `locator()` are an
-  alternative *to* a selector string, so passing both raises `InvalidSelectorError`.
+  i-th object.
+* A locator resolving to >1 object raises `AmbiguousSelectorError`, and so does a row, an item or a
+  cell of which there are several. Opt out with `.first`, `.last` or `.nth(i)`. There is no
+  `strict=False`: keyword arguments to `locator()` are an alternative *to* a selector string, so
+  passing both raises `InvalidSelectorError`.
 * `.filter(has=..., has_text=...)` narrows without a second round trip: the filter is compiled
   into the same selector and evaluated by the agent. `has_text` means *contains*.
   `.filter(has_not=...)` keeps what contains no match. It travels as the step's own `has_not`
-  field and needs an agent that lists `has_not` among its selector features (anything newer than
-  0.1.0-dev.4); on one that does not, the client raises `UnsupportedOperationError` instead of sending
-  a condition that would be ignored.
+  field. The agent says which selector features it evaluates, and to one that does not list a
+  feature the client raises `UnsupportedOperationError` instead of sending a condition that would
+  be ignored.
 
 ## 6. Chaining
 
@@ -133,8 +142,10 @@ row = win.locator("QTableView#orders").row(has_text="INV-1042")
 row.locator("QPushButton[text='Void']").click()
 ```
 
-Chained locators produce nested `SelectorNode`s with `root` set to the parent's resolved handle at
-action time, so intermediate resolution failures are retried too.
+A window, a row, a cell and what `.first`, `.last`, `.nth(i)` or `.all()` gives is one object, and
+what is looked for below it is looked for inside that object, however many steps follow. It is found
+anew for each action, so a row that is not there yet is waited for too. Below any other locator, the
+next step simply becomes a part of the selector.
 
 Rows and cells are not objects, so what a selector finds in a row is the widgets the view shows
 there: one that the application put in a cell (`setCellWidget()`, `setItemWidget()`,
@@ -158,7 +169,7 @@ orders:
 ```
 
 ```python
-app = qd.launch("./app", object_map="objects.yaml")
+app = lq.launch("./app", object_map="objects.yaml")
 win.obj("login.submit").click()
 ```
 
@@ -166,8 +177,7 @@ Object maps need PyYAML: `pip install "liberaqt[yaml]"`. `liberaqt inspect --map
 objects.yaml` writes a first draft from a running app, one entry per uniquely addressable object,
 and `liberaqt inspect --validate objects.yaml` checks that every entry still resolves uniquely, and
 exits non-zero when one does not -- a cheap way to find selectors broken by a refactor before the
-whole suite goes red. (The recorder is designed to write entries here too, but is not wired up
-yet.)
+whole suite goes red.
 
 ## 8. Anti-patterns
 

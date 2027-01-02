@@ -2,12 +2,11 @@
 # Copyright 2026 Sargis Khachatryan
 """What an application opens outside itself, and what turns out to be there.
 
-A Help menu, an "online documentation" button or a link in an About box hands a URL or a
-document to the desktop, which shows it in a browser or viewer the application knows nothing
-about -- so no agent inside a Qt application could ever see the page. What it can see is the
-hand-off. While a capture runs, the agent stands in for it and records each URL, and the page
-itself is then read from Python with :meth:`OpenedUrl.fetch`, the same way on every platform and
-with no browser at all.
+A Help menu, an "online documentation" button or a link in an About box hands a URL or a document to
+the desktop, which shows it in a browser or viewer the application knows nothing about -- so no
+agent inside a Qt application could ever see the page. What it can see is the hand-off. While a
+capture runs, the agent stands in for it and records each URL, and the page itself is then read from
+Python with ``OpenedUrl.fetch()``, the same way on every platform and with no browser at all.
 
 The agent intercepts two routes, because real applications use both:
 
@@ -15,11 +14,11 @@ The agent intercepts two routes, because real applications use both:
 * On Windows, the shell directly -- ``ShellExecuteA``/``W`` and ``ShellExecuteExA``/``W`` --
   which is how Libero's Help menu opens its pages, from a part of Libero that is not Qt.
 
-Not seen: a browser started as a program (``QProcess``, ``CreateProcess``, ``system("xdg-open
-...")`` on Linux), a shell function looked up with ``GetProcAddress``, and a module loaded after
-the capture started. :meth:`~liberaqt.application.Application.expect_opened` also watches for the
-other two things documentation can open as -- a new window inside the application, or a Qt
-application started as a child process -- so a help entry is accounted for whichever it does.
+Not seen: a browser started as a program (``QProcess``, ``CreateProcess``,
+``system("xdg-open ...")`` on Linux), a shell function looked up with ``GetProcAddress``, and a
+module loaded after the capture started. ``Application.expect_opened()`` also watches for the other
+two things documentation can open as -- a new window inside the application, or a Qt application
+started as a child process -- so a help entry is accounted for whichever it does.
 """
 
 from __future__ import annotations
@@ -36,7 +35,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .errors import FetchError, LiberaQtError
+from .errors import FetchError, InvalidArgumentError, LiberaQtError
 from .protocol import Cmd
 from .waits import retry
 
@@ -53,7 +52,7 @@ DEFAULT_SCHEMES = ("http", "https", "file")
 #: and honest about what is asking.
 USER_AGENT = "Mozilla/5.0 (compatible; liberaqt documentation check)"
 
-#: What :meth:`~liberaqt.application.Application.expect_opened` can report.
+#: What ``Application.expect_opened()`` can report.
 KINDS = ("url", "process", "window")
 
 
@@ -88,7 +87,7 @@ class OpenedUrl:
     elapsed_ms: int = 0
 
     @classmethod
-    def from_agent(cls, entry: dict) -> OpenedUrl:
+    def from_agent(cls, entry: dict[str, Any]) -> OpenedUrl:
         """Build one from an entry of ``desktop.opened_urls``.
 
         Args:
@@ -110,15 +109,15 @@ class OpenedUrl:
         """The local document, or ``None`` for anything that is not a ``file:`` URL."""
         return Path(self.local_file) if self.local_file else None
 
-    def fetch(self, timeout: float = 20.0) -> Page:
+    def fetch(self, *, timeout: float = 20.0) -> Page:
         """Read what the desktop would have shown: the web page, or the local document.
 
         Args:
             timeout: Seconds to wait for a web server.
 
         Returns:
-            The :class:`Page`. A server that answers with an error status still returns one,
-            whose :attr:`~Page.status` says so.
+            The ``Page``. A server that answers with an error status still returns one, whose
+            ``Page.status`` says so.
 
         Raises:
             FetchError: There is nothing to read at all: no such file, no route to the host,
@@ -131,9 +130,9 @@ class OpenedUrl:
 
 @dataclass(frozen=True)
 class Opened:
-    """What an action opened, as :meth:`~liberaqt.application.Application.expect_opened` saw it.
+    """What an action opened, as ``Application.expect_opened()`` saw it.
 
-    Exactly one of :attr:`url`, :attr:`child` and :attr:`window` is set, matching :attr:`kind`.
+    Exactly one of ``url``, ``child`` and ``window`` is set, matching ``kind``.
 
     Attributes:
         kind: ``"url"`` for a URL or document handed to the desktop, ``"process"`` for a Qt
@@ -141,7 +140,7 @@ class Opened:
             application itself.
         url: What was handed to the desktop.
         child: The child's agent; drive it with
-            :meth:`~liberaqt.application.Application.attach_child`.
+            ``Application.attach_child()``.
         window: The new window.
     """
 
@@ -203,7 +202,7 @@ class Page:
 
     Attributes:
         url: What was asked for.
-        final_url: Where it ended up after redirects; the same as :attr:`url` for a local file.
+        final_url: Where it ended up after redirects; the same as ``url`` for a local file.
         status: The HTTP status, or ``None`` for a local file.
         content_type: The media type, e.g. ``"text/html"`` or ``"application/pdf"``.
         body: The raw bytes.
@@ -222,7 +221,7 @@ class Page:
 
     @property
     def is_html(self) -> bool:
-        """Whether this is an HTML page, which :attr:`title` and :attr:`text` can read."""
+        """Whether this is an HTML page, which ``title`` and ``text`` can read."""
         return "html" in self.content_type.lower()
 
     @cached_property
@@ -276,7 +275,7 @@ def _read_file(url: str, path: Path) -> Page:
     return Page(url=url, final_url=url, status=None, content_type=kind, body=body)
 
 
-def fetch(url: str, timeout: float = 20.0) -> Page:
+def fetch(url: str, *, timeout: float = 20.0) -> Page:
     """Read a URL the way a browser's first request would: redirects followed, nothing run.
 
     Pure standard library, so it behaves the same on Windows, Linux and macOS.
@@ -286,7 +285,7 @@ def fetch(url: str, timeout: float = 20.0) -> Page:
         timeout: Seconds to wait for a web server.
 
     Returns:
-        The :class:`Page`. An error status is a page too: check :attr:`Page.ok`.
+        The ``Page``. An error status is a page too: check ``Page.ok``.
 
     Raises:
         FetchError: Nothing could be read: no such file, no route to the host, no answer in
@@ -325,9 +324,9 @@ def fetch(url: str, timeout: float = 20.0) -> Page:
 class UrlCapture:
     """A running capture of what the application hands to the desktop.
 
-    Obtained from :meth:`~liberaqt.application.Application.capture_urls`, already started. Use
-    it as a context manager so the capture is always released: while it runs, the application's
-    links go to the capture rather than to a browser, unless ``passthrough`` was asked for.
+    Obtained from ``Application.capture_urls()``, already started. Use it as a context manager so
+    the capture is always released: while it runs, the application's links go to the capture rather
+    than to a browser, unless ``passthrough`` was asked for.
 
     Args:
         session: The application's session.
@@ -335,10 +334,10 @@ class UrlCapture:
         passthrough: Also let the desktop open each one, as it would have without a capture.
     """
 
-    def __init__(self, session: Session, schemes: Iterable[str] = DEFAULT_SCHEMES,
+    def __init__(self, session: Session, schemes: str | Iterable[str] = DEFAULT_SCHEMES,
                  passthrough: bool = False):
         self._session = session
-        self.schemes = tuple(schemes)
+        self.schemes: tuple[str, ...] = (schemes,) if isinstance(schemes, str) else tuple(schemes)
         self.passthrough = passthrough
         #: The routes the agent intercepts, e.g. ``("QDesktopServices", "ShellExecuteA")``.
         self.routes: tuple[str, ...] = ()
@@ -386,8 +385,8 @@ class UrlCapture:
             self._seen = [OpenedUrl.from_agent(e) for e in out.get("urls", [])]
         return list(self._seen)
 
-    def wait(self, timeout: float = 10.0) -> OpenedUrl:
-        """Wait for the next URL that :meth:`wait` has not returned yet.
+    def wait(self, *, timeout: float = 10.0) -> OpenedUrl:
+        """Wait for the next URL that ``wait()`` has not returned yet.
 
         Args:
             timeout: Seconds to wait.
@@ -396,7 +395,7 @@ class UrlCapture:
             The URL.
 
         Raises:
-            TimeoutError: Nothing new was opened in time.
+            LiberaQtTimeoutError: Nothing new was opened in time.
         """
         def once() -> OpenedUrl:
             urls = self.urls
@@ -434,7 +433,7 @@ def _routes(routes: Iterable[str]) -> str:
 class ExpectOpened:
     """Waits, at the end of a ``with`` block, for whatever the block made the application open.
 
-    Obtained from :meth:`~liberaqt.application.Application.expect_opened`; see there.
+    Obtained from ``Application.expect_opened()``; see there.
 
     Args:
         app: The application acting.
@@ -446,9 +445,9 @@ class ExpectOpened:
     """
 
     def __init__(self, app: Application, timeout: float = 10.0, kind: str | None = None,
-                 schemes: Iterable[str] = DEFAULT_SCHEMES, passthrough: bool = False):
+                 schemes: str | Iterable[str] = DEFAULT_SCHEMES, passthrough: bool = False):
         if kind is not None and kind not in KINDS:
-            raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
+            raise InvalidArgumentError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
         self._app = app
         self.timeout = timeout
         self.kind = kind

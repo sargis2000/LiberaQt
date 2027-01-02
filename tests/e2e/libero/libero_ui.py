@@ -585,8 +585,8 @@ class LiberoApp:
         _type_into(dlg.obj("wizard.project_name"), name)
         _type_into(dlg.obj("wizard.project_location"), str(location))
         dlg.obj("wizard.next").click()
-        # The device page fills from a worker; item() retries until the part is there.
-        dlg.obj("wizard.part_list").item(part, timeout=60.0)
+        # The device page fills from a worker.
+        dlg.obj("wizard.part_list").item(part).resolve(timeout=60.0)
         dlg.obj("wizard.part_list").select_item(text=part)
         dlg.obj("wizard.finish").click(timeout=30.0)
         if not poll(lambda: f"{name}.prjx" in self.main.title, 120.0):
@@ -687,7 +687,7 @@ class Catalog:
         it reads that category's cores.
         """
         view = self.view
-        view.row(index=0, timeout=120.0)
+        view.row(index=0).resolve(timeout=120.0)
         # A slot, called rather than clicked: every core row then has an area to right-click.
         view.invoke("expandAll")
         previous: list[tuple[str, str]] = []
@@ -696,7 +696,7 @@ class Catalog:
             rows = fresh(lambda: [
                 CatalogCore(c, i, core, str(category.get("Name", "")))
                 for c, category in enumerate(view.to_records())
-                for i, core in enumerate(view.row(index=c, timeout=0).to_records())])
+                for i, core in enumerate(view.row(index=c).to_records())])
             keys = [(r.name, r.version) for r in rows]
             if keys == previous or time.monotonic() > deadline:
                 return rows
@@ -722,28 +722,27 @@ class Catalog:
                 return core
         raise LiberoStepError("catalog", f"the Catalog lists no {name} {version or ''}")
 
-    def cell(self, core: CatalogCore):
-        """The core's Name cell, checked to still read the core's name.
+    def _at(self, core: CatalogCore):
+        """The Name cell at the core's place now: a list of one, or of none if it is past the end.
 
-        Name, because Function and Size are zero-width and a right-click needs an area.
+        Name, because Function and Size are zero-width and a right-click needs an area. And what
+        ``all()`` returns stays that very cell, whereas ``cell()`` alone is whichever is there.
         """
+        return self.view.row(index=core.category).cell(core.index, "Name").all()
+
+    def cell(self, core: CatalogCore):
+        """The core's Name cell, checked to still read the core's name."""
         self.libero.show_tab("Catalog")
-        try:
-            cell = self.view.row(index=core.category, timeout=0).cell(core.index, "Name",
-                                                                      timeout=0)
-            text = cell.text
-        except ObjectNotFoundError:     # the category is shorter than it was
-            text = None
-        if text != core.name:
+        found = self._at(core)
+        if not found or found[0].text != core.name:
             # Downloading a core merges its duplicate listing into one row, which shifts every
             # row after it in that category.
-            moved = self.relocate(core)
-            cell = self.view.row(index=moved.category, timeout=0).cell(moved.index, "Name",
-                                                                       timeout=0)
-            if cell.text != core.name:
-                raise LiberoStepError("address", f"row {core.path} reads {cell.text!r} now, "
+            found = self._at(self.relocate(core))
+            if not found or found[0].text != core.name:
+                now = repr(found[0].text) if found else "nothing"
+                raise LiberoStepError("address", f"row {core.path} reads {now} now, "
                                                  f"and {core.name} could not be found again")
-        return cell
+        return found[0]
 
     def menu(self, core: CatalogCore) -> list[str]:
         """What the core's context menu offers, read and closed without choosing."""

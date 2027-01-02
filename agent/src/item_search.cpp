@@ -44,23 +44,26 @@ class Look
 {
 public:
     // `branches` and `parts` count what the lookup has loaded, and go on from what they hold.
-    Look(const QAbstractItemView *view, const ItemSearch::Wanted &wanted, int *branches, int *parts)
+    Look(const QAbstractItemView *view, const ItemSearch::Wanted &wanted, int enough, int *branches,
+         int *parts)
         : m_tree(qobject_cast<const QTreeView *>(view)), m_opensRows(opensRows(view)),
-          m_model(view->model()), m_wanted(wanted), m_branches(branches), m_parts(parts)
+          m_model(view->model()), m_wanted(wanted), m_enough(enough), m_branches(branches),
+          m_parts(parts)
     {
     }
 
-    QModelIndex find(const QModelIndex &parent)
+    // The matches of the first of these places that has any.
+    QList<QModelIndex> find(const QModelIndex &parent)
     {
-        QModelIndex found = inOpenRows(parent);
+        inOpenRows(parent);
         m_sinceOpen.start();
-        if (!found.isValid())
-            found = inClosedRows();
-        if (!found.isValid())
-            found = inRowsToCome(parent);
-        if (!found.isValid())
-            found = inUnloadedRows();
-        return found;
+        if (m_found.isEmpty())
+            inClosedRows();
+        if (m_found.isEmpty())
+            inRowsToCome(parent);
+        if (m_found.isEmpty())
+            inUnloadedRows();
+        return m_found;
     }
 
     bool outOfBranches() const { return m_outOfBranches; }
@@ -95,14 +98,16 @@ private:
         return {};
     }
 
+    bool hasEnough() const { return m_enough > 0 && m_found.size() >= m_enough; }
+
     // Goes through the rows of a level, and through what is beneath each row that `enter` says yes
-    // to, in the order that a tree shows them in. Children hang off column 0, whichever cell of
-    // their parent matches.
+    // to, in the order that a tree shows them in, and collects those that match. Children hang off
+    // column 0, whichever cell of their parent matches.
     template <typename Enter>
-    QModelIndex walk(const Level &top, const Enter &enter) const
+    void walk(const Level &top, const Enter &enter)
     {
         QVector<Level> levels{top};
-        while (!levels.isEmpty()) {
+        while (!levels.isEmpty() && !hasEnough()) {
             Level &at = levels.last();
             if (at.row >= at.rows) {
                 levels.removeLast();
@@ -111,19 +116,18 @@ private:
             const int row = at.row++;
             const QModelIndex found = inRow(at, row);
             if (found.isValid())
-                return found;
+                m_found.append(found);
             if (!m_tree && !m_opensRows)
                 continue;  // a list or a table shows nothing beneath a row
             const QModelIndex first = m_model->index(row, 0, at.parent);
             if (m_model->hasChildren(first) && enter(first))
                 levels.append(beneath(first));
         }
-        return {};
     }
 
-    QModelIndex inOpenRows(const QModelIndex &parent)
+    void inOpenRows(const QModelIndex &parent)
     {
-        return walk(beneath(parent), [this](const QModelIndex &row) {
+        walk(beneath(parent), [this](const QModelIndex &row) {
             if (m_tree && m_tree->isExpanded(row)) {
                 if (m_model->canFetchMore(row))
                     m_unfinished.append(QPersistentModelIndex(row));
@@ -136,19 +140,18 @@ private:
     }
 
     // The rows that the view loads as a user scrolls towards the end of those it has.
-    QModelIndex inRowsToCome(const QModelIndex &parent)
+    void inRowsToCome(const QModelIndex &parent)
     {
-        QModelIndex found = inPartsOf(parent);
-        for (int i = 0; i < m_unfinished.size() && !found.isValid(); ++i) {
+        inPartsOf(parent);
+        for (int i = 0; i < m_unfinished.size() && m_found.isEmpty(); ++i) {
             if (m_unfinished.at(i).isValid())  // not removed while another one was loaded
-                found = inPartsOf(m_unfinished.at(i));
+                inPartsOf(m_unfinished.at(i));
         }
-        return found;
     }
 
-    QModelIndex inPartsOf(const QPersistentModelIndex &branch)
+    void inPartsOf(const QPersistentModelIndex &branch)
     {
-        while (!m_outOfTime && m_model->canFetchMore(branch)) {
+        while (m_found.isEmpty() && !m_outOfTime && m_model->canFetchMore(branch)) {
             if (*m_parts >= ItemSearch::MaxParts || m_sinceOpen.elapsed() > ItemSearch::MaxLookMs) {
                 m_outOfParts = true;
                 break;
@@ -159,11 +162,8 @@ private:
             // A model that loads on another thread has nothing new yet: the client looks again.
             if (m_model->rowCount(branch) <= before)
                 break;
-            const QModelIndex found = walkClosed(beneath(branch, before));
-            if (found.isValid())
-                return found;
+            walkClosed(beneath(branch, before));
         }
-        return {};
     }
 
     // Goes into a closed row as far as it is loaded, and remembers it when there is more to load.
@@ -178,21 +178,19 @@ private:
         return !m_outOfTime && depthOf(row) <= ItemSearch::MaxDepth;
     }
 
-    QModelIndex walkClosed(const Level &top)
+    void walkClosed(const Level &top)
     {
-        return walk(top, [this](const QModelIndex &row) { return enterClosed(row); });
+        walk(top, [this](const QModelIndex &row) { return enterClosed(row); });
     }
 
-    QModelIndex inClosedRows()
+    void inClosedRows()
     {
         for (const QModelIndex &row : std::as_const(m_closed)) {
-            if (!enterClosed(row))
-                continue;
-            const QModelIndex found = walkClosed(beneath(row));
-            if (found.isValid())
-                return found;
+            if (hasEnough())
+                return;
+            if (enterClosed(row))
+                walkClosed(beneath(row));
         }
-        return {};
     }
 
     void loadLater(const QModelIndex &row)
@@ -204,9 +202,9 @@ private:
             m_outOfBranches = true;
     }
 
-    QModelIndex inUnloadedRows()
+    void inUnloadedRows()
     {
-        while (!m_unloaded.isEmpty()) {
+        while (!m_unloaded.isEmpty() && m_found.isEmpty()) {
             QList<QPersistentModelIndex> &nearest = m_unloaded.first();
             if (nearest.isEmpty()) {
                 m_unloaded.erase(m_unloaded.begin());
@@ -225,21 +223,20 @@ private:
             // A model that loads on another thread has nothing new yet: the client looks again.
             if (m_model->rowCount(branch) <= before)
                 continue;
-            const QModelIndex found = walkClosed(beneath(branch, before));
-            if (found.isValid())
-                return found;
+            walkClosed(beneath(branch, before));
             if (m_model->canFetchMore(branch))
                 loadLater(branch);
         }
-        return {};
     }
 
     const QTreeView *m_tree;    // the view, when it is one
     const bool m_opensRows;
     QAbstractItemModel *m_model;
     const ItemSearch::Wanted &m_wanted;
+    const int m_enough;
     int *m_branches;
     int *m_parts;
+    QList<QModelIndex> m_found;
     QList<QModelIndex> m_closed;                            // in the order the view shows them
     QList<QPersistentModelIndex> m_unfinished;              // open rows with more to load
     QMap<int, QList<QPersistentModelIndex>> m_unloaded;     // closed ones, by how far down
@@ -257,8 +254,9 @@ bool ItemSearch::Wanted::readBy(const QModelIndex &cell) const
     return contains ? shown.contains(text) : shown == text;
 }
 
-QModelIndex ItemSearch::find(QAbstractItemView *view, const QModelIndex &parent,
-                             const QString &scope, const Wanted &wanted, QString *stopped)
+QList<QModelIndex> ItemSearch::find(QAbstractItemView *view, const QModelIndex &parent,
+                                    const QString &scope, const Wanted &wanted, int enough,
+                                    QString *stopped)
 {
     for (auto it = m_lookups.begin(); it != m_lookups.end();) {
         if (it->sinceLast.elapsed() > LookupOverMs)
@@ -270,12 +268,12 @@ QModelIndex ItemSearch::find(QAbstractItemView *view, const QModelIndex &parent,
     Lookup lookup = m_lookups.take(key);
 
     const QPersistentModelIndex top = parent;  // what is loaded may move it
-    Look look(view, wanted, &lookup.branches, &lookup.parts);
-    const QModelIndex found = look.find(parent);
-    if (found.isValid())
-        return found;
-    lookup.sinceLast.start();
-    m_lookups.insert(key, lookup);
+    Look look(view, wanted, enough, &lookup.branches, &lookup.parts);
+    const QList<QModelIndex> found = look.find(parent);
+    if (found.isEmpty()) {
+        lookup.sinceLast.start();
+        m_lookups.insert(key, lookup);
+    }
 
     if (look.outOfBranches() || look.outOfTime()) {
         *stopped = QStringLiteral("the search stopped after %1, so look first for the row that it "
@@ -287,7 +285,7 @@ QModelIndex ItemSearch::find(QAbstractItemView *view, const QModelIndex &parent,
         *stopped = QStringLiteral("the search stopped after %1 rows, and there are more to load")
                        .arg(view->model()->rowCount(top));
     }
-    return {};
+    return found;
 }
 
 void ItemSearch::loadUpTo(QAbstractItemModel *model, const QModelIndex &parent, int row)

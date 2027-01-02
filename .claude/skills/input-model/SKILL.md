@@ -48,6 +48,22 @@ for never come. So `aboutToQuit` answers what is outstanding (`Dispatcher::answe
 an application that has settled. Up to 0.1.0.dev8, File > Quit raised `ConnectionLostError` although
 it had worked. An application that crashed never says that it goes, and still raises.
 
+## What a user could not do is refused
+
+Each of these did nothing, or something else, and reported success. A new action asks the same
+questions:
+
+* **A modal dialog** keeps clicks, keys and the close button from every window behind it. Qt drops
+  such input without a word, and `close()` past the dialog ended the application. `modalProblem()`
+  names the dialog; raw input at a window asks it too (`requireReach`), and `__close`.
+* **A point outside the object or the window** (`position=`, `mouse.click(x, y)`), and an arrow of a
+  spin box that is at its limit.
+* **A name that means nothing.** `_args.py` checks buttons, modifiers and modes before anything is
+  sent, and the agent answers `invalid_params` for them as well: `button="rihgt"` clicked with the
+  left one, and an unknown event registered a callback that nobody ever called.
+* **One of several that read the same.** A row, a tab, an option or a menu entry of which there are
+  two is `ambiguous`, and the message lists them. The first used to be taken.
+
 ## One command, one click
 
 Qt calls two presses a double click by the time stamped on them, and a test's calls come
@@ -66,7 +82,8 @@ The agent's keyboard and mouse hold state between commands, as real ones do (`in
 which is what makes a drag. Native chords do not re-press a modifier that is already held.
 Everything held is released when the client disconnects (`InputSynth::releaseHeld()`, from the
 server's disconnect handler), so a crashed test cannot leave Shift down. What was being dragged is
-not dropped then.
+not dropped then. Where tests share an application the connection stays, so the pytest plugin asks
+for the same after each of them (`Session.release_held()`, `input.release` with `{"all": true}`).
 
 Two traps found doing this:
 
@@ -85,8 +102,17 @@ except on Qt 5, whose widgets refuse that; an input method's commit brings it th
 
 **A text is typed by a `Typist`**, which outlives the command that began it: with a delay, one
 stroke follows another, and the reply comes after the last. When the window closes before that, the
-error is `stale` with `{"typed": N}`, and the client does not begin the text again. Without a delay
-all of it is queued at once, so nobody notices.
+error is `stale` with `{"typed": N}`, and the client does not begin the text again.
+
+**A text belongs to the window it was aimed at, and follows the focus in it** (`KeyAim`). The client
+sends `"bob<Tab>secret"` as three commands, and those after the first say `"follow": true`: they go
+where the focus is by now. Each used to name the field again, which gave it the focus back, so the
+password was typed in clear into the name above it. Once the window has closed, a command that follows
+is `stale`: the rest of `"yes<Return>and more"` went into the main window's field. A window that was
+never named (`Window.keyboard` names its own) has no such end.
+
+**What went into a password field stays out of the trace.** The agent answers `"secret": true`, and
+only then does the client know; until the answer it withholds the text (`Transport._withhold_text`).
 
 ## Drag and drop is the agent's own
 
@@ -128,14 +154,17 @@ mouse at Qt Quick is refused, never redirected.
 over the last tabs, and took the click); `select_item` clicks the row; `select_option` clicks a combo open
 and clicks the entry in its popup; `menu().trigger()` walks the path by clicking each menu open
 (`menu_walker.cpp` -- staged, async, resolves when the final click arrives). `spin()` clicks a
-spin box's arrows via `QStyle::subControlRect`. `check()` clicks the tick box itself, which the
+spin box's arrows via `QStyle::subControlRect`. The widget itself fills in the option that the style
+is asked with (`styleOptionOf`): put together by hand it lacked the frame, and with Qt 6.13 on Windows
+11 the click went between the arrows. A box without arrows is refused, and so is a date field with a
+calendar, whose one button `spin()` used to press. `check()` clicks the tick box itself, which the
 agent names as `check_point` for a group box and a row (their middle ticks nothing), and then reads
 the state again. A box with three states goes round by way of the dash, so it may take two clicks.
 `select_option` aims at the arrow of an editable combo box (`combo_arrow`), since a click on its
 text only puts the cursor there, and a disabled entry or row is refused: a click on one does
-nothing, and Qt says nothing. All but `check()` take `mode="synthetic"` to fall back to writing the
-state, which is also the escape hatch for targets a user cannot reach (a tab scrolled off the bar,
-an entry in an overlong menu).
+nothing, and Qt says nothing. So is `select_item()` in a view that lets nothing be selected. All but
+`check()` take `mode="synthetic"` to fall back to writing the state, which is also the escape hatch
+for targets a user cannot reach (a tab scrolled off the bar, an entry in an overlong menu).
 
 Every walk, to trigger or to list, goes through one function (`startWalk`), and `entryToClick`
 decides what it may click: only the last entry of a path to trigger may be an ordinary one, and any
@@ -144,7 +173,7 @@ context menu, where a failed walk is tried again, `"Delete Bookmark > Foo"` dele
 after another. A menu bar behind a modal dialog is given a second (`BlockedMs`), since dialogs
 close, and then the error names the dialog.
 
-Five more things a walk has to know, combo boxes and context menus included:
+Six more things a walk has to know, combo boxes and context menus included:
 
 * **Qt closes every popup when the application loses the focus** to another program
   (`ApplicationDeactivate`, on Windows, X11 and Wayland alike), so the menu that the next step waits
@@ -171,6 +200,16 @@ Five more things a walk has to know, combo boxes and context menus included:
   `select_option()` of the first option, with nothing chosen yet, chose nothing and reported success.
 * **Qt shows no empty menu since 6.8.** `openedMenu()` takes one that stays away for half a second
   and has nothing in it for that, instead of timing out.
+* **A menu follows any pointer, the real mouse's included.** Qt opens a submenu 20 ms after the press,
+  if the entry is still the current one. With Qt 5.15 any move, anywhere on the screen, changed that,
+  and no submenu opened while somebody used the mouse: 15 of 15 walks ended in "a menu did not appear
+  after being clicked (stage 2)". With Qt 6 it took a move over the menu bar, which opens the menu
+  beside it: 3 to 6 of 15. A mouse at rest did it too, on RHEL 9's desktop, which told the new window
+  of it in just these 20 ms. So `ClickWatch` keeps every `MouseMove`, `Enter` and `Leave` that is not
+  at its click from the windows, until the walk is over. The real mouse's clicks go through, and a walk
+  whose menu has closed for whatever reason begins again (`Step::Lost`). Nothing else in the live
+  suites needed it: they passed with a real pointer in constant motion over the windows, on Qt 5.15.2
+  and 6.7.3. A tooltip does not open then, which is Qt's own rule, and `guide/actions.md` says so.
 
 **On Wayland itself a popup opens for a person's click, and the agent's clicks are not one**
 (`wayland_popups`, only installed there). Qt asks the compositor for a grab with every menu, combo box
@@ -206,13 +245,15 @@ was a click that landed elsewhere and reported success:
   for row 3. Work out every point after the last scroll.
 
 **Looking a row up and reading it leave the view alone.** Input scrolls to it and opens its branch,
-and so does what needs its place in the view (`reveal`): its geometry, picture and highlight. Reading
-used to open the branch, so a test changed what it was looking at. Rows are counted from the view's `rootIndex()`, which in Qt's file dialog is the folder
-shown and not the top of the model. `item_search.h` has how a text is looked for, and why that has a
-limit.
+and so does what needs its place in the view (`reveal`): its geometry, picture and highlight.
+Reading used to open the branch, so a test changed what it was looking at. Rows are counted from the
+view's `rootIndex()`, which in Qt's file dialog is the folder shown and not the top of the model.
+`item_search.h` has how a text is looked for, and why that has a limit.
 
-Keys are the exception, and open: a view gives them to its *current* row, whichever row the handle
-names (`press("Down")` at row 6 moved from row 0 to row 1).
+**A key for a row that is not the current one is refused** (`itemKeyWidget`), because a view gives
+its keys to the current one, whichever row the handle names: `press("Down")` at row 6 moved from row
+0 to row 1, and `press("Delete")` would have deleted the wrong one. Text for a cell goes to the editor
+that is open in it, and to nothing else.
 
 ## Listing is opening, for menus
 
@@ -233,11 +274,14 @@ asked) and `click_link()` clicks there natively. A `QLabel`'s links are not reac
 `input.set_text` is the deliberate exception: it writes the property, for cheap setup. It refuses
 a read-only widget, because succeeding where a user could not type is a false pass. Because it
 writes, it emits no user-edit signal (`textEdited`): a filter that listens for edits does not
-re-run after `fill()` (measured in Libero's part search). `fill()` passes `actionable=False` and
-`InputSynth::setText` enforces only not-read-only and not-disabled, so a field on a page that is
-not shown can still be filled. Native keys go to the window, so `keyTarget` refuses a non-window
-widget that cannot take focus: typing at a `QStatusBar` used to edit an unrelated field and report
-success.
+re-run after `fill()` (measured in Libero's part search). `fill()` passes `actionable=False`, so a
+field on a page that is not shown can still be filled, and `InputSynth::setText` has the rest: not
+read-only, not disabled, no longer than the field takes, let in by its validator and its input mask,
+and a field at all. `setText()` itself cuts a long text short and lets everything else in, and a
+label's `text` could be "filled". A spin box or a date takes the text as it would show it.
+
+Native keys go to the window, so `keyTarget` refuses a non-window widget that cannot take focus:
+typing at a `QStatusBar` used to edit an unrelated field and report success.
 
 ## Actionability and the wait after an action
 
@@ -304,7 +348,9 @@ which only that view's text can tell.
 ## Where it is pinned
 
 `tests/e2e/qt/test_actions_live.py` (text, chords, held keys native and synthetic, pointer drags,
-unknown keys, item views, wheel), `test_check_live.py` (what can be ticked, and separate clicks),
+unknown keys, item views, wheel), `test_fields_live.py` (what each kind of field takes, refuses and
+reads, and where the next key goes), `test_windows_live.py` (what cannot be done to a window behind a
+modal dialog), `test_check_live.py` (what can be ticked, and separate clicks),
 `test_rows_live.py` (rows and cells), `test_drag_live.py` (drag and drop, on every platform plugin),
 `test_menus_live.py` (what a path may click, and one entry's state), `test_launch_live.py`
 (quitting, a busy machine, a menu that another program closes), `test_help_live.py` (window events,

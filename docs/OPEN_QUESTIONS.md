@@ -1,42 +1,47 @@
-# Open questions
+# Decisions and open questions
 
-Things I could not decide for you. Answers here will change the plan; none of them block
-Milestone 0.
+## Decided
 
-## Product
+**Who is it for?** Everybody who tests a Qt application, also one they did not build and have no
+sources of. So nothing has to change in the application: Qt's own plugin mechanism loads the agent.
 
-1. **Who is the user?** Your own QA team (you control the app's build -> the in-app embed option
-   in `INJECTION.md` becomes the default and a lot of pain disappears), or the public (injection
-   must work on binaries you have never seen)?
-2. **Is migrating existing suites a goal?** A converter that mechanically translates another tool's
-   scripts and object maps is worth roughly a milestone of its
-   own, and is the single strongest adoption lever.
-3. **Do you need a recorder in v1**, or is hand-written test code acceptable at first? The recorder
-   is ~3 weeks and is the most-demoed, least-used feature in most tools of this class.
-4. **Is Qt Commercial or Qt Open Source in play?** Only affects which Qt builds you must test the
-   agent ABI against.
+**Which Windows compilers?** MSVC 2015 to 2022, which are compatible with each other, and MinGW,
+which is not compatible with them. There are agents for both.
 
-## Technical
+**A static Qt?** Not supported. Such an application loads no plugins, and a second Qt in one process
+does not work. It would have to contain the agent itself: see below.
 
-5. **Do your apps use a custom `QAbstractItemModel` heavily?** If so, model-level assertions
-   (`to_records()`) matter more than pixel-level ones and should move earlier.
-6. **Any custom-painted widgets** (no child QObjects, everything drawn in `paintEvent`)? Those need
-   a coordinate/property fallback strategy, and possibly a small `QAccessible` contribution on the
-   app side.
-7. **Multi-process / out-of-process rendering?** Chromium-based `QtWebEngine` views need a separate
-   strategy (CDP over the embedded devtools port) — worth knowing early.
-8. **Static or dynamic Qt link?** Static kills the plugin mechanism; the in-app embed becomes
-   mandatory.
-9. **Compiler/toolchain on Windows** — MSVC 2019 or 2022? The agent must match.
-10. **Headless CI?** Linux `offscreen`/`xvfb` is easy; Windows headless needs a real session
-    (interactive service or a VM with autologon).
+**Tests without a screen?** On Linux with Xvfb or Qt's offscreen platform. On Windows a desktop
+session is needed: [Running in CI](guide/ci.md#3-give-the-windows-somewhere-to-exist).
 
-## Governance
+**Applications with models and views of their own?** A test reads the data as the view shows it, with
+`to_records()`, `row()` and `cell()`, rather than comparing pictures.
 
-11. **Licence:** Apache-2.0 assumed. MIT if you want maximum permissiveness with no patent grant;
-    LGPL only if you plan to link Qt statically and distribute.
-12. **Project name:** decided. It is `liberaqt`, on PyPI too. Mind the Qt Company's trademarks: a
-    name containing "Qt" is acceptable descriptive use, but "LiberaQt by the Qt Company"-style
-    branding is not.
-13. **Repo layout:** monorepo (client + agent, as scaffolded) or split repos? Monorepo is
-    recommended: the protocol is versioned in lockstep.
+**A recorder in the first version?** No. [The roadmap](ROADMAP.md#recording-a-test) says what it
+still needs.
+
+**The licence.** Apache-2.0. The agent is loaded into applications that are not open source, and
+this licence allows that without a question.
+
+**The name.** `liberaqt`, on PyPI as well. "Qt" is a trademark of The Qt Company: the name says what
+the tool is for, and nothing may suggest that it comes from them.
+
+**One repository or two?** One. The client, the agent and the protocol between them change together.
+
+**One branch or two?** Two, from 0.1.0 on: `main` is the last final version, and `dev` the work on the
+next one. So whoever opens the repository reads about what `pip install` gives them, and the Claude
+Code plugin, which is fetched from `main`, describes that as well.
+[Contributing](CONTRIBUTING.md#branches) has the rules.
+
+## Open
+
+**Should the agent be something an application can contain?** That is the only way to test one with
+a static Qt. [Injection](INJECTION.md#4-an-agent-linked-into-the-application-not-implemented)
+sketches it, and nothing implements it.
+
+**What about pages inside a `QtWebEngine` view?** They are no Qt objects, so no selector reaches
+them. The way in would be the browser's own debugging port, beside the agent.
+
+**Should there be a converter for the scripts of other tools?** For Squish, pytest-qt and pywinauto
+the [Claude Code plugin](https://github.com/sargis2000/LiberaQt#using-it-with-claude-code) has a skill that
+translates a suite with you. A program that does it alone would be a project of its own.

@@ -1,0 +1,53 @@
+name: Something does not work
+description: A test, a command or the agent does something wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        If a launch times out without any error, please look at
+        [Troubleshooting](https://sargis2000.github.io/LiberaQt/troubleshooting/) first: most of
+        its causes are listed there.
+  - type: markdown
+    attributes:
+      value: >-
+        Everything you write here is public. Take out names, paths and tokens that you do not want
+        others to read.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: The smallest test or command that shows it
+      description: >-
+        One against a program of Qt's own, such as Qt Assistant or Qt Designer, can be tried by
+        others, and is usually fixed first.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: The whole error, or what was printed
+      render: text
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What does `liberaqt doctor` say about your application?
+      description: >-
+        Run `liberaqt doctor path/to/your-app` and paste all of it. It names the versions of
+        LiberaQT, of Python and of the application's Qt, and the agents you have.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Windows 11, or Ubuntu 24.04 with GNOME on Wayland
+    validations:
+      required: true

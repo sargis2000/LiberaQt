@@ -9,11 +9,17 @@ exactly one place that knows how to talk to an agent.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 from collections.abc import ItemsView
 from typing import Any
 
-from .errors import IdleTimeoutError, LiberaQtError, TimeoutError
+from .errors import (
+    ConnectionLostError,
+    IdleTimeoutError,
+    LiberaQtError,
+    LiberaQtTimeoutError,
+)
 from .protocol import Cmd
 from .transport import Transport
 from .waits import TimeoutPolicy
@@ -30,13 +36,13 @@ class ObjectMap:
         mapping: Nested or flat name-to-selector mapping. Empty when omitted.
     """
 
-    def __init__(self, mapping: dict | None = None):
-        self._flat = {}
+    def __init__(self, mapping: dict[str, Any] | None = None):
+        self._flat: dict[str, str] = {}
         if mapping:
             self._flatten(mapping, prefix="")
 
     @classmethod
-    def load(cls, path: str | None) -> ObjectMap:
+    def load(cls, path: str | os.PathLike[str] | None) -> ObjectMap:
         """Load an object map from a YAML file.
 
         Args:
@@ -45,7 +51,7 @@ class ObjectMap:
 
         Returns:
             The loaded map. An entry that is not a selector does not stop it from loading;
-            :meth:`resolve` and ``liberaqt inspect --validate`` say what is wrong with it.
+            ``resolve()`` and ``liberaqt inspect --validate`` say what is wrong with it.
 
         Raises:
             LiberaQtError: The file is missing, is not YAML, or is not a mapping of names; or
@@ -80,7 +86,7 @@ class ObjectMap:
                 hint="give each selector a name, as in  save: \"QPushButton#save\"")
         return cls(mapping)
 
-    def _flatten(self, mapping: dict, prefix: str) -> None:
+    def _flatten(self, mapping: dict[str, Any], prefix: str) -> None:
         for key, value in mapping.items():
             full = f"{prefix}{key}"
             if isinstance(value, dict):
@@ -142,20 +148,21 @@ class Session:
         slowmo: Seconds to sleep before every command, for watching a test run.
 
     Attributes:
-        idle_options: Defaults for :meth:`wait_for_idle`, adjustable per session for
-            applications with a permanently running animation.
+        quiet_ms: What ``wait_for_idle()`` takes for idle unless it is told otherwise.
+        holds_input: Whether a key or a mouse button has been pressed to be held.
     """
 
     def __init__(self, transport: Transport, object_map: ObjectMap | None = None,
                  default_timeout: float = 5.0, slowmo: float = 0.0):
         self.transport = transport
-        self.object_map = object_map or ObjectMap()
-        self.timeouts = TimeoutPolicy(default_timeout)
+        self.object_map: ObjectMap = object_map or ObjectMap()
+        self.timeouts: TimeoutPolicy = TimeoutPolicy(default_timeout)
         self.slowmo = slowmo
-        self.idle_options = {"quiet_ms": 50, "animations": True, "network": False}
+        self.quiet_ms = 50
+        self.holds_input: bool = False
 
     @property
-    def capabilities(self) -> dict:
+    def capabilities(self) -> dict[str, Any]:
         """What the connected agent reports it can do.
 
         Separate from the protocol version on purpose. ``protocol`` is the strict gate on the
@@ -177,8 +184,8 @@ class Session:
         """Command names this agent answers.
 
         Returns:
-            The registered commands, or an empty set if the agent predates capability reporting
-            -- in which case :meth:`supports` cannot tell and answers True.
+            The registered commands, or an empty set if the agent predates capability reporting --
+            in which case ``supports()`` cannot tell and answers True.
         """
         return frozenset(self.capabilities.get("commands") or ())
 
@@ -196,12 +203,11 @@ class Session:
         """Whether the agent implements a command.
 
         Lets a caller check before acting rather than discovering it through an
-        :class:`~liberaqt.errors.UnsupportedOperationError`. An older agent that reports no
-        capabilities answers True, because "unknown" must not read as "missing" and the call
-        itself still fails cleanly.
+        ``UnsupportedOperationError``. An older agent that reports no capabilities answers True,
+        because "unknown" must not read as "missing" and the call itself still fails cleanly.
 
         Args:
-            cmd: A :class:`~liberaqt.protocol.Cmd` value, e.g. ``"quick.evaluate"``.
+            cmd: A ``Cmd`` value, e.g. ``"widget.links"``.
 
         Returns:
             True if the command is available, or if the agent does not say.
@@ -209,8 +215,8 @@ class Session:
         Example:
             Skip work the agent cannot do::
 
-                if session.supports(Cmd.QUICK_EVALUATE):
-                    session.call(Cmd.QUICK_EVALUATE, {...})
+                if session.supports(Cmd.LINKS):
+                    links = browser.links()
         """
         known = self.commands
         return True if not known else cmd in known
@@ -225,7 +231,7 @@ class Session:
         """
         return str(self.transport.hello.get("agent") or "")
 
-    def call(self, cmd: str, params: dict | None = None, timeout: float | None = None,
+    def call(self, cmd: str, params: dict[str, Any] | None = None, timeout: float | None = None,
              selector: Any = None) -> Any:
         """Send a command and wait for its reply.
 
@@ -251,44 +257,44 @@ class Session:
         return self.transport.call(cmd, params, timeout=self.timeouts.resolve(timeout) + 5.0,
                                    selector=selector)
 
-    def wait_for_idle(self, quiet_ms: int | None = None, animations: bool | None = None,
-                      network: bool | None = None, timeout: float | None = None) -> None:
-        """Block until the UI settles.
+    def wait_for_idle(self, *, timeout: float | None = None, quiet_ms: int | None = None) -> None:
+        """Block until the application has dealt with its events, and keeps up with them.
 
-        Each layer can be disabled independently, because most applications have one that does
-        not apply, and a policy that cannot be relaxed is one that gets worked around with
-        ``sleep()``.
+        Animations that run and network requests that are under way do not count: an application
+        that draws or loads something while it answers is idle.
 
         Args:
-            quiet_ms: Milliseconds the event queue must stay empty.
-            animations: Whether to wait for running animations to finish. No effect in 0.1.x:
-                the agent does not detect animations yet.
-            network: Whether to wait for in-flight network replies. Opt-in, and like
-                ``animations`` not yet detected by the agent.
             timeout: Seconds to wait. Defaults to the session timeout.
+            quiet_ms: For how many milliseconds it has to keep up. Defaults to ``quiet_ms``.
 
         Raises:
             IdleTimeoutError: The application was still busy when the timeout ran out.
         """
-        opts = dict(self.idle_options)
-        if quiet_ms is not None:
-            opts["quiet_ms"] = quiet_ms
-        if animations is not None:
-            opts["animations"] = animations
-        if network is not None:
-            opts["network"] = network
         # The agent takes its idle deadline from `timeout_ms` *in the parameters*, and defaults
         # to 10s when it is absent -- the envelope's timeout only governs how long the client
         # waits for a reply. Without this line every wait_for_idle(timeout=...) was silently
         # capped at ten seconds, which is nowhere near enough for an application that has just
         # been told to do real work.
-        opts["timeout_ms"] = int(self.timeouts.resolve(timeout) * 1000)
+        params = {"quiet_ms": self.quiet_ms if quiet_ms is None else quiet_ms,
+                  "timeout_ms": int(self.timeouts.resolve(timeout) * 1000)}
         try:
-            self.call(Cmd.WAIT_IDLE, opts, timeout=timeout)
-        except TimeoutError as exc:
+            self.call(Cmd.WAIT_IDLE, params, timeout=timeout)
+        except LiberaQtTimeoutError as exc:
             raise IdleTimeoutError(str(exc)) from exc
 
-    def grab(self, handle: str | None = None, path: str | None = None) -> bytes:
+    def release_held(self) -> None:
+        """Let go of every key and mouse button that is held down.
+
+        The agent does so when the connection ends. This is for one that several tests share.
+        Nothing happens when none is held, or when the application has ended.
+        """
+        if self.holds_input:
+            self.holds_input = False
+            with contextlib.suppress(ConnectionLostError):
+                self.call(Cmd.RELEASE, {"all": True})
+
+    def grab(self, handle: str | None = None,
+             path: str | os.PathLike[str] | None = None) -> bytes:
         """Capture a PNG screenshot.
 
         Args:

@@ -33,7 +33,12 @@ feature the client emits must be one the agent says it evaluates**.
   `resolveRoot()`, not `resolveOrNull`, for any optional root. A reused `Window` after its dialog
   closed once searched the main window instead.
 * **Near misses are ranked closest first by the agent**, each naming the predicate that failed
-  (`:has` and `has_not` separately), and are empty only when nothing comes close.
+  (`:has` and `has_not` separately), and are empty only when nothing comes close. They are for the
+  step that failed (`failed_step`): of `QDialog#prefs QPushButton#ok`, with no such dialog open, the
+  error lists dialogs. It listed buttons, and sent people looking for the wrong thing.
+* **Order is that of opening for windows** (`window.list` and rootless searches), and of the tree
+  inside one. Qt's own list of top-level widgets changes from one start to the next, so
+  `app.window()` was the main window in one run and a dialog in another.
 
 ## Lexing
 
@@ -49,11 +54,18 @@ feature the client emits must be one the agent says it evaluates**.
 
 ## Pseudo-classes and filters
 
-* **A pseudo-class reads the Qt property of its own name**, with two exceptions. `:focused` reads
+* **A pseudo-class reads the Qt property of its own name**, with three exceptions. `:focused` reads
   `activeFocus`, then `focus`; no Qt class has a `focused` property, so it used to match nothing.
+  `:visible` asks `WidgetBackend::isShown()`, as `is_visible` and `to_be_visible()` do. Qt's property
+  is true in a dock behind another one and in a pane that is pushed shut. Whatever is only scrolled
+  away in a scroll area shows, and so does what is covered: an action says those by itself.
   `:checked` asks `SelectorEngine::checkState()`, as everything else that reports a tick does: a box
   showing the dash of a third state is not checked, and neither is a group box that has no tick box,
   although its `checked` property is true.
+* **`[text=...]` compares what the user reads** (`SelectorEngine::displayText()`), the same that
+  `loc.text` returns: the caption without its mnemonic, a rich text without its markup, a field's own
+  content. An empty field reads as nothing; it used to read as its placeholder, and `[text='Search']`
+  found it. `=` compares with runs of white space as one space, on both sides.
 * **`:has(X)` and `:parent(X)` are filters**: both return the object on the *left*.
   `QPushButton:parent(QDockWidget)` is a button, not a dock.
 * **`filter(has_not=...)` is a field of the step (`Step.has_not`), mirroring `:has`.** It used to
@@ -85,13 +97,21 @@ subclass: `ancestor("QDockWidget")` returns a plain `QDockWidget` in Assistant a
 
 * **Chaining off a narrowed locator scopes to it.** `win.locator("X").first.locator("Y")` means
   "Y inside that one X", and `.all()` elements behave the same way. It once widened back out to
-  every match; `tests/unit/test_locator_scoping.py` pins it.
-* **A locator that is already one object answers about itself.** An `.all()` element, a row or
-  cell, a `parent()`/`ancestor()` result and a `Window` override `_bound`; their `first`, `nth`,
-  `all`, `count` and `exists` come from that handle, never from re-running the selector they came
-  from (which once made `buttons[2].first` a different button and `.count` 30). Chaining an
-  item-view call off a row works beneath that row. Pinned by `test_bound_locators.py` and
-  `test_chaining_off_a_row_reads_its_children`.
+  every match. Then it held for one step only: `.first.locator("Y").locator("Z")` searched the whole
+  window, because the second step built a locator without the scope of the first. So whatever makes a
+  `Locator` out of another passes `parent=self._parent` on; `tests/unit/test_locator_scoping.py` pins
+  each way.
+* **A locator that is already one object answers about itself** (`_HandleLocator`). An `.all()`
+  element, a `parent()`/`ancestor()` result and a `Window` have a `_bound` handle; their `first`,
+  `nth`, `all`, `count` and `exists` come from that, never from re-running the selector they came
+  from (which once made `buttons[2].first` a different button and `.count` 30). Pinned by
+  `test_bound_locators.py`.
+* **A row, an item and a cell are lazy and strict** (`_ItemLocator`), like a locator with a selector.
+  They keep what was asked for and look for it at each use, so `expect(row).not_.to_exist()` works
+  and `row(...)` takes no `timeout=`. The one that `row()` resolved to on the spot made both
+  impossible, and of several rows that read the same it took the first. `.nth(i)` chooses, and an
+  element of `.all()` is one row by its handle. Chaining an item-view call off a row works beneath
+  that row (`test_chaining_off_a_row_reads_its_children`).
 * **A selector chained off a row searches the widgets the view shows in it**, or in the rows
   beneath it (`WidgetBackend::itemWidgets`, `SelectorEngine::searchItem`): the view's own children
   used to be searched, so Designer's first category "held" the lists of all eight.
@@ -149,7 +169,8 @@ count once failed every entry of a fresh Designer map that the main window had m
 `tests/unit/test_selectors.py`, `test_selector_fixes.py`, `test_locator_scoping.py` and
 `test_bound_locators.py` for the client, `test_suggest.py` and `test_cli_inspect.py` for what
 `inspect` suggests, with `tests/e2e/qt/test_inspect_live.py` checking each suggestion against
-Assistant and Designer; `tests/e2e/qt/test_selectors_live.py` for every rule
-against Assistant, `test_qml_controls_live.py` for matching in a Qt Quick Controls scene, and
-`tests/e2e/libero/test_libero_selectors.py` for the other ABI, each with a negative control -- counting real matches cannot catch a filter that is not filtering, because
-"all of them" is a plausible-looking answer.
+Assistant and Designer; `tests/e2e/qt/test_selectors_live.py` for every rule against Assistant,
+`test_qml_controls_live.py` for matching in a Qt Quick Controls scene, and
+`tests/e2e/libero/test_libero_selectors.py` for the other ABI, each with a negative control --
+counting real matches cannot catch a filter that is not filtering, because "all of them" is a
+plausible-looking answer.

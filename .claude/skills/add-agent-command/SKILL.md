@@ -5,8 +5,10 @@ description: Implement or finish a liberaqt protocol command end to end - dispat
 
 # Adding a protocol command
 
-Six `Cmd` names have a client method and no handler, so they return `unsupported` and map to
-`UnsupportedOperationError`. **The client side usually already exists**; check before writing it.
+Six `Cmd` names have no handler, so an agent answers `unsupported`, which maps to
+`UnsupportedOperationError`. **Some of the client side was written once**: `evaluate()` of a locator
+and of an application, `launch(record=)` and `liberaqt record` were taken out for 0.1.0, because no
+agent ever answered them. Take them from `baf91ac` rather than writing them again.
 
 ```bash
 # What the client names, versus what the agent registers.
@@ -28,11 +30,11 @@ The six are much further apart than "unregistered" suggests. Measured at `5b60df
 
 | Command | C++ state | What finishing it takes |
 |---|---|---|
-| `quick.evaluate` | **written**: `QuickBackend::evaluate` builds a `QQmlExpression` in the object's context | one `registerCommand` line, guarded by `LIBERAQT_HAVE_QUICK`, and a live test |
+| `quick.evaluate` | **written**: `QuickBackend::evaluate` builds a `QQmlExpression` in the object's context | one `registerCommand` line, guarded by `LIBERAQT_HAVE_QUICK`, the two `evaluate()` methods back in the client, and a live test |
 | `quick.list_view_item` | stub that throws `unsupported` (`quick_backend.cpp`, `TODO(m2)`) | `positionViewAtIndex`, then wait for the delegate; asynchronous, so `registerAsyncCommand` |
 | `quick.find_by_id` | helper only: `QuickBackend::qmlId` resolves an id through its `QQmlContext` | a handler that walks with `SelectorEngine::visualChildren` and matches on it |
 | `quick.wait_animations` | nothing; `IdleTracker::hasRunningAnimations()` is also a stub returning `false` | the animation tracking itself, which `sync.wait_idle` needs too |
-| `record.start` / `record.stop` | `Recorder` has `start`/`stop`/`eventFilter`; nothing calls them | registration, emitting `record.action`, plus two `TODO(m4)`s in `recorder.cpp`: typing on `FocusOut`, and selector uniqueness |
+| `record.start` / `record.stop` | `Recorder` has `start`/`stop`/`eventFilter`; nothing calls them | registration, emitting `record.action`, plus two `TODO(m4)`s in `recorder.cpp`: typing on `FocusOut`, and selector uniqueness; then `launch(record=)` and the CLI command (`docs/ROADMAP.md` has the order) |
 
 ## Order of work
 
@@ -121,7 +123,7 @@ Then the suite:
 ```bash
 python -m pytest tests/e2e/qt -q --liberaqt-qt-bin "C:/Qt/6.7.3/mingw_64/bin"
 python -m pytest tests/unit -q
-python -m ruff check src tests
+python -m ruff check .github src tests
 ```
 
 If the command is unregistered because it was never built -- rather than never written -- check
